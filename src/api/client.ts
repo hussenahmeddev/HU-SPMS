@@ -47,7 +47,7 @@ export class HttpClient {
   }
 
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-    if (!this.baseUrl) {
+    if (!this.baseUrl && ENV.USE_MOCK_API) {
       throw {
         status: 503,
         message: 'Backend API URL (VITE_API_BASE_URL) is not configured.',

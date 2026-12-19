@@ -1,3 +1,4 @@
+import './register-paths-runtime';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
@@ -25,12 +26,16 @@ async function bootstrap() {
     .split(',')
     .map((u) => u.trim())
     .filter(Boolean);
+  if (process.env.VERCEL_URL) {
+    configuredOrigins.push(`https://${process.env.VERCEL_URL}`);
+  }
   app.enableCors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
       if (
         configuredOrigins.includes(origin) ||
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        (process.env.VERCEL && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin))
       ) {
         return callback(null, true);
       }

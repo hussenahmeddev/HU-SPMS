@@ -3,17 +3,29 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 export function buildTiDbSslConfig() {
+  const inlineCa = process.env.DB_SSL_CA_CERT?.replace(/\\n/g, '\n').trim();
+  if (inlineCa) {
+    return {
+      ca: inlineCa,
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2' as const,
+    };
+  }
+
   const caEnvPath = process.env.DB_SSL_CA_PATH || './certs/ca.pem';
   const resolvedPath = path.resolve(process.cwd(), caEnvPath);
 
-  if (!fs.existsSync(resolvedPath)) {
-    throw new Error(
-      `TiDB Cloud SSL CA certificate not found at "${resolvedPath}". Configure DB_SSL_CA_PATH.`
-    );
+  if (fs.existsSync(resolvedPath)) {
+    return {
+      ca: fs.readFileSync(resolvedPath, 'utf8'),
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.2' as const,
+    };
   }
 
+  // Fallback to Node.js built-in trusted root CAs (includes ISRG Root X1 used by TiDB Cloud)
+  // while keeping strict TLS certificate verification enabled.
   return {
-    ca: fs.readFileSync(resolvedPath, 'utf8'),
     rejectUnauthorized: true,
     minVersion: 'TLSv1.2' as const,
   };

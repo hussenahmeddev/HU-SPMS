@@ -440,7 +440,10 @@ export class OperationsService {
       dbError = err instanceof Error ? err.message : 'Database connection check failed';
     }
 
-    const uploadDir = path.resolve(process.env.FILE_STORAGE_PATH || './uploads');
+    const uploadDir = path.resolve(
+      process.env.FILE_STORAGE_PATH ||
+        (process.env.VERCEL ? path.join(os.tmpdir(), 'hu-spms-uploads') : './uploads')
+    );
     let uploadFilesCount = 0;
     let uploadBytesUsed = 0;
     let uploadExists = false;
@@ -799,7 +802,14 @@ export class OperationsController {
   @UseInterceptors(
     FileInterceptor('file', {
       storage: diskStorage({
-        destination: process.env.FILE_STORAGE_PATH || './uploads',
+        destination: (_req, _file, cb) => {
+          const dest = path.resolve(
+            process.env.FILE_STORAGE_PATH ||
+              (process.env.VERCEL ? path.join(os.tmpdir(), 'hu-spms-uploads') : './uploads')
+          );
+          if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
+          cb(null, dest);
+        },
         filename: (_req, file, cb) => {
           const safeExt = path.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, '');
           cb(null, `${uuid()}${safeExt}`);
