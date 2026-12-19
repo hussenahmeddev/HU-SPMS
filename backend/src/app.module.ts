@@ -50,6 +50,8 @@ export class HealthController {
       useFactory: (config: ConfigService) => ({
         ...config.get<Record<string, unknown>>('database'),
         entities: ALL_ENTITIES,
+        retryAttempts: process.env.VERCEL ? 1 : 3,
+        retryDelay: process.env.VERCEL ? 500 : 2000,
       }),
     }),
     TypeOrmModule.forFeature(ALL_ENTITIES),

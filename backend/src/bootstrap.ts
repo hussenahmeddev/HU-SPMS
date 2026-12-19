@@ -1,6 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
@@ -55,6 +54,8 @@ export function configureNestApp(app: INestApplication) {
   app.useGlobalInterceptors(new ResponseInterceptor());
 
   if (!process.env.VERCEL) {
+    const { DocumentBuilder, SwaggerModule } =
+      require('@nestjs/swagger') as typeof import('@nestjs/swagger');
     const swaggerConfig = new DocumentBuilder()
       .setTitle('HU-SPMS API')
       .setDescription(

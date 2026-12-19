@@ -39,7 +39,7 @@ export const databaseConfig = registerAs('database', () => ({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE || 'hu_spms',
   ssl: buildTiDbSslConfig(),
-  connectTimeout: 20000,
+  connectTimeout: 8000,
   synchronize: false,
   migrationsRun: false,
   logging: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : false,

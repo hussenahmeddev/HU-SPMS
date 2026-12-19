@@ -16,7 +16,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { Response } from 'express';
-import PDFDocument from 'pdfkit';
+const PDFDocument = require('pdfkit') as typeof import('pdfkit');
 import { DataSource, Repository } from 'typeorm';
 import { v4 as uuid } from 'uuid';
 import * as XLSX from 'xlsx';

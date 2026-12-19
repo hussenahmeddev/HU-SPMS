@@ -803,10 +803,12 @@ export class OperationsController {
     FileInterceptor('file', {
       storage: diskStorage({
         destination: (_req, _file, cb) => {
-          const dest = path.resolve(
-            process.env.FILE_STORAGE_PATH ||
-              (process.env.VERCEL ? path.join(os.tmpdir(), 'hu-spms-uploads') : './uploads')
-          );
+          const configuredPath = process.env.FILE_STORAGE_PATH;
+          const dest = process.env.VERCEL
+            ? configuredPath && configuredPath.startsWith('/tmp')
+              ? configuredPath
+              : path.join(os.tmpdir(), 'hu-spms-uploads')
+            : path.resolve(configuredPath || './uploads');
           if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
           cb(null, dest);
         },
