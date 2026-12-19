@@ -13,8 +13,9 @@
     },
     "backend": {
       "root": "backend",
-      "framework": "nestjs",
-      "entrypoint": "src/main.ts"
+      "framework": "express",
+      "buildCommand": "npm run build",
+      "entrypoint": "dist/vercel-entry.js"
     }
   },
   "rewrites": [
