@@ -1,0 +1,1752 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Bell,
+  Bot,
+  Briefcase,
+  CheckCircle2,
+  ClipboardCheck,
+  Database,
+  Download,
+  Eye,
+  KeyRound,
+  Lightbulb,
+  Lock,
+  Megaphone,
+  MessageSquarePlus,
+  Plug,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  UserCircle,
+  Wallet,
+} from 'lucide-react';
+import { useAuth } from '@/auth/AuthContext';
+import { useToast } from '@/components/feedback/ToastContext';
+import { ChartCard, ComparisonBarChart } from '@/components/charts/PerformanceCharts';
+import { DataTable, TableColumn } from '@/components/tables/DataTable';
+import { DashboardSkeleton, ErrorState } from '@/components/ui/FeedbackStates';
+import { Modal } from '@/components/ui/Modal';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { ACTOR_ROLES } from '@/constants/roles';
+import { SPMS_QUERY_KEY, useSpmsData } from '@/hooks/useSpmsData';
+import { spmsService } from '@/services/spmsService';
+import {
+  AppNotification,
+  AuditFinding,
+  AuditTrailEntry,
+  CorrectiveAction,
+  DecisionItem,
+  DonorOrganization,
+  DonorProject,
+  IntegrationSyncLog,
+  IntegrationSystem,
+  LoginHistoryEntry,
+  NotificationPreferences,
+  SecurityEventEntry,
+  StudentSuggestion,
+} from '@/types/domain';
+import { exportToCsv } from '@/utils/export';
+
+// ------------------------------------------------------------------
+// DONOR PROJECT MONITORING WORKSPACE (Requirement 8)
+// ------------------------------------------------------------------
+export const DonorProjectsWorkspace: React.FC<{
+  mode?: 'projects' | 'register' | 'donors' | 'add-donor' | 'budget' | 'physical' | 'risks';
+}> = ({ mode = 'projects' }) => {
+  const { data: store, isLoading, error, refetch } = useSpmsData();
+  const { user, canCreate, canUpdate } = useAuth();
+  const { notify } = useToast();
+
+  const [projectModal, setProjectModal] = useState(mode === 'register');
+  const [donorModal, setDonorModal] = useState(mode === 'add-donor');
+  const [expModalProject, setExpModalProject] = useState<DonorProject | null>(null);
+  const [physModalProject, setPhysModalProject] = useState<DonorProject | null>(null);
+
+  // Project form state
+  const [pCode, setPCode] = useState('DP-2026-05');
+  const [pTitle, setPTitle] = useState('');
+  const [pDonorId, setPDonorId] = useState('');
+  const [pUnitId, setPUnitId] = useState('');
+  const [pBudget, setPBudget] = useState(25000000);
+
+  useEffect(() => {
+    if (store?.donors.length && !store.donors.some((d) => d.id === pDonorId)) {
+      setPDonorId(store.donors[0].id);
+    }
+    if (store?.orgUnits.length && !store.orgUnits.some((u) => u.id === pUnitId)) {
+      setPUnitId(store.orgUnits[0].id);
+    }
+  }, [store?.donors, store?.orgUnits, pDonorId, pUnitId]);
+
+  // Donor form state
+  const [dName, setDName] = useState('');
+  const [dCode, setDCode] = useState('');
+  const [dCountry, setDCountry] = useState('');
+  const [dContact, setDContact] = useState('');
+  const [dEmail, setDEmail] = useState('');
+
+  // Expenditure / physical form state
+  const [expAmount, setExpAmount] = useState('');
+  const [expCategory, setExpCategory] = useState('Equipment & Supplies');
+  const [expDesc, setExpDesc] = useState('');
+  const [physPct, setPhysPct] = useState(75);
+  const [physMilestones, setPhysMilestones] = useState(8);
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+  if (error) return <ErrorState message="Failed to load donor projects." onRetry={() => refetch()} />;
+
+  const projects = store.donorProjects.filter((p) => {
+    if (mode === 'risks') {
+      const finPct = (p.expenditureEtb / Math.max(1, p.allocatedBudgetEtb)) * 100;
+      return p.status === 'delayed' || finPct - p.physicalActualPercent > 15;
+    }
+    return true;
+  });
+
+  const projectColumns: TableColumn<DonorProject>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    {
+      key: 'title',
+      header: 'Project Title & Donor',
+      accessor: (r) => `${r.title} ${r.donorName}`,
+      render: (r) => (
+        <div>
+          <p className="font-bold text-[#12324D]">{r.title}</p>
+          <p className="text-[11px] text-[#64748B]">{r.donorName} · {r.orgUnitName}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'budget',
+      header: 'Budget Utilization',
+      accessor: (r) => Math.round((r.expenditureEtb / Math.max(1, r.approvedBudgetEtb)) * 100),
+      render: (r) => (
+        <div className="text-xs">
+          <p className="font-semibold text-[#12324D]">
+            {(r.expenditureEtb / 1_000_000).toFixed(1)}M / {(r.approvedBudgetEtb / 1_000_000).toFixed(1)}M ETB
+          </p>
+          <p className="text-[11px] text-[#64748B]">
+            {Math.round((r.expenditureEtb / Math.max(1, r.approvedBudgetEtb)) * 100)}% spent
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'comparison',
+      header: 'Planned vs Actual Implementation',
+      accessor: (r) => r.physicalActualPercent,
+      render: (r) => (
+        <div className="min-w-44 space-y-1">
+          <div className="flex justify-between text-[11px]">
+            <span>Planned: <strong>{r.physicalTargetPercent}%</strong></span>
+            <span>Actual: <strong className={r.physicalActualPercent < r.physicalTargetPercent ? 'text-[#DC4652]' : 'text-[#16A36A]'}>{r.physicalActualPercent}%</strong></span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-slate-100">
+            <div
+              className={`h-full rounded-full ${r.physicalActualPercent < r.physicalTargetPercent - 10 ? 'bg-[#DC4652]' : 'bg-[#16A36A]'}`}
+              style={{ width: `${r.physicalActualPercent}%` }}
+            />
+          </div>
+          <p className="text-[10px] text-[#64748B]">Milestones: {r.milestonesCompleted}/{r.totalMilestones}</p>
+        </div>
+      ),
+    },
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+    {
+      key: 'actions',
+      header: 'Manage',
+      sortable: false,
+      accessor: (r) => r.id,
+      render: (r) =>
+        canUpdate('donor_projects') ? (
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setExpModalProject(r)}
+              className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold text-[#1166A5]"
+            >
+              + Expense
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPhysModalProject(r);
+                setPhysPct(r.physicalActualPercent);
+                setPhysMilestones(r.milestonesCompleted);
+              }}
+              className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A]"
+            >
+              Physical %
+            </button>
+          </div>
+        ) : null,
+    },
+  ];
+
+  const donorColumns: TableColumn<DonorOrganization>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    { key: 'name', header: 'Donor Organization', accessor: (r) => r.name, render: (r) => <span className="font-bold text-[#12324D]">{r.name}</span> },
+    { key: 'country', header: 'Origin', accessor: (r) => r.country },
+    { key: 'focusArea', header: 'Focus Area', accessor: (r) => r.focusArea },
+    { key: 'contact', header: 'Contact', accessor: (r) => `${r.contactPerson} (${r.email})` },
+    { key: 'committed', header: 'Committed (ETB)', accessor: (r) => `${(r.totalCommittedEtb / 1_000_000).toFixed(1)}M ETB`, align: 'right' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">
+            {mode === 'donors' || mode === 'add-donor'
+              ? 'Donor Partner Directory'
+              : 'Donor-Funded Project Monitoring (Planned vs Actual Implementation)'}
+          </h2>
+          <p className="text-xs text-[#64748B]">
+            Side-by-side tracking of physical deliverables, milestones, approved budgets & expenditures. Financial spend is tracked independently from physical progress.
+          </p>
+        </div>
+        {canCreate('donor_projects') && (
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setDonorModal(true)} className="inline-flex items-center gap-1.5 rounded-xl border border-[#1166A5] px-3.5 py-2 text-xs font-semibold text-[#1166A5]">
+              <Plus className="h-4 w-4" /> Add Donor
+            </button>
+            <button type="button" onClick={() => setProjectModal(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
+              <Plus className="h-4 w-4" /> Register Project
+            </button>
+          </div>
+        )}
+      </div>
+
+      {mode === 'donors' || mode === 'add-donor' ? (
+        <DataTable data={store.donors} columns={donorColumns} rowKey={(r) => r.id} exportFilename="hu-donors" />
+      ) : (
+        <>
+          <ChartCard title="Planned vs Actual Implementation & Financial Absorption" subtitle="Comparing physical accomplishment against financial expenditure" unit="%">
+            <ComparisonBarChart
+              data={projects.map((p) => ({
+                code: p.code,
+                planned: p.physicalTargetPercent,
+                actual: p.physicalActualPercent,
+                spent: Math.round((p.expenditureEtb / Math.max(1, p.allocatedBudgetEtb)) * 100),
+              }))}
+              xKey="code"
+              bars={[
+                { key: 'planned', name: 'Planned Physical (%)', color: '#94A3B8' },
+                { key: 'actual', name: 'Actual Physical (%)', color: '#16A36A' },
+                { key: 'spent', name: 'Financial Spent (%)', color: '#1166A5' },
+              ]}
+            />
+          </ChartCard>
+
+          <DataTable data={projects} columns={projectColumns} rowKey={(r) => r.id} exportFilename="hu-donor-projects" />
+        </>
+      )}
+
+      {/* Register Project Modal */}
+      <Modal open={projectModal} onClose={() => setProjectModal(false)} title="Register Donor-Funded Project">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const donor = store.donors.find((d) => d.id === pDonorId);
+            const unit = store.orgUnits.find((u) => u.id === pUnitId);
+            await spmsService.createDonorProject({
+              code: pCode,
+              title: pTitle,
+              donorId: pDonorId,
+              donorName: donor?.name || 'Donor Partner',
+              orgUnitId: pUnitId,
+              orgUnitName: unit?.name || 'Haramaya University',
+              coordinatorName: user?.fullName || 'Donor Coordinator',
+              status: 'active',
+              approvedBudgetEtb: pBudget,
+              allocatedBudgetEtb: pBudget,
+              expenditureEtb: 0,
+              physicalTargetPercent: 25,
+              physicalActualPercent: 0,
+              startDate: '2026-12-01',
+              endDate: '2028-12-01',
+              milestonesCompleted: 0,
+              totalMilestones: 8,
+              deliverablesSummary: 'Newly registered donor project awaiting Q3 milestone baseline.',
+            });
+            notify({ type: 'success', title: 'Project Registered', message: pTitle });
+            setPTitle('');
+            setProjectModal(false);
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Project Code *</label>
+              <input required value={pCode} onChange={(e) => setPCode(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Approved Budget (ETB)</label>
+              <input type="number" value={pBudget} onChange={(e) => setPBudget(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Project Title *</label>
+            <input required value={pTitle} onChange={(e) => setPTitle(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Donor Organization</label>
+              <select value={pDonorId} onChange={(e) => setPDonorId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                {store.donors.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Implementing Unit</label>
+              <select value={pUnitId} onChange={(e) => setPUnitId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                {store.orgUnits.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setProjectModal(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Register Project</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add Donor Modal */}
+      <Modal open={donorModal} onClose={() => setDonorModal(false)} title="Add Donor Partner">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await spmsService.createDonor({
+              name: dName,
+              code: dCode,
+              country: dCountry || 'International',
+              contactPerson: dContact || 'Program Officer',
+              email: dEmail || 'grants@partner.org',
+              focusArea: 'Research & Academic Capacity Building',
+              totalCommittedEtb: 20000000,
+              activeProjectsCount: 0,
+            });
+            notify({ type: 'success', title: 'Donor Partner Added', message: dName });
+            setDName('');
+            setDonorModal(false);
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Donor Name *</label>
+              <input required value={dName} onChange={(e) => setDName(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Short Code *</label>
+              <input required value={dCode} onChange={(e) => setDCode(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Country / Origin</label>
+              <input value={dCountry} onChange={(e) => setDCountry(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Contact Email</label>
+              <input type="email" value={dEmail} onChange={(e) => setDEmail(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Contact Person</label>
+            <input value={dContact} onChange={(e) => setDContact(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setDonorModal(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Donor</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Expenditure Modal */}
+      <Modal open={Boolean(expModalProject)} onClose={() => setExpModalProject(null)} title={`Record Expenditure — ${expModalProject?.code}`} size="md">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!expModalProject) return;
+            await spmsService.recordDonorExpenditure({
+              projectId: expModalProject.id,
+              periodLabel: 'FY 2026/27 Q2',
+              category: expCategory,
+              amountEtb: Number(expAmount),
+              description: expDesc,
+              recordedBy: user?.fullName || 'Coordinator',
+            });
+            notify({ type: 'success', title: 'Expenditure Logged' });
+            setExpAmount('');
+            setExpDesc('');
+            setExpModalProject(null);
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Category</label>
+            <input value={expCategory} onChange={(e) => setExpCategory(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Amount (ETB) *</label>
+            <input type="number" required value={expAmount} onChange={(e) => setExpAmount(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Description *</label>
+            <textarea required rows={2} value={expDesc} onChange={(e) => setExpDesc(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setExpModalProject(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Expenditure</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Physical Progress Modal */}
+      <Modal open={Boolean(physModalProject)} onClose={() => setPhysModalProject(null)} title={`Update Physical Accomplishment — ${physModalProject?.code}`} size="md">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!physModalProject) return;
+            await spmsService.updateProjectPhysicalProgress(physModalProject.id, physPct, physMilestones);
+            notify({ type: 'success', title: 'Physical Progress Updated' });
+            setPhysModalProject(null);
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Physical Accomplishment (%)</label>
+            <input type="number" min={0} max={100} value={physPct} onChange={(e) => setPhysPct(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Milestones Completed (of {physModalProject?.totalMilestones})</label>
+            <input type="number" min={0} max={physModalProject?.totalMilestones || 20} value={physMilestones} onChange={(e) => setPhysMilestones(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setPhysModalProject(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#16A36A] px-4 py-2 text-xs font-semibold text-white">Update Physical %</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// AUDIT & EVALUATION WORKSPACE
+// ------------------------------------------------------------------
+export const AuditWorkspace: React.FC<{
+  mode?:
+    | 'findings'
+    | 'create-finding'
+    | 'critical'
+    | 'resolved'
+    | 'corrective'
+    | 'pending-corrective'
+    | 'overdue-corrective'
+    | 'completed-corrective'
+    | 'trail'
+    | 'logs'
+    | 'logins'
+    | 'security';
+}> = ({ mode = 'findings' }) => {
+  const { data: store, isLoading, refetch } = useSpmsData();
+  const { user, canCreate, canApprove } = useAuth();
+  const { notify } = useToast();
+  const [findingModal, setFindingModal] = useState(mode === 'create-finding');
+  const [title, setTitle] = useState('');
+  const [orgUnitId, setOrgUnitId] = useState('');
+  const [severity, setSeverity] = useState<AuditFinding['severity']>('high');
+
+  useEffect(() => {
+    if (store?.orgUnits.length && !store.orgUnits.some((u) => u.id === orgUnitId)) {
+      setOrgUnitId(store.orgUnits[0].id);
+    }
+  }, [store?.orgUnits, orgUnitId]);
+  const [description, setDescription] = useState('');
+  const [recommendation, setRecommendation] = useState('');
+
+  // Filters & detail inspection state for logs / logins / security
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [actorFilter, setActorFilter] = useState('all');
+  const [severityFilter, setSeverityFilter] = useState('all');
+  const [eventFilter, setEventFilter] = useState('all');
+  const [inspectedLog, setInspectedLog] = useState<AuditTrailEntry | null>(null);
+  const [inspectedSecurity, setInspectedSecurity] = useState<SecurityEventEntry | null>(null);
+
+  const { data: securityEvents = [], refetch: refetchSecurity } = useQuery({
+    queryKey: ['admin-security-events'],
+    queryFn: () => spmsService.getSecurityEvents(),
+    enabled: mode === 'security' || mode === 'logs' || mode === 'trail',
+  });
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+
+  if (mode === 'trail' || mode === 'logs') {
+    const uniqueActors = Array.from(new Set(store.auditTrail.map((a) => a.actorName)));
+    const uniqueActions = Array.from(new Set(store.auditTrail.map((a) => a.action)));
+    const filteredLogs = store.auditTrail.filter((r) => {
+      if (actorFilter !== 'all' && r.actorName !== actorFilter) return false;
+      if (severityFilter !== 'all' && r.severity !== severityFilter) return false;
+      if (eventFilter !== 'all' && r.action !== eventFilter) return false;
+      if (dateFrom && r.timestamp.slice(0, 10) < dateFrom) return false;
+      if (dateTo && r.timestamp.slice(0, 10) > dateTo) return false;
+      return true;
+    });
+
+    const trailCols: TableColumn<AuditTrailEntry>[] = [
+      {
+        key: 'timestamp',
+        header: 'Timestamp',
+        accessor: (r) => r.timestamp.slice(0, 19).replace('T', ' '),
+      },
+      {
+        key: 'actorName',
+        header: 'Actor',
+        accessor: (r) => `${r.actorName} (${r.actorRole})`,
+      },
+      { key: 'action', header: 'Event Type', accessor: (r) => r.action },
+      { key: 'entityType', header: 'Resource', accessor: (r) => `${r.entityType} (${r.entityId || '—'})` },
+      { key: 'summary', header: 'Summary', accessor: (r) => r.summary },
+      {
+        key: 'severity',
+        header: 'Severity',
+        accessor: (r) => r.severity,
+        render: (r) => <StatusBadge status={r.severity} />,
+      },
+      {
+        key: 'inspect',
+        header: 'Inspect',
+        sortable: false,
+        accessor: (r) => r.id,
+        render: (r) => (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setInspectedLog(r);
+            }}
+            className="rounded-lg bg-slate-100 p-1.5 text-slate-700 hover:bg-slate-200"
+            title="Inspect Event Details"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+        ),
+      },
+    ];
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">Immutable System Audit Logs</h2>
+            <p className="text-xs text-[#64748B]">
+              Append-only system log capturing CRUD, approvals, role changes, authentication & configuration updates.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh Logs
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-card sm:grid-cols-5">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#64748B]">From Date</label>
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#64748B]">To Date</label>
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#64748B]">Actor / User</label>
+            <select value={actorFilter} onChange={(e) => setActorFilter(e.target.value)} className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs">
+              <option value="all">All Actors</option>
+              {uniqueActors.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#64748B]">Event Type</label>
+            <select value={eventFilter} onChange={(e) => setEventFilter(e.target.value)} className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs">
+              <option value="all">All Events</option>
+              {uniqueActions.map((act) => (
+                <option key={act} value={act}>{act}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#64748B]">Severity</label>
+            <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)} className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs">
+              <option value="all">All Severities</option>
+              <option value="info">Info</option>
+              <option value="warning">Warning</option>
+              <option value="security">Security</option>
+            </select>
+          </div>
+        </div>
+
+        <DataTable
+          data={filteredLogs}
+          columns={trailCols}
+          rowKey={(r) => r.id}
+          exportFilename="hu-audit-logs"
+          onRowClick={(r) => setInspectedLog(r)}
+        />
+
+        <Modal
+          open={Boolean(inspectedLog)}
+          onClose={() => setInspectedLog(null)}
+          title="Audit Event Inspection"
+          subtitle={inspectedLog?.action || ''}
+          size="md"
+        >
+          {inspectedLog && (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+                <div><span className="text-[#64748B]">Event ID</span><p className="font-mono text-[#12324D]">{inspectedLog.id}</p></div>
+                <div><span className="text-[#64748B]">Timestamp</span><p className="font-semibold text-[#12324D]">{inspectedLog.timestamp}</p></div>
+                <div><span className="text-[#64748B]">Actor</span><p className="font-semibold text-[#12324D]">{inspectedLog.actorName}</p></div>
+                <div><span className="text-[#64748B]">IP Address</span><p className="font-semibold text-[#12324D]">{inspectedLog.ipAddress}</p></div>
+                <div><span className="text-[#64748B]">Resource</span><p className="font-semibold text-[#12324D]">{inspectedLog.entityType} ({inspectedLog.entityId})</p></div>
+                <div><span className="text-[#64748B]">Severity</span><div className="mt-0.5"><StatusBadge status={inspectedLog.severity} /></div></div>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-3">
+                <span className="text-[#64748B]">Event Summary</span>
+                <p className="mt-1 font-medium text-[#12324D]">{inspectedLog.summary}</p>
+              </div>
+              <p className="text-[11px] text-[#64748B]">Tamper-resistant append-only log: records cannot be altered or deleted via administrative UI.</p>
+            </div>
+          )}
+        </Modal>
+      </div>
+    );
+  }
+
+  if (mode === 'logins') {
+    const filteredLogins = store.loginHistory.filter((r) => {
+      if (dateFrom && r.createdAt.slice(0, 10) < dateFrom) return false;
+      if (dateTo && r.createdAt.slice(0, 10) > dateTo) return false;
+      return true;
+    });
+    const loginCols: TableColumn<LoginHistoryEntry>[] = [
+      { key: 'createdAt', header: 'Timestamp', accessor: (r) => r.createdAt.slice(0, 19).replace('T', ' ') },
+      { key: 'email', header: 'Email Account', accessor: (r) => r.email, render: (r) => <span className="font-bold text-[#12324D]">{r.email}</span> },
+      {
+        key: 'success',
+        header: 'Outcome',
+        accessor: (r) => (r.success ? 'Success' : 'Failed'),
+        render: (r) => <StatusBadge status={r.success ? 'active' : 'critical'} />,
+      },
+      { key: 'ipAddress', header: 'IP Address', accessor: (r) => r.ipAddress || 'Unknown' },
+      { key: 'userAgent', header: 'Client / Agent', accessor: (r) => r.userAgent || '—' },
+      { key: 'failureReason', header: 'Reason / Notes', accessor: (r) => r.failureReason || 'Verified JWT session issued' },
+    ];
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">Authentication & Login History</h2>
+            <p className="text-xs text-[#64748B]">Track successful sign-ins, failed credential attempts, IP addresses & user agents.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs" />
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs" />
+          </div>
+        </div>
+        <DataTable
+          data={filteredLogins}
+          columns={loginCols}
+          rowKey={(r) => r.id}
+          exportFilename="hu-login-history"
+          filters={[
+            {
+              key: 'outcome',
+              label: 'Outcome',
+              options: [
+                { label: 'Successful', value: 'true' },
+                { label: 'Failed', value: 'false' },
+              ],
+              predicate: (r, val) => String(r.success) === val,
+            },
+          ]}
+        />
+      </div>
+    );
+  }
+
+  if (mode === 'security') {
+    const filteredSec = securityEvents.filter((s) => {
+      if (severityFilter !== 'all' && s.severity !== severityFilter) return false;
+      if (dateFrom && s.createdAt.slice(0, 10) < dateFrom) return false;
+      if (dateTo && s.createdAt.slice(0, 10) > dateTo) return false;
+      return true;
+    });
+    const secCols: TableColumn<SecurityEventEntry>[] = [
+      { key: 'createdAt', header: 'Timestamp', accessor: (r) => r.createdAt.slice(0, 19).replace('T', ' ') },
+      { key: 'source', header: 'Source', accessor: (r) => r.source },
+      { key: 'eventType', header: 'Security Event', accessor: (r) => r.eventType },
+      { key: 'actorName', header: 'Actor / Account', accessor: (r) => r.actorName },
+      { key: 'summary', header: 'Details', accessor: (r) => r.summary },
+      {
+        key: 'severity',
+        header: 'Severity',
+        accessor: (r) => r.severity,
+        render: (r) => (
+          <StatusBadge
+            status={r.severity === 'CRITICAL' ? 'critical' : r.severity === 'WARNING' ? 'warning' : 'info'}
+          />
+        ),
+      },
+    ];
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">Security Events & Policy Alerts</h2>
+            <p className="text-xs text-[#64748B]">Privileged role updates, password resets, account suspensions & failed sign-ins.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+            >
+              <option value="all">All Severities</option>
+              <option value="CRITICAL">Critical</option>
+              <option value="WARNING">Warning</option>
+              <option value="INFO">Info</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => refetchSecurity()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#12324D]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
+        </div>
+        <DataTable
+          data={filteredSec}
+          columns={secCols}
+          rowKey={(r) => `${r.source}-${r.id}`}
+          exportFilename="hu-security-events"
+          onRowClick={(r) => setInspectedSecurity(r)}
+        />
+        <Modal
+          open={Boolean(inspectedSecurity)}
+          onClose={() => setInspectedSecurity(null)}
+          title="Security Event Detail"
+          subtitle={inspectedSecurity?.eventType || ''}
+          size="md"
+        >
+          {inspectedSecurity && (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+                <div><span className="text-[#64748B]">Source</span><p className="font-semibold text-[#12324D]">{inspectedSecurity.source}</p></div>
+                <div><span className="text-[#64748B]">Severity</span><p className="font-semibold text-[#12324D]">{inspectedSecurity.severity}</p></div>
+                <div><span className="text-[#64748B]">Actor</span><p className="font-semibold text-[#12324D]">{inspectedSecurity.actorName}</p></div>
+                <div><span className="text-[#64748B]">IP Address</span><p className="font-semibold text-[#12324D]">{inspectedSecurity.ipAddress}</p></div>
+              </div>
+              <p className="rounded-xl border border-slate-200 p-3 text-[#12324D]">{inspectedSecurity.summary}</p>
+            </div>
+          )}
+        </Modal>
+      </div>
+    );
+  }
+
+  if (mode.includes('corrective')) {
+    const actions = store.correctiveActions.filter((a) => {
+      if (mode === 'pending-corrective') return a.status === 'pending' || a.status === 'in_progress';
+      if (mode === 'overdue-corrective') return a.status === 'overdue';
+      if (mode === 'completed-corrective') return a.status === 'completed' || a.status === 'verified';
+      return true;
+    });
+    const caCols: TableColumn<CorrectiveAction>[] = [
+      { key: 'title', header: 'Corrective Action', accessor: (r) => r.title, render: (r) => <span className="font-bold text-[#12324D]">{r.title}</span> },
+      { key: 'orgUnitName', header: 'Responsible Unit', accessor: (r) => r.orgUnitName },
+      { key: 'assignedTo', header: 'Assigned To', accessor: (r) => r.assignedTo },
+      { key: 'dueDate', header: 'Due Date', accessor: (r) => r.dueDate },
+      { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+      {
+        key: 'actions',
+        header: 'Evaluation',
+        sortable: false,
+        accessor: (r) => r.id,
+        render: (r) =>
+          canApprove('corrective_actions') && r.status !== 'verified' ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await spmsService.updateCorrectiveActionStatus(r.id, 'verified', 'Verified by Internal Audit');
+                notify({ type: 'success', title: 'Corrective Action Verified & Closed' });
+              }}
+              className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-[#16A36A]"
+            >
+              Verify & Close
+            </button>
+          ) : null,
+      },
+    ];
+    return (
+      <div className="space-y-5">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">Corrective Actions Tracking</h2>
+          <p className="text-xs text-[#64748B]">Monitor unit remediation measures and auditor closure verification.</p>
+        </div>
+        <DataTable data={actions} columns={caCols} rowKey={(r) => r.id} exportFilename="hu-corrective-actions" />
+      </div>
+    );
+  }
+
+  const findings = store.auditFindings.filter((f) => {
+    if (mode === 'critical') return f.severity === 'critical' || f.severity === 'high';
+    if (mode === 'resolved') return f.status === 'resolved';
+    return true;
+  });
+
+  const findingCols: TableColumn<AuditFinding>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    { key: 'title', header: 'Audit Finding', accessor: (r) => r.title, render: (r) => <div><p className="font-bold text-[#12324D]">{r.title}</p><p className="text-[11px] text-[#64748B]">{r.description}</p></div> },
+    { key: 'orgUnitName', header: 'Unit', accessor: (r) => r.orgUnitName },
+    { key: 'severity', header: 'Severity', accessor: (r) => r.severity, render: (r) => <StatusBadge status={r.severity} /> },
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">Audit Findings & Compliance</h2>
+          <p className="text-xs text-[#64748B]">Independent audit findings. Auditors inspect records without modifying original unit submissions.</p>
+        </div>
+        {canCreate('audit_findings') && (
+          <button type="button" onClick={() => setFindingModal(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
+            <Plus className="h-4 w-4" /> Create Finding
+          </button>
+        )}
+      </div>
+
+      <DataTable data={findings} columns={findingCols} rowKey={(r) => r.id} exportFilename="hu-audit-findings" />
+
+      <Modal open={findingModal} onClose={() => setFindingModal(false)} title="Create Audit Finding">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const unit = store.orgUnits.find((u) => u.id === orgUnitId);
+            await spmsService.createAuditFinding({
+              title,
+              orgUnitId,
+              orgUnitName: unit?.name || 'Haramaya University',
+              severity,
+              status: 'open',
+              findingType: 'compliance',
+              description,
+              recommendation,
+              auditorName: user?.fullName || 'Internal Auditor',
+            });
+            notify({ type: 'success', title: 'Audit Finding Recorded', message: title });
+            setTitle('');
+            setDescription('');
+            setRecommendation('');
+            setFindingModal(false);
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Organizational Unit</label>
+              <select value={orgUnitId} onChange={(e) => setOrgUnitId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                {store.orgUnits.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Severity</label>
+              <select value={severity} onChange={(e) => setSeverity(e.target.value as AuditFinding['severity'])} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Finding Title *</label>
+            <input required value={title} onChange={(e) => setTitle(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Observation Details *</label>
+            <textarea required rows={2} value={description} onChange={(e) => setDescription(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Audit Recommendation *</label>
+            <textarea required rows={2} value={recommendation} onChange={(e) => setRecommendation(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setFindingModal(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#DC4652] px-4 py-2 text-xs font-semibold text-white">Log Finding</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// EXECUTIVE DECISION SUPPORT WORKSPACE (Requirement 6)
+// ------------------------------------------------------------------
+export const DecisionSupportWorkspace: React.FC<{
+  mode?: 'insights' | 'trends' | 'ai-summaries' | 'history';
+}> = ({ mode = 'insights' }) => {
+  const { data: store, isLoading } = useSpmsData();
+  const { user, canApprove } = useAuth();
+  const { notify } = useToast();
+  const [selectedDecision, setSelectedDecision] = useState<DecisionItem | null>(null);
+  const [decisionNote, setDecisionNote] = useState('');
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+
+  const items = store.decisions.filter((d) => {
+    if (mode === 'ai-summaries') return d.isAiAssisted;
+    if (mode === 'history') return d.status === 'decided' || d.status === 'in_execution' || d.status === 'closed';
+    return true;
+  });
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-bold text-[#12324D]">Executive Decision Support Workspace</h2>
+        <p className="text-xs text-[#64748B]">
+          Evidence-backed institutional recommendations, risk briefs & follow-up directives. AI-assisted synthesis is explicitly distinguished from verified institutional facts.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {items.map((item) => (
+          <div key={item.id} className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={item.priority} />
+                  {item.isAiAssisted ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-purple-50 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700">
+                      <Bot className="h-3 w-3" /> AI-Assisted Synthesis
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#16A36A]">
+                      <ShieldCheck className="h-3 w-3" /> Verified Institutional Fact
+                    </span>
+                  )}
+                </div>
+                <StatusBadge status={item.status} />
+              </div>
+
+              <h3 className="mt-3 text-sm font-bold text-[#12324D]">{item.title}</h3>
+              <p className="mt-1.5 text-xs text-[#64748B]">
+                <strong className="text-[#12324D]">Verified Evidence:</strong> {item.summary}
+              </p>
+              <div className="mt-3 rounded-xl bg-sky-50/70 p-3 text-xs text-[#12324D]">
+                <p className="font-semibold text-[#1166A5]">Recommended Action ({item.assignedUnitName}):</p>
+                <p className="mt-0.5">{item.recommendation}</p>
+              </div>
+              {item.decisionNote && (
+                <p className="mt-2.5 text-xs text-emerald-700">
+                  <strong>Executive Directive ({item.decidedBy}):</strong> {item.decisionNote}
+                </p>
+              )}
+            </div>
+
+            {canApprove('decision_support') && item.status === 'pending_review' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDecision(item);
+                  setDecisionNote('');
+                }}
+                className="mt-4 w-full rounded-xl bg-[#1166A5] py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+              >
+                Record Executive Decision & Assign Follow-up
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <Modal open={Boolean(selectedDecision)} onClose={() => setSelectedDecision(null)} title="Record Management Decision" subtitle={selectedDecision?.title} size="md">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!selectedDecision) return;
+            await spmsService.recordExecutiveDecision(
+              selectedDecision.id,
+              'decided',
+              decisionNote,
+              user?.fullName || 'University President'
+            );
+            notify({ type: 'success', title: 'Executive Decision Recorded', message: `Assigned to ${selectedDecision.assignedUnitName}` });
+            setSelectedDecision(null);
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Decision Directive & Follow-up Instructions *</label>
+            <textarea required rows={3} value={decisionNote} onChange={(e) => setDecisionNote(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" placeholder="Approve contingency reallocation and mandate weekly progress review..." />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setSelectedDecision(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Decision</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// SYSTEM INTEGRATIONS WORKSPACE (Requirement 5)
+// ------------------------------------------------------------------
+export const IntegrationsWorkspace: React.FC<{
+  mode?: 'overview' | 'systems' | 'api' | 'import' | 'export' | 'history' | 'logs' | 'failed';
+}> = ({ mode = 'overview' }) => {
+  const { data: store, isLoading } = useSpmsData();
+  const { notify } = useToast();
+  const [configSystem, setConfigSystem] = useState<IntegrationSystem | null>(null);
+  const [endpointUrl, setEndpointUrl] = useState('');
+  const [notes, setNotes] = useState('');
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+
+  const logs = store.integrationLogs.filter((l) => (mode === 'failed' ? l.status === 'failed' : true));
+  const logCols: TableColumn<IntegrationSyncLog>[] = [
+    { key: 'timestamp', header: 'Timestamp', accessor: (r) => r.timestamp.slice(0, 19).replace('T', ' ') },
+    { key: 'systemName', header: 'System', accessor: (r) => r.systemName },
+    { key: 'direction', header: 'Direction', accessor: (r) => r.direction },
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+    { key: 'errorMessage', header: 'Details / Error', accessor: (r) => r.errorMessage || `${r.recordsProcessed} records` },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-bold text-[#12324D]">Institutional System Integration Adapters ({mode.toUpperCase()})</h2>
+        <p className="text-xs text-[#64748B]">
+          Configurable adapter interfaces for HRIS, Student Information System (SIS), Financial Management (IFMIS), and LMS. Live sync requires backend API attachment (`VITE_API_BASE_URL`).
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {store.integrations.map((sys) => (
+          <div key={sys.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-[#1166A5]">
+                  <Plug className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#12324D]">{sys.name}</h3>
+                  <p className="text-[11px] text-[#64748B]">Adapter: {sys.adapterKey} · Type: {sys.systemType}</p>
+                </div>
+              </div>
+              <StatusBadge status={sys.status} />
+            </div>
+
+            <p className="mt-3 text-xs text-[#64748B]">{sys.notes}</p>
+            <p className="mt-2 truncate rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-[#12324D]">
+              Endpoint: {sys.endpointUrl || 'Not configured'}
+            </p>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfigSystem(sys);
+                  setEndpointUrl(sys.endpointUrl);
+                  setNotes(sys.notes);
+                }}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+              >
+                Configure API
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await spmsService.attemptIntegrationSync(sys.id);
+                    notify({ type: 'success', title: 'Sync Triggered' });
+                  } catch (err) {
+                    notify({
+                      type: 'error',
+                      title: 'Synchronization Deferred',
+                      message: err instanceof Error ? err.message : 'Backend endpoint unavailable.',
+                    });
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-[#1166A5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07518C]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Test / Retry Sync
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <DataTable data={logs} columns={logCols} rowKey={(r) => r.id} exportFilename="hu-integration-logs" />
+
+      <Modal open={Boolean(configSystem)} onClose={() => setConfigSystem(null)} title={`Configure Adapter — ${configSystem?.systemType}`} size="md">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!configSystem) return;
+            await spmsService.updateIntegrationEndpoint(configSystem.id, endpointUrl, notes);
+            notify({ type: 'success', title: 'Adapter Configuration Saved' });
+            setConfigSystem(null);
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Backend Adapter Endpoint URL</label>
+            <input
+              type="url"
+              value={endpointUrl}
+              onChange={(e) => setEndpointUrl(e.target.value)}
+              placeholder="https://api.haramaya.edu.et/adapters/hris"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Integration Notes</label>
+            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setConfigSystem(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Adapter</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// STUDENT ENGAGEMENT, SURVEYS, SUGGESTIONS & ANNOUNCEMENTS
+// ------------------------------------------------------------------
+export const StudentEngagementWorkspace: React.FC<{
+  mode: 'surveys' | 'survey-results' | 'suggestions' | 'submit-suggestion' | 'consultations' | 'announcements';
+}> = ({ mode }) => {
+  const { data: store, isLoading } = useSpmsData();
+  const { user, canCreate, canReview } = useAuth();
+  const { notify } = useToast();
+
+  const [sugTitle, setSugTitle] = useState('');
+  const [sugCategory, setSugCategory] = useState<StudentSuggestion['category']>('Academic Quality');
+  const [sugDesc, setSugDesc] = useState('');
+  const [respondTarget, setRespondTarget] = useState<StudentSuggestion | null>(null);
+  const [responseNote, setResponseNote] = useState('');
+  const [annOpen, setAnnOpen] = useState(false);
+  const [annTitle, setAnnTitle] = useState('');
+  const [annContent, setAnnContent] = useState('');
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+
+  if (mode === 'surveys' || mode === 'survey-results') {
+    return (
+      <div className="space-y-5">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">
+            {mode === 'survey-results' ? 'Student Survey Analytics & Participation' : 'Active University Surveys'}
+          </h2>
+          <p className="text-xs text-[#64748B]">Collect structured student feedback on strategic priorities and campus services.</p>
+        </div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {store.surveys.map((srv) => (
+            <div key={srv.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#1166A5]">{srv.reportingPeriod}</span>
+                <StatusBadge status={srv.userResponded ? 'completed' : srv.status} />
+              </div>
+              <h3 className="mt-2 text-sm font-bold text-[#12324D]">{srv.title}</h3>
+              <p className="mt-1 text-xs text-[#64748B]">{srv.description}</p>
+              <div className="mt-3 space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
+                {srv.questions.map((q) => (
+                  <p key={q.id} className="text-[#12324D]">• {q.prompt}</p>
+                ))}
+              </div>
+              <div className="mt-4 flex items-center justify-between">
+                <span className="text-xs text-[#64748B]">{srv.totalResponses} responses · Closes {srv.deadline}</span>
+                {user?.role === 'STUDENT' && !srv.userResponded && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await spmsService.submitSurveyResponse(srv.id);
+                      notify({ type: 'success', title: 'Survey Response Submitted', message: 'Thank you for participating!' });
+                    }}
+                    className="rounded-xl bg-[#1166A5] px-3.5 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Submit Feedback
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'announcements' || mode === 'consultations') {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">
+              {mode === 'consultations' ? 'University Consultations & Community Activities' : 'Institutional Announcements'}
+            </h2>
+            <p className="text-xs text-[#64748B]">Official notices, town-halls & strategic engagement updates.</p>
+          </div>
+          {canCreate('announcements') && (
+            <button type="button" onClick={() => setAnnOpen(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
+              <Megaphone className="h-4 w-4" /> Publish Announcement
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-3">
+          {store.announcements.map((a) => (
+            <div key={a.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+              <div className="flex items-center justify-between">
+                <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-[#1166A5]">{a.category}</span>
+                <span className="text-xs text-[#64748B]">{a.publishedAt}</span>
+              </div>
+              <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{a.title}</h3>
+              <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{a.content}</p>
+              <p className="mt-2 text-[11px] font-medium text-[#1166A5]">Published by: {a.publishedBy}</p>
+            </div>
+          ))}
+        </div>
+
+        <Modal open={annOpen} onClose={() => setAnnOpen(false)} title="Publish University Announcement" size="md">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await spmsService.createAnnouncement({
+                title: annTitle,
+                audience: 'all',
+                category: 'Strategic Update',
+                content: annContent,
+                publishedBy: user?.fullName || 'University Leadership',
+                isPinned: true,
+              });
+              notify({ type: 'success', title: 'Announcement Published' });
+              setAnnTitle('');
+              setAnnContent('');
+              setAnnOpen(false);
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Title *</label>
+              <input required value={annTitle} onChange={(e) => setAnnTitle(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Message *</label>
+              <textarea required rows={3} value={annContent} onChange={(e) => setAnnContent(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setAnnOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+              <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Publish</button>
+            </div>
+          </form>
+        </Modal>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-bold text-[#12324D]">Student Suggestions & Institutional Responses</h2>
+        <p className="text-xs text-[#64748B]">Submit campus suggestions and track official review status.</p>
+      </div>
+
+      {canCreate('suggestions') && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await spmsService.createSuggestion({
+              title: sugTitle,
+              category: sugCategory,
+              description: sugDesc,
+              submittedBy: user?.fullName || 'Student',
+            });
+            notify({ type: 'success', title: 'Suggestion Submitted', message: sugTitle });
+            setSugTitle('');
+            setSugDesc('');
+          }}
+          className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card"
+        >
+          <h3 className="text-sm font-bold text-[#12324D]">Submit New Suggestion</h3>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <input
+              required
+              value={sugTitle}
+              onChange={(e) => setSugTitle(e.target.value)}
+              placeholder="Suggestion title..."
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs sm:col-span-2"
+            />
+            <select
+              value={sugCategory}
+              onChange={(e) => setSugCategory(e.target.value as StudentSuggestion['category'])}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            >
+              <option value="Academic Quality">Academic Quality</option>
+              <option value="Campus Infrastructure">Campus Infrastructure</option>
+              <option value="Digital Services">Digital Services</option>
+              <option value="Research & Labs">Research & Labs</option>
+              <option value="Student Welfare">Student Welfare</option>
+            </select>
+          </div>
+          <textarea
+            required
+            rows={2}
+            value={sugDesc}
+            onChange={(e) => setSugDesc(e.target.value)}
+            placeholder="Describe your suggestion..."
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+          />
+          <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
+            <MessageSquarePlus className="h-4 w-4" /> Submit Suggestion
+          </button>
+        </form>
+      )}
+
+      <div className="space-y-3">
+        {store.suggestions.map((s) => (
+          <div key={s.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#1166A5]">{s.category}</span>
+              <StatusBadge status={s.status} />
+            </div>
+            <h4 className="mt-1.5 text-sm font-bold text-[#12324D]">{s.title}</h4>
+            <p className="mt-1 text-xs text-[#64748B]">{s.description}</p>
+            {s.officialResponse && (
+              <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-[#12324D]">
+                <strong className="text-[#16A36A]">Official Response ({s.respondedBy}):</strong> {s.officialResponse}
+              </div>
+            )}
+            {canReview('suggestions') && s.status !== 'responded' && s.status !== 'implemented' && (
+              <button
+                type="button"
+                onClick={() => setRespondTarget(s)}
+                className="mt-3 rounded-xl bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#1166A5]"
+              >
+                Respond to Student
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <Modal open={Boolean(respondTarget)} onClose={() => setRespondTarget(null)} title="Respond to Student Suggestion" size="md">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!respondTarget) return;
+            await spmsService.respondToSuggestion(respondTarget.id, responseNote, user?.fullName || 'SPDO');
+            notify({ type: 'success', title: 'Response Recorded' });
+            setResponseNote('');
+            setRespondTarget(null);
+          }}
+          className="space-y-4"
+        >
+          <p className="text-xs font-semibold text-[#12324D]">{respondTarget?.title}</p>
+          <textarea required rows={3} value={responseNote} onChange={(e) => setResponseNote(e.target.value)} placeholder="Enter official institutional response..." className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRespondTarget(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Send Response</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// SHARED NOTIFICATIONS & PROFILE WORKSPACES
+// ------------------------------------------------------------------
+export const NotificationsWorkspace: React.FC = () => {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const { data: store, isLoading } = useSpmsData();
+  const [tab, setTab] = useState<'all' | 'unread' | 'preferences'>('all');
+  const [selectedNotif, setSelectedNotif] = useState<AppNotification | null>(null);
+
+  const { data: prefs } = useQuery({
+    queryKey: ['notification-preferences'],
+    queryFn: () => spmsService.getNotificationPreferences(),
+  });
+  const [prefState, setPrefState] = useState<NotificationPreferences>({
+    deadlineAlerts: true,
+    reportSubmissions: true,
+    securityAlerts: true,
+    systemEvents: true,
+    emailDigest: false,
+  });
+
+  useEffect(() => {
+    if (prefs) setPrefState(prefs);
+  }, [prefs]);
+
+  if (isLoading || !store || !user) return <DashboardSkeleton />;
+
+  const myNotifs = store.notifications.filter((n) => n.targetRoles.includes(user.role));
+  const unreadNotifs = myNotifs.filter((n) => !n.isRead);
+  const visibleNotifs = tab === 'unread' ? unreadNotifs : myNotifs;
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">Notification Center</h2>
+          <p className="text-xs text-[#64748B]">
+            Real-time alerts tailored for {ACTOR_ROLES[user.role].label} ({unreadNotifs.length} unread).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={async () => {
+            await spmsService.markAllNotificationsRead(user.role);
+            await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+            notify({ type: 'success', title: 'All Notifications Marked Read' });
+          }}
+          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#1166A5] hover:bg-slate-50"
+        >
+          Mark All Read
+        </button>
+      </div>
+
+      <div className="flex gap-2 border-b border-slate-200 pb-2 text-xs font-semibold">
+        {[
+          { key: 'all', label: `All (${myNotifs.length})` },
+          { key: 'unread', label: `Unread (${unreadNotifs.length})` },
+          { key: 'preferences', label: 'Preferences' },
+        ].map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setTab(t.key as typeof tab)}
+            className={`rounded-xl px-3.5 py-2 ${
+              tab === t.key ? 'bg-[#1166A5] text-white' : 'bg-white text-[#64748B] hover:bg-slate-100'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'preferences' ? (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await spmsService.updateNotificationPreferences(prefState);
+            notify({ type: 'success', title: 'Notification Preferences Saved' });
+          }}
+          className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card"
+        >
+          <h3 className="text-sm font-bold text-[#12324D]">Alert Subscription Preferences</h3>
+          {(
+            [
+              ['deadlineAlerts', 'Reporting cycle opening & submission deadline reminders'],
+              ['reportSubmissions', 'Performance report submissions & approval workflow alerts'],
+              ['securityAlerts', 'Security events, password resets & failed sign-in alerts'],
+              ['systemEvents', 'Organizational structure & system maintenance notifications'],
+              ['emailDigest', 'Receive daily institutional email digest summaries'],
+            ] as Array<[keyof NotificationPreferences, string]>
+          ).map(([k, label]) => (
+            <label key={k} className="flex items-center gap-2.5 text-xs text-[#12324D]">
+              <input
+                type="checkbox"
+                checked={prefState[k]}
+                onChange={(e) => setPrefState({ ...prefState, [k]: e.target.checked })}
+              />
+              {label}
+            </label>
+          ))}
+          <div className="flex justify-end pt-2">
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
+              Save Preferences
+            </button>
+          </div>
+        </form>
+      ) : visibleNotifs.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-[#64748B]">
+          No notifications in this view.
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {visibleNotifs.map((n) => (
+            <div
+              key={n.id}
+              onClick={async () => {
+                if (!n.isRead) {
+                  await spmsService.markNotificationRead(n.id);
+                  await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                }
+                setSelectedNotif(n);
+              }}
+              className={`cursor-pointer rounded-2xl border p-4 shadow-card transition ${
+                n.isRead ? 'border-slate-200 bg-white' : 'border-sky-200 bg-sky-50/50'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Bell className="h-4 w-4 text-[#1166A5]" />
+                  <p className="text-sm font-bold text-[#12324D]">{n.title}</p>
+                </div>
+                <StatusBadge status={n.isRead ? 'closed' : 'open'} />
+              </div>
+              <p className="mt-1 text-xs text-[#64748B]">{n.message}</p>
+              <p className="mt-1.5 text-[11px] text-slate-400">{n.createdAt}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(selectedNotif)}
+        onClose={() => setSelectedNotif(null)}
+        title={selectedNotif?.title || 'Notification Details'}
+        size="md"
+      >
+        {selectedNotif && (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <StatusBadge status={selectedNotif.type} />
+              <span className="text-[#64748B]">{selectedNotif.createdAt}</span>
+            </div>
+            <p className="rounded-xl bg-slate-50 p-4 text-sm text-[#12324D]">{selectedNotif.message}</p>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+};
+
+export const ProfileWorkspace: React.FC = () => {
+  const { user, refreshUser } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [fullName, setFullName] = useState(user?.fullName || '');
+  const [phone, setPhone] = useState(user?.phone || '');
+  const [title, setTitle] = useState(user?.title || '');
+  const [profileImage, setProfileImage] = useState(user?.profileImage || '');
+  const [employeeOrStudentId, setEmployeeOrStudentId] = useState(user?.employeeOrStudentId || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setFullName(user.fullName);
+      setPhone(user.phone || '');
+      setTitle(user.title || '');
+      setProfileImage(user.profileImage || '');
+      setEmployeeOrStudentId(user.employeeOrStudentId || '');
+    }
+  }, [user]);
+
+  const { data: recentActivity = [], refetch: refetchActivity } = useQuery({
+    queryKey: ['my-account-activity', user?.id],
+    queryFn: () => spmsService.getMyActivity(),
+    enabled: Boolean(user),
+  });
+
+  if (!user) return null;
+  const roleInfo = ACTOR_ROLES[user.role];
+
+  return (
+    <div className="max-w-4xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+        <div className="flex items-center gap-4">
+          {profileImage ? (
+            <img
+              src={profileImage}
+              alt={user.fullName}
+              className="h-16 w-16 rounded-2xl border border-slate-200 object-cover"
+            />
+          ) : (
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#1166A5] text-xl font-bold text-white">
+              {user.avatarInitials}
+            </div>
+          )}
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">{user.fullName}</h2>
+            <p className="text-xs text-[#64748B]">
+              {user.email} · {user.orgUnitName}
+              {user.employeeOrStudentId ? ` · ID: ${user.employeeOrStudentId}` : ''}
+            </p>
+            <span className={`mt-2 inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${roleInfo.badgeColor}`}>
+              {roleInfo.label}
+            </span>
+          </div>
+        </div>
+        <div className="text-right text-xs text-[#64748B]">
+          <p>Account Status: <strong className="text-[#16A36A] uppercase">{user.status}</strong></p>
+          <p className="mt-1">Last Login: {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : 'Active Session'}</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSavingProfile(true);
+            try {
+              await spmsService.updateProfile({
+                fullName,
+                phone,
+                title,
+                profileImage,
+                employeeOrStudentId,
+              });
+              await refreshUser();
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              refetchActivity();
+              notify({ type: 'success', title: 'Profile Updated', message: 'Personal details persisted.' });
+            } catch (err) {
+              notify({ type: 'error', title: 'Update Failed', message: err instanceof Error ? err.message : 'Unable to save profile.' });
+            } finally {
+              setSavingProfile(false);
+            }
+          }}
+          className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card"
+        >
+          <div className="flex items-center gap-2">
+            <UserCircle className="h-4 w-4 text-[#1166A5]" />
+            <h3 className="text-sm font-bold text-[#12324D]">Personal Information & Picture</h3>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Full Name *</label>
+              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Official Title</label>
+                <input value={title} onChange={(e) => setTitle(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Phone Number</label>
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Employee / Student ID</label>
+                <input value={employeeOrStudentId} onChange={(e) => setEmployeeOrStudentId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Avatar / Photo URL</label>
+                <input value={profileImage} onChange={(e) => setProfileImage(e.target.value)} placeholder="/hu-logo.jpg or https://..." className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              </div>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button type="submit" disabled={savingProfile} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60">
+              {savingProfile ? 'Saving...' : 'Save Profile'}
+            </button>
+          </div>
+        </form>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (newPassword !== confirmPassword) {
+              notify({ type: 'error', title: 'Password Mismatch', message: 'New password and confirmation do not match.' });
+              return;
+            }
+            setChangingPassword(true);
+            try {
+              await spmsService.changePassword(currentPassword, newPassword);
+              setCurrentPassword('');
+              setNewPassword('');
+              setConfirmPassword('');
+              refetchActivity();
+              notify({ type: 'success', title: 'Password Changed', message: 'Your credentials were securely updated.' });
+            } catch (err) {
+              notify({ type: 'error', title: 'Verification Failed', message: err instanceof Error ? err.message : 'Unable to change password.' });
+            } finally {
+              setChangingPassword(false);
+            }
+          }}
+          className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card"
+        >
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-[#1166A5]" />
+            <h3 className="text-sm font-bold text-[#12324D]">Change Account Password</h3>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Current Password *</label>
+              <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">New Password (min 8 chars) *</label>
+              <input type="password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Confirm New Password *</label>
+              <input type="password" required minLength={8} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button type="submit" disabled={changingPassword} className="inline-flex items-center gap-1.5 rounded-xl bg-[#07518C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#12324D] disabled:opacity-60">
+              <Lock className="h-3.5 w-3.5" />
+              {changingPassword ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-[#1166A5]" />
+            <h3 className="text-sm font-bold text-[#12324D]">Recent Account Activity</h3>
+          </div>
+          <span className="text-[11px] text-[#64748B]">Assigned Unit: {user.orgUnitName}</span>
+        </div>
+        {recentActivity.length === 0 ? (
+          <p className="text-xs text-[#64748B]">No recent activity recorded for this account.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 text-xs">
+            {recentActivity.slice(0, 10).map((act) => (
+              <div key={act.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div>
+                  <span className="font-semibold text-[#12324D]">{act.action}</span>{' '}
+                  <span className="text-[#64748B]">— {act.summary}</span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {act.timestamp ? act.timestamp.slice(0, 19).replace('T', ' ') : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,2269 @@
+import { mockDb, MockStoreState } from '@/adapters/mockDatabase';
+import { apiClient, setStoredToken } from '@/api/client';
+import { ENV } from '@/config/env';
+import { DEFAULT_PERMISSION_MATRIX } from '@/constants/roles';
+import {
+  AcademicYear,
+  ActionPlan,
+  ActorRole,
+  Announcement,
+  AppNotification,
+  AuditFinding,
+  AuditTrailEntry,
+  CorrectiveAction,
+  DecisionItem,
+  DonorExpenditure,
+  DonorOrganization,
+  DonorProject,
+  EvidenceDocument,
+  IntegrationSyncLog,
+  IntegrationSystem,
+  KPIDefinition,
+  KPIMeasurement,
+  LoginHistoryEntry,
+  NotificationPreferences,
+  OrgUnit,
+  PerformanceReport,
+  PlanActivity,
+  ReportingCycle,
+  ResourceType,
+  PermissionAction,
+  RolePermissionMatrix,
+  SecurityEventEntry,
+  StrategicObjective,
+  StrategicPeriod,
+  StrategicPillar,
+  StrategicPlan,
+  StudentSuggestion,
+  StudentSurvey,
+  SystemHealthMetrics,
+  SystemSettings,
+  UserAccount,
+} from '@/types/domain';
+
+export interface AuthSessionPayload {
+  token: string;
+  user: UserAccount;
+  permissions: RolePermissionMatrix;
+}
+
+const SESSION_STORAGE_KEY = 'hu_spms_session_user_v1';
+
+const FRONTEND_TO_BACKEND_ROLE: Record<ActorRole, string> = {
+  SYSTEM_ADMIN: 'SYSTEM_ADMINISTRATOR',
+  PRESIDENT: 'UNIVERSITY_PRESIDENT_VICE_PRESIDENT',
+  SPDO: 'STRATEGIC_PLANNING_DEVELOPMENT_OFFICE',
+  DEAN: 'COLLEGE_DEAN_DIRECTORATE_HEAD',
+  DEPARTMENT_HEAD: 'DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON',
+  DONOR_COORDINATOR: 'DONOR_PROJECT_COORDINATOR',
+  AUDITOR: 'INTERNAL_AUDITOR_EVALUATOR',
+  STUDENT: 'STUDENT',
+};
+
+const BACKEND_TO_FRONTEND_ROLE: Record<string, ActorRole> = Object.entries(
+  FRONTEND_TO_BACKEND_ROLE
+).reduce<Record<string, ActorRole>>((acc, [fe, be]) => {
+  acc[be] = fe as ActorRole;
+  acc[fe] = fe as ActorRole;
+  return acc;
+}, {});
+
+function toFrontendRole(role?: string): ActorRole {
+  return (role && BACKEND_TO_FRONTEND_ROLE[role]) || 'STUDENT';
+}
+
+function toBackendRole(role: ActorRole): string {
+  return FRONTEND_TO_BACKEND_ROLE[role] || role;
+}
+
+function normalizeUser(raw: Record<string, unknown>): UserAccount {
+  const fullName = String(raw.fullName || 'HU User');
+  const initials = fullName
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+  return {
+    id: String(raw.id || ''),
+    fullName,
+    email: String(raw.email || ''),
+    employeeOrStudentId: String(raw.employeeOrStudentId || ''),
+    role: toFrontendRole(String(raw.role || (Array.isArray(raw.roles) ? raw.roles[0] : 'STUDENT'))),
+    status: String(raw.status || 'active').toLowerCase() as UserAccount['status'],
+    orgUnitId: String(raw.orgUnitId || ''),
+    orgUnitName: String(raw.orgUnitName || 'Haramaya University'),
+    title: String(raw.title || ''),
+    phone: String(raw.phone || ''),
+    profileImage: String(raw.profileImage || ''),
+    avatarInitials: initials || 'HU',
+    lastLoginAt: String(raw.lastLoginAt || ''),
+    createdAt: String(raw.createdAt || new Date().toISOString()),
+  };
+}
+
+function normalizeOrgUnit(raw: Record<string, unknown>): OrgUnit {
+  return {
+    id: String(raw.id || ''),
+    code: String(raw.code || ''),
+    name: String(raw.name || ''),
+    type: String(raw.type || 'department').toLowerCase() as OrgUnit['type'],
+    parentId: (raw.parentId as string) || null,
+    headName: String(raw.headName || ''),
+    staffCount: Number(raw.staffCount || 0),
+    status: raw.isActive === false || raw.status === 'inactive' ? 'inactive' : 'active',
+    performanceScore: Number(raw.performanceScore || 85),
+    activePlansCount: Number(raw.activePlansCount || 0),
+  };
+}
+
+function normalizeReportingCycle(raw: Record<string, unknown>): ReportingCycle {
+  return {
+    id: String(raw.id || ''),
+    academicYear: String(raw.academicYear || raw.academicYearId || '2026/27 (2019 E.C.)'),
+    name: String(raw.name || ''),
+    periodType: String(raw.periodType || 'quarterly').toLowerCase() as ReportingCycle['periodType'],
+    startDate: String(raw.startDate || '').slice(0, 10),
+    endDate: String(raw.endDate || '').slice(0, 10),
+    submissionDeadline: String(raw.submissionDeadline || '').slice(0, 10),
+    status: String(raw.status || 'open').toLowerCase() as ReportingCycle['status'],
+    completionRate: Number(raw.completionRate || 0),
+  };
+}
+
+function currentActorInfo(): { id: string; name: string; role: ActorRole } {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as UserAccount;
+      return { id: parsed.id, name: parsed.fullName, role: parsed.role };
+    }
+  } catch {
+    // ignore
+  }
+  return { id: 'usr-admin', name: 'System Administrator', role: 'SYSTEM_ADMIN' };
+}
+
+const liveMutationListeners = new Set<() => void>();
+
+export function subscribeLiveMutations(fn: () => void) {
+  liveMutationListeners.add(fn);
+  return () => {
+    liveMutationListeners.delete(fn);
+  };
+}
+
+function notifyLiveMutation() {
+  liveMutationListeners.forEach((fn) => fn());
+}
+
+export const spmsService = {
+  // ---------------- AUTH ----------------
+  async login(email: string, _password: string): Promise<AuthSessionPayload> {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<{
+        token: string;
+        user: Record<string, unknown>;
+        permissions: RolePermissionMatrix;
+      }>('/api/v1/auth/login', {
+        email,
+        password: _password,
+      });
+      const user = normalizeUser(raw.user);
+      const permissions =
+        raw.permissions && Object.keys(raw.permissions).length > 0
+          ? raw.permissions
+          : DEFAULT_PERMISSION_MATRIX[user.role];
+      setStoredToken(raw.token);
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
+      return { token: raw.token, user, permissions };
+    }
+
+    const user = mockDb
+      .getState()
+      .users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+
+    if (!user) {
+      throw new Error('Invalid Haramaya University email or password.');
+    }
+
+    const token = `dev-mock-jwt-${user.id}-${Date.now()}`;
+    setStoredToken(token);
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
+
+    const permissions =
+      mockDb.getState().rolePermissions[user.role] || DEFAULT_PERMISSION_MATRIX[user.role];
+
+    mockDb.addAuditLog({
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'USER_LOGIN',
+      entityType: 'AuthSession',
+      entityId: user.id,
+      summary: `${user.fullName} signed in as ${user.role}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+
+    return { token, user, permissions };
+  },
+
+  async loginAsRole(role: ActorRole): Promise<AuthSessionPayload> {
+    const user = mockDb.getState().users.find((u) => u.role === role && u.status === 'active');
+    if (!user) {
+      throw new Error(`No active user found for role ${role}`);
+    }
+    return this.login(user.email, 'demo-pass');
+  },
+
+  async restoreSession(): Promise<AuthSessionPayload | null> {
+    const token = localStorage.getItem('hu_spms_auth_token');
+    if (!token) return null;
+
+    if (!ENV.USE_MOCK_API) {
+      const me = await apiClient.get<Record<string, unknown>>('/api/v1/auth/me');
+      const user = normalizeUser(me);
+      const permissions =
+        (me.permissions as RolePermissionMatrix) || DEFAULT_PERMISSION_MATRIX[user.role];
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
+      return { token, user, permissions };
+    }
+
+    try {
+      const rawUser = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (!rawUser) return null;
+      const parsed = JSON.parse(rawUser) as UserAccount;
+      const freshUser = mockDb.getState().users.find((u) => u.id === parsed.id) || parsed;
+      const permissions =
+        mockDb.getState().rolePermissions[freshUser.role] ||
+        DEFAULT_PERMISSION_MATRIX[freshUser.role];
+      return { token, user: freshUser, permissions };
+    } catch {
+      return null;
+    }
+  },
+
+  async logout(): Promise<void> {
+    if (!ENV.USE_MOCK_API) {
+      await apiClient.post('/api/v1/auth/logout');
+    }
+    setStoredToken(null);
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  },
+
+  async requestPasswordReset(email: string): Promise<{ message: string }> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.post('/api/v1/auth/forgot-password', { email });
+    }
+    return {
+      message: `Password reset instructions prepared for ${email}. Connect backend SMTP service to dispatch email.`,
+    };
+  },
+
+  // ---------------- SNAPSHOT ----------------
+  async getStoreSnapshot(): Promise<MockStoreState> {
+    if (!ENV.USE_MOCK_API) {
+      const boot = await apiClient.get<Record<string, unknown>>('/api/v1/dashboard/bootstrap');
+      const base = structuredClone(mockDb.getState());
+      const actor = currentActorInfo();
+
+      const orgUnits = Array.isArray(boot.orgUnits)
+        ? boot.orgUnits.map((o) => normalizeOrgUnit(o as Record<string, unknown>))
+        : [];
+      const orgNameById = new Map(orgUnits.map((o) => [o.id, o.name]));
+      const userNamesById = (boot.userNamesById as Record<string, string>) || {};
+
+      const reportingCycles = Array.isArray(boot.reportingCycles)
+        ? boot.reportingCycles.map((r) => normalizeReportingCycle(r as Record<string, unknown>))
+        : [];
+
+      const strategicPlans: StrategicPlan[] = Array.isArray(boot.strategicPlans)
+        ? boot.strategicPlans.map((p: Record<string, unknown>) => ({
+            id: String(p.id),
+            code: String(p.code),
+            title: String(p.title),
+            periodLabel: String(p.periodLabel || '2025–2030'),
+            startYear: Number(p.startYear || 2025),
+            endYear: Number(p.endYear || 2030),
+            status: String(p.status || 'draft').toLowerCase() as StrategicPlan['status'],
+            version: String(p.versionLabel || 'v1.0'),
+            ownerUnit: orgNameById.get(String(p.ownerUnitId || '')) || 'Strategic Planning & Development Office',
+            progressPercent: Number(p.progressPercent || 65),
+            summary: String(p.summary || ''),
+            priorities: [],
+            outcomes: [],
+            createdAt: String(p.createdAt || '').slice(0, 10),
+            updatedAt: String(p.updatedAt || '').slice(0, 10),
+            approvedBy: p.approvedById ? userNamesById[String(p.approvedById)] : undefined,
+          }))
+        : [];
+
+      const pillars: StrategicPillar[] = Array.isArray(boot.pillars)
+        ? boot.pillars.map((p: Record<string, unknown>) => ({
+            id: String(p.id),
+            planId: String(p.strategicPlanId || ''),
+            code: String(p.code),
+            title: String(p.title),
+            description: String(p.description || ''),
+            weightPercent: Number(p.weightPercent || 25),
+            achievementPercent: 80,
+            leadUnitName: orgNameById.get(String(p.leadUnitId || '')) || 'Haramaya University',
+          }))
+        : [];
+
+      const objectives: StrategicObjective[] = Array.isArray(boot.objectives)
+        ? boot.objectives.map((o: Record<string, unknown>) => ({
+            id: String(o.id),
+            planId: String(o.strategicPlanId || ''),
+            pillarId: String(o.pillarId || ''),
+            code: String(o.code),
+            title: String(o.title),
+            description: String(o.description || ''),
+            expectedOutcome: String(o.expectedOutcome || ''),
+            assignedUnitId: String(o.assignedUnitId || ''),
+            assignedUnitName: orgNameById.get(String(o.assignedUnitId || '')) || 'Haramaya University',
+            targetPercent: Number(o.targetPercent || 85),
+            achievementPercent: 82,
+            status: 'on_track',
+          }))
+        : [];
+
+      const actionPlans: ActionPlan[] = Array.isArray(boot.actionPlans)
+        ? boot.actionPlans.map((ap: Record<string, unknown>) => ({
+            id: String(ap.id),
+            objectiveId: String(ap.objectiveId || ''),
+            orgUnitId: String(ap.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(ap.orgUnitId || '')) || 'Haramaya University',
+            title: String(ap.title),
+            periodType: String(ap.periodType || 'quarterly').toLowerCase() as ActionPlan['periodType'],
+            reportingPeriod: String(ap.reportingPeriodId || 'FY 2026/27'),
+            status: String(ap.status || 'active').toLowerCase() as ActionPlan['status'],
+            completionPercent: Number(ap.progressPercent || 0),
+            budgetAllocatedEtb: Number(ap.budgetAllocatedEtb || 0),
+            startDate: String(ap.plannedStart || '').slice(0, 10),
+            endDate: String(ap.plannedEnd || '').slice(0, 10),
+          }))
+        : [];
+
+      const activities: PlanActivity[] = Array.isArray(boot.activities)
+        ? boot.activities.map((a: Record<string, unknown>) => ({
+            id: String(a.id),
+            actionPlanId: String(a.actionPlanId || ''),
+            orgUnitId: String(a.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(a.orgUnitId || '')) || 'Haramaya University',
+            title: String(a.title),
+            milestone: String(a.milestone || ''),
+            deliverable: String(a.deliverable || ''),
+            targetValue: String(a.targetValue || ''),
+            actualValue: String(a.actualValue || '0'),
+            dueDate: String(a.dueDate || '').slice(0, 10),
+            status: String(a.status || 'in_progress').toLowerCase() as PlanActivity['status'],
+            ownerName: userNamesById[String(a.responsibleUserId || '')] || 'Unit Focal Person',
+          }))
+        : [];
+
+      const kpis: KPIDefinition[] = Array.isArray(boot.kpis)
+        ? boot.kpis.map((k: Record<string, unknown>) => {
+            const pct = Number(k.achievementPercent || 0);
+            return {
+              id: String(k.id),
+              code: String(k.code),
+              title: String(k.name || k.title || ''),
+              category: 'Institutional Governance',
+              objectiveId: String(k.objectiveId || ''),
+              orgUnitId: String(k.orgUnitId || ''),
+              orgUnitName: orgNameById.get(String(k.orgUnitId || '')) || 'Haramaya University',
+              unitType: String(k.measurementType || 'number').toLowerCase() as KPIDefinition['unitType'],
+              unitLabel: String(k.measurementUnit || ''),
+              baselineValue: Number(k.baselineValue || 0),
+              annualTarget: Number(k.annualTarget || 0),
+              q1Target: Number(k.q1Target || 0),
+              q2Target: Number(k.q2Target || 0),
+              q3Target: Number(k.q3Target || 0),
+              q4Target: Number(k.q4Target || 0),
+              currentActual: Number(k.currentActual || 0),
+              achievementPercent: pct,
+              status: pct >= 100 ? 'exceeding' : pct >= 80 ? 'on_track' : pct >= 60 ? 'warning' : 'critical',
+              lastMeasuredAt: String(k.updatedAt || '').slice(0, 10),
+            };
+          })
+        : [];
+
+      const kpiMeasurements: KPIMeasurement[] = Array.isArray(boot.kpiMeasurements)
+        ? boot.kpiMeasurements.map((m: Record<string, unknown>) => ({
+            id: String(m.id),
+            kpiId: String(m.kpiId || ''),
+            periodLabel: String(m.periodLabel || ''),
+            recordedValue: Number(m.recordedValue || 0),
+            targetValue: Number(m.targetValue || 0),
+            achievementPercent: Number(m.achievementPercent || 0),
+            recordedBy: userNamesById[String(m.recordedById || '')] || 'Focal Person',
+            recordedAt: String(m.recordedAt || '').slice(0, 10),
+            notes: String(m.notes || ''),
+          }))
+        : [];
+
+      const reports: PerformanceReport[] = Array.isArray(boot.reports)
+        ? boot.reports.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            code: String(r.code),
+            title: String(r.title),
+            reportType: String(r.reportType || 'quarterly').toLowerCase() as PerformanceReport['reportType'],
+            reportingPeriod: String(r.reportingPeriodLabel || ''),
+            academicYear: base.settings.currentAcademicYear,
+            orgUnitId: String(r.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(r.orgUnitId || '')) || 'Haramaya University',
+            objectiveId: String(r.objectiveId || ''),
+            kpiId: String(r.kpiId || ''),
+            plannedTarget: Number(r.plannedTarget || 0),
+            actualAchievement: Number(r.actualAchievement || 0),
+            achievementPercent: Number(r.achievementPercent || 0),
+            activitiesCompleted: String(r.activitiesCompleted || ''),
+            challenges: String(r.challenges || ''),
+            gapReasons: String(r.gapReasons || ''),
+            correctiveMeasures: String(r.correctiveMeasures || ''),
+            narrativeSummary: String(r.narrativeSummary || ''),
+            status: String(r.status || 'draft').toLowerCase() as PerformanceReport['status'],
+            submittedBy: userNamesById[String(r.preparedById || '')] || 'Staff',
+            submittedAt: String(r.submittedAt || r.createdAt || ''),
+            reviewedBy: r.reviewedById ? userNamesById[String(r.reviewedById)] : undefined,
+            reviewedAt: r.reviewedAt ? String(r.reviewedAt) : undefined,
+            reviewerComment: r.reviewerComment ? String(r.reviewerComment) : undefined,
+            evidenceIds: [],
+            version: Number(r.versionNumber || 1),
+          }))
+        : [];
+
+      const evidence: EvidenceDocument[] = Array.isArray(boot.evidence)
+        ? boot.evidence.map((d: Record<string, unknown>) => ({
+            id: String(d.id),
+            title: String(d.title),
+            fileName: String(d.originalFilename || d.fileName || ''),
+            fileType: String(d.mimeType || 'PDF'),
+            fileSizeKb: Math.max(1, Math.round(Number(d.sizeBytes || 0) / 1024)),
+            orgUnitId: String(d.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(d.orgUnitId || '')) || 'Haramaya University',
+            reportId: d.reportId ? String(d.reportId) : undefined,
+            projectId: d.projectId ? String(d.projectId) : undefined,
+            uploadedBy: userNamesById[String(d.uploadedById || '')] || 'Staff',
+            uploadedAt: String(d.uploadedAt || '').slice(0, 10),
+            verificationStatus: String(d.verificationStatus || 'pending').toLowerCase() as EvidenceDocument['verificationStatus'],
+            verifiedBy: d.verifiedById ? userNamesById[String(d.verifiedById)] : undefined,
+            notes: d.notes ? String(d.notes) : undefined,
+          }))
+        : [];
+
+      const rawProjects = Array.isArray(boot.donorProjects)
+        ? (boot.donorProjects as Array<Record<string, unknown>>)
+        : [];
+      const donors: DonorOrganization[] = Array.isArray(boot.donors)
+        ? boot.donors.map((d: Record<string, unknown>) => ({
+            id: String(d.id),
+            code: String(d.code),
+            name: String(d.name),
+            country: String(d.country),
+            contactPerson: String(d.contactPerson),
+            email: String(d.contactEmail || ''),
+            focusArea: String(d.focusArea),
+            totalCommittedEtb: Number(d.totalCommittedEtb || 0),
+            activeProjectsCount: rawProjects.filter((p) => String(p.donorId) === String(d.id)).length,
+          }))
+        : [];
+      const donorNameById = new Map(donors.map((d) => [d.id, d.name]));
+
+      const donorProjects: DonorProject[] = rawProjects.map((p: Record<string, unknown>) => ({
+        id: String(p.id),
+        code: String(p.code),
+        title: String(p.title),
+        deliverablesSummary: String(p.description || 'Verified milestone deliverables'),
+        donorId: String(p.donorId || ''),
+        donorName: donorNameById.get(String(p.donorId || '')) || 'Partner Donor',
+        orgUnitId: String(p.orgUnitId || ''),
+        orgUnitName: orgNameById.get(String(p.orgUnitId || '')) || 'Haramaya University',
+        coordinatorName: userNamesById[String(p.coordinatorId || '')] || 'Project Coordinator',
+        status: String(p.status || 'active').toLowerCase() as DonorProject['status'],
+        approvedBudgetEtb: Number(p.approvedBudgetEtb || 0),
+        allocatedBudgetEtb: Number(p.allocatedBudgetEtb || 0),
+        expenditureEtb: Number(p.expenditureEtb || 0),
+        physicalTargetPercent: Number(p.physicalTargetPercent || 100),
+        physicalActualPercent: Number(p.physicalActualPercent || 0),
+        milestonesCompleted: Number(p.milestonesCompleted || 0),
+        totalMilestones: Number(p.totalMilestones || 1),
+        startDate: String(p.startDate || '').slice(0, 10),
+        endDate: String(p.endDate || '').slice(0, 10),
+      }));
+
+      const donorExpenditures: DonorExpenditure[] = Array.isArray(boot.donorExpenditures)
+        ? boot.donorExpenditures.map((e: Record<string, unknown>) => ({
+            id: String(e.id),
+            projectId: String(e.projectId || ''),
+            periodLabel: String(e.periodLabel || ''),
+            category: String(e.category || ''),
+            amountEtb: Number(e.amountEtb || 0),
+            description: String(e.description || ''),
+            recordedAt: String(e.recordedAt || '').slice(0, 10),
+            recordedBy: userNamesById[String(e.recordedById || '')] || 'Coordinator',
+          }))
+        : [];
+
+      const auditFindings: AuditFinding[] = Array.isArray(boot.auditFindings)
+        ? boot.auditFindings.map((f: Record<string, unknown>) => ({
+            id: String(f.id),
+            code: String(f.code),
+            title: String(f.title),
+            orgUnitId: String(f.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(f.orgUnitId || '')) || 'Haramaya University',
+            reportId: f.reportId ? String(f.reportId) : undefined,
+            severity: String(f.severity || 'medium').toLowerCase() as AuditFinding['severity'],
+            status: String(f.status || 'open').toLowerCase() as AuditFinding['status'],
+            findingType: 'compliance',
+            description: String(f.description || ''),
+            recommendation: String(f.recommendation || ''),
+            auditorName: userNamesById[String(f.auditorId || '')] || 'Internal Auditor',
+            createdAt: String(f.createdAt || '').slice(0, 10),
+          }))
+        : [];
+
+      const correctiveActions: CorrectiveAction[] = Array.isArray(boot.correctiveActions)
+        ? boot.correctiveActions.map((c: Record<string, unknown>) => ({
+            id: String(c.id),
+            findingId: String(c.findingId || ''),
+            orgUnitId: String(c.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(c.orgUnitId || '')) || 'Haramaya University',
+            title: String(c.title),
+            assignedTo: String(c.assignedToName || ''),
+            dueDate: String(c.dueDate || '').slice(0, 10),
+            status: String(c.status || 'pending').toLowerCase() as CorrectiveAction['status'],
+            evidenceSubmitted: false,
+            auditorRemarks: c.auditorRemarks ? String(c.auditorRemarks) : undefined,
+          }))
+        : [];
+
+      const decisions: DecisionItem[] = Array.isArray(boot.decisions)
+        ? boot.decisions.map((d: Record<string, unknown>) => ({
+            id: String(d.id),
+            title: String(d.title),
+            category: String(d.category || 'gap_remediation').toLowerCase() as DecisionItem['category'],
+            summary: String(d.summary || ''),
+            recommendation: String(d.recommendation || ''),
+            isAiAssisted: Boolean(d.isAiAssisted),
+            status: String(d.status || 'pending_review').toLowerCase() as DecisionItem['status'],
+            assignedUnitName: orgNameById.get(String(d.assignedUnitId || '')) || 'Haramaya University',
+            decisionNote: d.decisionNote ? String(d.decisionNote) : undefined,
+            decidedBy: d.decidedById ? userNamesById[String(d.decidedById)] : undefined,
+            decidedAt: d.decidedAt ? String(d.decidedAt).slice(0, 10) : undefined,
+            priority: 'high',
+          }))
+        : [];
+
+      const integrations: IntegrationSystem[] = Array.isArray(boot.integrations)
+        ? boot.integrations.map((i: Record<string, unknown>) => ({
+            id: String(i.id),
+            name: String(i.name),
+            systemType: String(i.systemType || 'HRIS') as IntegrationSystem['systemType'],
+            adapterKey: String(i.adapterKey || ''),
+            endpointUrl: String(i.endpointUrl || ''),
+            status: String(i.status || 'not_configured').toLowerCase() as IntegrationSystem['status'],
+            lastSyncAt: i.lastSyncAt ? String(i.lastSyncAt) : null,
+            recordsSynced: 0,
+            notes: String(i.notes || ''),
+          }))
+        : [];
+      const intNameById = new Map(integrations.map((i) => [i.id, i.name]));
+
+      const integrationLogs: IntegrationSyncLog[] = Array.isArray(boot.integrationLogs)
+        ? boot.integrationLogs.map((l: Record<string, unknown>) => ({
+            id: String(l.id),
+            systemId: String(l.sourceId || ''),
+            systemName: intNameById.get(String(l.sourceId || '')) || 'External Adapter',
+            timestamp: String(l.createdAt || ''),
+            direction: String(l.direction || 'import').toLowerCase() as IntegrationSyncLog['direction'],
+            status: String(l.status || 'failed').toLowerCase() as IntegrationSyncLog['status'],
+            recordsProcessed: Number(l.recordsProcessed || 0),
+            errorMessage: l.errorMessage ? String(l.errorMessage) : undefined,
+          }))
+        : [];
+
+      const surveyQuestions = Array.isArray(boot.surveyQuestions)
+        ? (boot.surveyQuestions as Array<Record<string, unknown>>)
+        : [];
+      const respondedSet = new Set(
+        Array.isArray(boot.mySurveyResponseIds) ? (boot.mySurveyResponseIds as string[]) : []
+      );
+      const surveys: StudentSurvey[] = Array.isArray(boot.surveys)
+        ? boot.surveys.map((s: Record<string, unknown>) => ({
+            id: String(s.id),
+            title: String(s.title),
+            description: String(s.description || ''),
+            reportingPeriod: String(s.reportingPeriodLabel || ''),
+            status: String(s.status || 'active').toLowerCase() as StudentSurvey['status'],
+            totalResponses: 0,
+            deadline: String(s.deadline || '').slice(0, 10),
+            userResponded: respondedSet.has(String(s.id)),
+            questions: surveyQuestions
+              .filter((q) => String(q.surveyId) === String(s.id))
+              .map((q) => ({
+                id: String(q.id),
+                prompt: String(q.prompt),
+                type: (String(q.questionType || 'text').toLowerCase() === 'rating' ? 'rating' : 'text'),
+              })),
+          }))
+        : [];
+
+      const suggestions: StudentSuggestion[] = Array.isArray(boot.suggestions)
+        ? boot.suggestions.map((s: Record<string, unknown>) => ({
+            id: String(s.id),
+            title: String(s.title),
+            category: String(s.category || 'Academic Quality') as StudentSuggestion['category'],
+            description: String(s.description || ''),
+            submittedBy: userNamesById[String(s.studentId || '')] || 'Student',
+            submittedAt: String(s.submittedAt || '').slice(0, 10),
+            status: String(s.status || 'submitted').toLowerCase() as StudentSuggestion['status'],
+            officialResponse: s.officialResponse ? String(s.officialResponse) : undefined,
+            respondedBy: s.respondedById ? userNamesById[String(s.respondedById)] : undefined,
+          }))
+        : [];
+
+      const announcements: Announcement[] = Array.isArray(boot.announcements)
+        ? boot.announcements.map((a: Record<string, unknown>) => ({
+            id: String(a.id),
+            title: String(a.title),
+            audience: String(a.audience || 'all').toLowerCase() as Announcement['audience'],
+            category: String(a.category || ''),
+            content: String(a.content || ''),
+            publishedBy: userNamesById[String(a.publishedById || '')] || 'Administration',
+            publishedAt: String(a.publishedAt || '').slice(0, 10),
+            isPinned: Boolean(a.isPinned),
+          }))
+        : [];
+
+      const notifications: AppNotification[] = Array.isArray(boot.notifications)
+        ? boot.notifications.map((n: Record<string, unknown>) => ({
+            id: String(n.id),
+            targetRoles: [toFrontendRole(String(n.targetRole || 'STUDENT'))],
+            title: String(n.title),
+            message: String(n.message),
+            type:
+              n.type === 'DEADLINE'
+                ? 'action_required'
+                : (String(n.type || 'info').toLowerCase() as AppNotification['type']),
+            createdAt: String(n.createdAt || ''),
+            isRead: Boolean(n.isRead),
+            linkPath: String(n.linkPath || '/'),
+          }))
+        : [];
+
+      let users: UserAccount[] = [];
+      let academicYears: AcademicYear[] = [];
+      let strategicPeriods: StrategicPeriod[] = [];
+      let settings = base.settings;
+      let auditTrail: AuditTrailEntry[] = [];
+      let loginHistory: LoginHistoryEntry[] = [];
+      let rolePermissions = base.rolePermissions;
+
+      if (actor.role === 'SYSTEM_ADMIN') {
+        const [uRes, ayRes, spRes, setRes, logRes, lhRes, permMapRes] = await Promise.allSettled([
+          apiClient.get<Array<Record<string, unknown>>>('/api/v1/users'),
+          apiClient.get<AcademicYear[]>('/api/v1/academic-years'),
+          apiClient.get<Array<Record<string, unknown>>>('/api/v1/strategic-periods'),
+          apiClient.get<Record<string, string>>('/api/v1/settings'),
+          apiClient.get<Array<Record<string, unknown>>>('/api/v1/audit-logs'),
+          apiClient.get<LoginHistoryEntry[]>('/api/v1/login-history'),
+          apiClient.get<Record<string, string[]>>('/api/v1/roles/permissions-map'),
+        ]);
+        if (uRes.status === 'fulfilled') users = uRes.value.map(normalizeUser);
+        if (ayRes.status === 'fulfilled') academicYears = ayRes.value;
+        if (spRes.status === 'fulfilled') {
+          strategicPeriods = spRes.value.map((s) => ({
+            id: String(s.id),
+            name: String(s.name),
+            startYear: Number(s.startYear),
+            endYear: Number(s.endYear),
+            status: String(s.status || 'open').toLowerCase() as StrategicPeriod['status'],
+          }));
+        }
+        if (setRes.status === 'fulfilled') {
+          const s = setRes.value;
+          settings = {
+            ...base.settings,
+            ...s,
+            emailNotificationsEnabled:
+              s.emailNotificationsEnabled === undefined
+                ? base.settings.emailNotificationsEnabled
+                : s.emailNotificationsEnabled === 'true',
+            autoLockAfterDeadline:
+              s.autoLockAfterDeadline === undefined
+                ? base.settings.autoLockAfterDeadline
+                : s.autoLockAfterDeadline === 'true',
+            requireEvidenceOnSubmit:
+              s.requireEvidenceOnSubmit === undefined
+                ? base.settings.requireEvidenceOnSubmit
+                : s.requireEvidenceOnSubmit === 'true',
+            requireMfaForAdmins: s.requireMfaForAdmins === 'true',
+            sessionTimeoutMinutes: Number(s.sessionTimeoutMinutes || base.settings.sessionTimeoutMinutes),
+            passwordMinLength: Number(s.passwordMinLength || base.settings.passwordMinLength || 8),
+            maxFailedLoginAttempts: Number(s.maxFailedLoginAttempts || base.settings.maxFailedLoginAttempts || 5),
+            auditRetentionDays: Number(s.auditRetentionDays || base.settings.auditRetentionDays || 365),
+            deadlineReminderDays: Number(s.deadlineReminderDays || base.settings.deadlineReminderDays || 7),
+          };
+        }
+        if (logRes.status === 'fulfilled') {
+          auditTrail = logRes.value.map((l) => ({
+            id: String(l.id),
+            timestamp: String(l.createdAt || new Date().toISOString()),
+            actorName: String(l.actorName || 'System'),
+            actorRole: 'SYSTEM_ADMIN',
+            action: String(l.action || ''),
+            entityType: String(l.resourceType || ''),
+            entityId: String(l.resourceId || ''),
+            summary: String(l.summary || ''),
+            ipAddress: String(l.ipAddress || 'Internal'),
+            severity:
+              l.severity === 'CRITICAL'
+                ? 'security'
+                : l.severity === 'WARNING'
+                  ? 'warning'
+                  : 'info',
+          }));
+        }
+        if (lhRes.status === 'fulfilled') loginHistory = lhRes.value;
+        if (permMapRes.status === 'fulfilled') {
+          const nextMap = structuredClone(base.rolePermissions);
+          for (const [beRole, perms] of Object.entries(permMapRes.value)) {
+            const feRole = toFrontendRole(beRole);
+            const matrix = { ...nextMap[feRole] };
+            (Object.keys(matrix) as ResourceType[]).forEach((res) => {
+              matrix[res] = [];
+            });
+            for (const p of perms) {
+              const [res, act] = p.split(':') as [ResourceType, PermissionAction];
+              if (matrix[res] && !matrix[res].includes(act)) matrix[res].push(act);
+            }
+            nextMap[feRole] = matrix;
+          }
+          rolePermissions = nextMap;
+        }
+      } else {
+        const setRes = await Promise.allSettled([apiClient.get<Record<string, string>>('/api/v1/settings')]);
+        if (setRes[0].status === 'fulfilled') {
+          settings = { ...base.settings, ...setRes[0].value };
+        }
+        if (actor.role === 'AUDITOR') {
+          const logRes = await Promise.allSettled([
+            apiClient.get<Array<Record<string, unknown>>>('/api/v1/audit-logs'),
+          ]);
+          if (logRes[0].status === 'fulfilled') {
+            auditTrail = logRes[0].value.map((l) => ({
+              id: String(l.id),
+              timestamp: String(l.createdAt || ''),
+              actorName: String(l.actorName || ''),
+              actorRole: 'AUDITOR',
+              action: String(l.action || ''),
+              entityType: String(l.resourceType || ''),
+              entityId: String(l.resourceId || ''),
+              summary: String(l.summary || ''),
+              ipAddress: String(l.ipAddress || 'Internal'),
+              severity: l.severity === 'CRITICAL' ? 'security' : l.severity === 'WARNING' ? 'warning' : 'info',
+            }));
+          }
+        }
+      }
+
+      return {
+        ...base,
+        orgUnits,
+        reportingCycles,
+        strategicPlans,
+        pillars,
+        objectives,
+        actionPlans,
+        activities,
+        kpis,
+        kpiMeasurements,
+        reports,
+        evidence,
+        donors,
+        donorProjects,
+        donorExpenditures,
+        auditFindings,
+        correctiveActions,
+        decisions,
+        integrations,
+        integrationLogs,
+        surveys,
+        suggestions,
+        announcements,
+        notifications,
+        users,
+        academicYears,
+        strategicPeriods,
+        settings,
+        auditTrail,
+        loginHistory,
+        rolePermissions,
+      };
+    }
+    return structuredClone(mockDb.getState());
+  },
+
+  async getAdminDashboardMetrics() {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<Record<string, unknown>>('/api/v1/dashboard/admin');
+    }
+    const s = mockDb.getState();
+    const roleCounts = (Object.keys(DEFAULT_PERMISSION_MATRIX) as ActorRole[]).map((role) => ({
+      role,
+      count: s.users.filter((u) => u.role === role).length,
+    }));
+    const orgTypes = Array.from(new Set(s.orgUnits.map((o) => o.type)));
+    const orgDistribution = orgTypes.map((type) => ({
+      type,
+      count: s.orgUnits.filter((o) => o.type === type).length,
+    }));
+    const monthBucket = new Map<string, number>();
+    s.users.forEach((u) => {
+      const m = u.createdAt.slice(0, 7) || '2026-12';
+      monthBucket.set(m, (monthBucket.get(m) || 0) + 1);
+    });
+    const monthlyRegistrations = Array.from(monthBucket.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, count]) => ({ month, count }));
+    const activityBucket = new Map<string, number>();
+    s.auditTrail.forEach((l) => {
+      const d = l.timestamp.slice(0, 10) || '2026-12-18';
+      activityBucket.set(d, (activityBucket.get(d) || 0) + 1);
+    });
+    const activityTrends = Array.from(activityBucket.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, count]) => ({ date, count }));
+    return {
+      totalUsers: s.users.length,
+      activeUsers: s.users.filter((u) => u.status === 'active').length,
+      inactiveUsers: s.users.filter((u) => u.status === 'inactive' || u.status === 'suspended').length,
+      pendingApprovals: s.users.filter((u) => u.status === 'pending').length,
+      suspendedUsers: s.users.filter((u) => u.status === 'suspended').length,
+      orgUnits: s.orgUnits.length,
+      activeStrategicPlans: s.strategicPlans.filter((p) => p.status === 'published' || p.status === 'approved').length,
+      activeCycles: s.reportingCycles.length,
+      assignedRoles: s.users.length,
+      securityAlerts: s.auditTrail.filter((a) => a.severity === 'security').length + s.loginHistory.filter((l) => !l.success).length,
+      systemHealth: 'Healthy',
+      roleDistribution: roleCounts,
+      orgDistribution,
+      monthlyRegistrations,
+      activityTrends,
+    };
+  },
+
+  // ---------------- USERS & RBAC ----------------
+  async createUser(
+    input: Omit<UserAccount, 'id' | 'createdAt' | 'lastLoginAt' | 'avatarInitials'> & { password?: string }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>('/api/v1/users', {
+        fullName: input.fullName,
+        email: input.email,
+        password: input.password,
+        role: toBackendRole(input.role),
+        orgUnitId: input.orgUnitId || undefined,
+        employeeOrStudentId: input.employeeOrStudentId || undefined,
+        title: input.title || undefined,
+        phone: input.phone || undefined,
+        status: input.status.toUpperCase(),
+      });
+      return normalizeUser(raw);
+    }
+    const existing = mockDb
+      .getState()
+      .users.find((u) => u.email.toLowerCase() === input.email.trim().toLowerCase());
+    if (existing) {
+      throw new Error(`A user with email ${input.email} already exists.`);
+    }
+    const initials = input.fullName
+      .split(' ')
+      .map((p) => p[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+    const created: UserAccount = {
+      ...input,
+      id: `usr-${Date.now()}`,
+      avatarInitials: initials || 'HU',
+      lastLoginAt: '',
+      createdAt: new Date().toISOString(),
+    };
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      draft.users.unshift(created);
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'USER_CREATED',
+      entityType: 'UserAccount',
+      entityId: created.id,
+      summary: `Created user ${created.fullName} (${created.role}).`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return created;
+  },
+
+  async updateUser(
+    userId: string,
+    patch: Partial<Pick<UserAccount, 'fullName' | 'email' | 'employeeOrStudentId' | 'orgUnitId' | 'orgUnitName' | 'title' | 'phone' | 'role' | 'status'>>
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const payload: Record<string, unknown> = { ...patch };
+      if (patch.role) payload.role = toBackendRole(patch.role);
+      if (patch.status) payload.status = patch.status.toUpperCase();
+      delete payload.orgUnitName;
+      const raw = await apiClient.patch<Record<string, unknown>>(`/api/v1/users/${userId}`, payload);
+      return normalizeUser(raw);
+    }
+    const actor = currentActorInfo();
+    if (userId === actor.id && patch.status && patch.status !== 'active') {
+      throw new Error('Administrators cannot deactivate or suspend their own active session.');
+    }
+    if (patch.email) {
+      const dup = mockDb
+        .getState()
+        .users.find((u) => u.id !== userId && u.email.toLowerCase() === patch.email!.trim().toLowerCase());
+      if (dup) throw new Error(`Email ${patch.email} is already assigned to another user.`);
+    }
+    let updated!: UserAccount;
+    mockDb.update((draft) => {
+      const target = draft.users.find((u) => u.id === userId);
+      if (!target) throw new Error('User not found');
+      Object.assign(target, patch);
+      if (patch.orgUnitId) {
+        target.orgUnitName =
+          draft.orgUnits.find((o) => o.id === patch.orgUnitId)?.name || target.orgUnitName;
+      }
+      if (patch.fullName) {
+        target.avatarInitials = patch.fullName
+          .split(' ')
+          .map((p) => p[0])
+          .join('')
+          .slice(0, 2)
+          .toUpperCase();
+      }
+      updated = { ...target };
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'USER_UPDATED',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `Updated profile/assignment for ${updated.fullName}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return updated;
+  },
+
+  async updateUserStatus(userId: string, status: UserAccount['status']) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch<UserAccount>(`/api/v1/users/${userId}/status`, {
+        status: status.toUpperCase(),
+      });
+    }
+    const actor = currentActorInfo();
+    if (userId === actor.id && status !== 'active') {
+      throw new Error('Administrators cannot suspend or deactivate their own active account.');
+    }
+    mockDb.update((draft) => {
+      const target = draft.users.find((u) => u.id === userId);
+      if (target) target.status = status;
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'USER_STATUS_UPDATED',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `Updated account ${userId} status to ${status}.`,
+      ipAddress: '127.0.0.1',
+      severity: status === 'suspended' ? 'security' : 'info',
+    });
+  },
+
+  async updateUserRole(userId: string, role: ActorRole) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch<UserAccount>(`/api/v1/users/${userId}/role`, {
+        role: toBackendRole(role),
+      });
+    }
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    const targetUser = state.users.find((u) => u.id === userId);
+    if (targetUser?.role === 'SYSTEM_ADMIN' && role !== 'SYSTEM_ADMIN') {
+      const adminCount = state.users.filter((u) => u.role === 'SYSTEM_ADMIN' && u.status === 'active').length;
+      if (userId === actor.id || adminCount <= 1) {
+        throw new Error('Cannot remove the last effective System Administrator access.');
+      }
+    }
+    mockDb.update((draft) => {
+      const target = draft.users.find((u) => u.id === userId);
+      if (target) target.role = role;
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'ROLE_ASSIGNED',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `Assigned role ${role} to ${targetUser?.fullName || userId}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'warning',
+    });
+  },
+
+  async resetUserPassword(userId: string, newPassword: string) {
+    if (newPassword.length < 8) {
+      throw new Error('Password must be at least 8 characters long.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.post(`/api/v1/users/${userId}/reset-password`, { newPassword });
+    }
+    const actor = currentActorInfo();
+    const target = mockDb.getState().users.find((u) => u.id === userId);
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'PASSWORD_RESET_BY_ADMIN',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `Administrator reset credentials for ${target?.email || userId}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'security',
+    });
+    return { reset: true };
+  },
+
+  async toggleRolePermission(role: ActorRole, resource: ResourceType, action: PermissionAction) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch(`/api/v1/roles/${toBackendRole(role)}/permissions`, {
+        resource,
+        action,
+      });
+    }
+    const protectedPerms = new Set(['users:view', 'users:update', 'roles:view', 'roles:update']);
+    const current = mockDb.getState().rolePermissions[role][resource] || [];
+    if (role === 'SYSTEM_ADMIN' && current.includes(action) && protectedPerms.has(`${resource}:${action}`)) {
+      throw new Error(
+        `Self-lockout protection: cannot revoke core administrative permission ${resource}:${action} from System Administrator.`
+      );
+    }
+    const actor = currentActorInfo();
+    let enabled = false;
+    mockDb.update((draft) => {
+      const list = draft.rolePermissions[role][resource] || [];
+      if (list.includes(action)) {
+        draft.rolePermissions[role][resource] = list.filter((a) => a !== action);
+        enabled = false;
+      } else {
+        draft.rolePermissions[role][resource] = [...list, action];
+        enabled = true;
+      }
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: enabled ? 'ROLE_PERMISSION_GRANTED' : 'ROLE_PERMISSION_REVOKED',
+      entityType: 'RolePermission',
+      entityId: role,
+      summary: `${enabled ? 'Granted' : 'Revoked'} ${resource}:${action} on role ${role}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'warning',
+    });
+  },
+
+  async getRoleChangeHistory(): Promise<AuditTrailEntry[]> {
+    if (!ENV.USE_MOCK_API) {
+      const rows = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/roles/history');
+      return rows.map((l) => ({
+        id: String(l.id),
+        timestamp: String(l.createdAt || ''),
+        actorName: String(l.actorName || ''),
+        actorRole: 'SYSTEM_ADMIN',
+        action: String(l.action || ''),
+        entityType: String(l.resourceType || ''),
+        entityId: String(l.resourceId || ''),
+        summary: String(l.summary || ''),
+        ipAddress: String(l.ipAddress || 'Internal'),
+        severity: 'warning',
+      }));
+    }
+    return mockDb
+      .getState()
+      .auditTrail.filter((a) =>
+        ['ROLE_ASSIGNED', 'ROLE_PERMISSION_GRANTED', 'ROLE_PERMISSION_REVOKED', 'USER_CREATED', 'USER_STATUS_UPDATED'].includes(
+          a.action
+        )
+      );
+  },
+
+  // ---------------- ORG UNITS & CYCLES ----------------
+  async createOrgUnit(input: Omit<OrgUnit, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>('/api/v1/organization/units', {
+        code: input.code,
+        name: input.name,
+        type: input.type.toUpperCase(),
+        parentId: input.parentId || undefined,
+        headName: input.headName || undefined,
+        staffCount: input.staffCount,
+      });
+      return normalizeOrgUnit(raw);
+    }
+    const normalizedCode = input.code.trim().toUpperCase();
+    if (mockDb.getState().orgUnits.some((u) => u.code.toUpperCase() === normalizedCode)) {
+      throw new Error(`Organizational unit code ${normalizedCode} already exists.`);
+    }
+    const actor = currentActorInfo();
+    const created: OrgUnit = { ...input, code: normalizedCode, id: `org-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.orgUnits.push(created);
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'ORG_UNIT_CREATED',
+      entityType: 'OrgUnit',
+      entityId: created.id,
+      summary: `Created organizational unit ${created.code} - ${created.name}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return created;
+  },
+
+  async updateOrgUnit(unitId: string, patch: Partial<Omit<OrgUnit, 'id'>>) {
+    if (!ENV.USE_MOCK_API) {
+      const payload: Record<string, unknown> = {};
+      if (patch.code !== undefined) payload.code = patch.code;
+      if (patch.name !== undefined) payload.name = patch.name;
+      if (patch.type !== undefined) payload.type = patch.type.toUpperCase();
+      if (patch.parentId !== undefined) payload.parentId = patch.parentId;
+      if (patch.headName !== undefined) payload.headName = patch.headName;
+      if (patch.staffCount !== undefined) payload.staffCount = patch.staffCount;
+      if (patch.status !== undefined) payload.isActive = patch.status === 'active';
+      const raw = await apiClient.patch<Record<string, unknown>>(
+        `/api/v1/organization/units/${unitId}`,
+        payload
+      );
+      return normalizeOrgUnit(raw);
+    }
+    const allUnits = mockDb.getState().orgUnits;
+    if (patch.code) {
+      const norm = patch.code.trim().toUpperCase();
+      if (allUnits.some((u) => u.id !== unitId && u.code.toUpperCase() === norm)) {
+        throw new Error(`Duplicate unit code ${norm}.`);
+      }
+      patch.code = norm;
+    }
+    if (patch.parentId !== undefined) {
+      if (patch.parentId === unitId) {
+        throw new Error('An organizational unit cannot be its own parent.');
+      }
+      const byId = new Map(allUnits.map((u) => [u.id, u]));
+      let cur: string | null = patch.parentId;
+      while (cur) {
+        if (cur === unitId) throw new Error('Circular organizational hierarchy detected.');
+        cur = byId.get(cur)?.parentId || null;
+      }
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const target = draft.orgUnits.find((u) => u.id === unitId);
+      if (target) Object.assign(target, patch);
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'ORG_UNIT_UPDATED',
+      entityType: 'OrgUnit',
+      entityId: unitId,
+      summary: `Updated organizational unit ${patch.code || unitId}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+  },
+
+  async createAcademicYear(input: Omit<AcademicYear, 'id'>) {
+    if (input.endDate <= input.startDate) {
+      throw new Error('End date must be after start date.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.post<AcademicYear>('/api/v1/academic-years', input);
+    }
+    const existing = mockDb.getState().academicYears;
+    if (existing.some((a) => input.startDate < a.endDate && input.endDate > a.startDate)) {
+      throw new Error('Academic year overlaps an existing configured year.');
+    }
+    const created: AcademicYear = { ...input, id: `ay-${Date.now()}` };
+    mockDb.update((draft) => {
+      if (created.isCurrent) {
+        draft.academicYears.forEach((a) => {
+          a.isCurrent = false;
+        });
+      }
+      draft.academicYears.unshift(created);
+    });
+    return created;
+  },
+
+  async updateAcademicYear(id: string, patch: Partial<Omit<AcademicYear, 'id'>>) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch<AcademicYear>(`/api/v1/academic-years/${id}`, patch);
+    }
+    mockDb.update((draft) => {
+      if (patch.isCurrent) {
+        draft.academicYears.forEach((a) => {
+          a.isCurrent = false;
+        });
+      }
+      const target = draft.academicYears.find((a) => a.id === id);
+      if (target) Object.assign(target, patch);
+    });
+  },
+
+  async deleteAcademicYear(id: string) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.delete(`/api/v1/academic-years/${id}`);
+    }
+    mockDb.update((draft) => {
+      draft.academicYears = draft.academicYears.filter((a) => a.id !== id);
+    });
+  },
+
+  async createStrategicPeriod(input: Omit<StrategicPeriod, 'id'>) {
+    if (input.endYear <= input.startYear) {
+      throw new Error('End year must be greater than start year.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.post<StrategicPeriod>('/api/v1/strategic-periods', {
+        ...input,
+        status: input.status.toUpperCase(),
+      });
+    }
+    const created: StrategicPeriod = { ...input, id: `sp-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.strategicPeriods.unshift(created);
+    });
+    return created;
+  },
+
+  async updateStrategicPeriod(id: string, patch: Partial<Omit<StrategicPeriod, 'id'>>) {
+    if (!ENV.USE_MOCK_API) {
+      const payload: Record<string, unknown> = { ...patch };
+      if (patch.status) payload.status = patch.status.toUpperCase();
+      return apiClient.patch(`/api/v1/strategic-periods/${id}`, payload);
+    }
+    mockDb.update((draft) => {
+      const target = draft.strategicPeriods.find((s) => s.id === id);
+      if (target) Object.assign(target, patch);
+    });
+  },
+
+  async deleteStrategicPeriod(id: string) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.delete(`/api/v1/strategic-periods/${id}`);
+    }
+    mockDb.update((draft) => {
+      draft.strategicPeriods = draft.strategicPeriods.filter((s) => s.id !== id);
+    });
+  },
+
+  async createReportingCycle(input: Omit<ReportingCycle, 'id'>) {
+    if (input.endDate <= input.startDate) {
+      throw new Error('Reporting period end date must be after start date.');
+    }
+    if (input.submissionDeadline < input.startDate) {
+      throw new Error('Submission deadline cannot precede period start date.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>('/api/v1/reporting-cycles', {
+        name: input.name,
+        periodType: input.periodType.toUpperCase(),
+        startDate: input.startDate,
+        endDate: input.endDate,
+        submissionDeadline: input.submissionDeadline,
+        status: input.status.toUpperCase(),
+      });
+      return normalizeReportingCycle(raw);
+    }
+    const dup = mockDb
+      .getState()
+      .reportingCycles.some(
+        (c) =>
+          c.periodType === input.periodType &&
+          c.name.trim().toLowerCase() === input.name.trim().toLowerCase()
+      );
+    if (dup) throw new Error(`A ${input.periodType} cycle named "${input.name}" already exists.`);
+    const created: ReportingCycle = { ...input, id: `cyc-${Date.now()}` };
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      draft.reportingCycles.unshift(created);
+      if (created.status === 'open') {
+        draft.notifications.unshift({
+          id: `not-${Date.now()}`,
+          targetRoles: ['SPDO', 'DEAN', 'DEPARTMENT_HEAD'],
+          title: `Reporting Cycle Opened: ${created.name}`,
+          message: `Submission deadline is ${created.submissionDeadline}.`,
+          type: 'action_required',
+          createdAt: new Date().toISOString(),
+          isRead: false,
+          linkPath: '/department/reports/create',
+        });
+      }
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'REPORTING_PERIOD_CREATED',
+      entityType: 'ReportingCycle',
+      entityId: created.id,
+      summary: `Created ${created.periodType} period ${created.name} (deadline ${created.submissionDeadline}).`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return created;
+  },
+
+  async updateReportingCycle(cycleId: string, patch: Partial<Omit<ReportingCycle, 'id'>>) {
+    if (!ENV.USE_MOCK_API) {
+      const payload: Record<string, unknown> = { ...patch };
+      if (patch.periodType) payload.periodType = patch.periodType.toUpperCase();
+      if (patch.status) payload.status = patch.status.toUpperCase();
+      return apiClient.patch(`/api/v1/reporting-cycles/${cycleId}`, payload);
+    }
+    mockDb.update((draft) => {
+      const cycle = draft.reportingCycles.find((c) => c.id === cycleId);
+      if (cycle) Object.assign(cycle, patch);
+    });
+  },
+
+  async deleteReportingCycle(cycleId: string) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.delete(`/api/v1/reporting-cycles/${cycleId}`);
+    }
+    mockDb.update((draft) => {
+      draft.reportingCycles = draft.reportingCycles.filter((c) => c.id !== cycleId);
+    });
+  },
+
+  async updateCycleStatus(cycleId: string, status: ReportingCycle['status']) {
+    return this.updateReportingCycle(cycleId, { status });
+  },
+
+  async updateSystemSettings(patch: Partial<SystemSettings>) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch('/api/v1/settings', patch);
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      draft.settings = { ...draft.settings, ...patch };
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'SYSTEM_SETTINGS_UPDATED',
+      entityType: 'SystemSettings',
+      entityId: 'global',
+      summary: `Updated institutional settings: ${Object.keys(patch).join(', ')}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'warning',
+    });
+  },
+
+  // ---------------- MONITORING, AUDIT & PROFILE ----------------
+  async getSystemMonitoring(): Promise<SystemHealthMetrics> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<SystemHealthMetrics>('/api/v1/monitoring/health');
+    }
+    const state = mockDb.getState();
+    const failedLogins = state.loginHistory.filter((l) => !l.success);
+    const failedSyncs = state.integrationLogs.filter((l) => l.status === 'failed');
+    return {
+      checkedAt: new Date().toISOString(),
+      api: {
+        status: 'UP',
+        uptimeSeconds: 14820,
+        nodeVersion: 'v22.x (Dev Preview)',
+        environment: 'development',
+        responseLatencyMs: 14,
+        heapUsedMb: 84,
+        rssMemoryMb: 142,
+        hostTotalMemMb: 16384,
+        hostFreeMemMb: 8920,
+      },
+      database: {
+        status: 'CONNECTED',
+        engine: 'TiDB Cloud MySQL (Dev Adapter)',
+        sslMode: 'REQUIRED (TLS)',
+        databaseName: 'hu_spms',
+        version: '8.0.11-TiDB-v8.5.3-serverless',
+        latencyMs: 42,
+        error: null,
+      },
+      storage: {
+        provider: 'local',
+        directoryReady: true,
+        physicalFileCount: state.evidence.length,
+        physicalBytesUsed: state.evidence.length * 428000,
+        registeredDocumentsCount: state.evidence.length,
+        registeredDocumentBytes: state.evidence.length * 428000,
+      },
+      errors: {
+        failedLoginCount: failedLogins.length,
+        failedSyncCount: failedSyncs.length,
+        recentFailures: [
+          ...failedLogins.map((f) => ({
+            id: f.id,
+            source: 'Authentication',
+            message: f.failureReason || `Failed sign-in for ${f.email}`,
+            timestamp: f.createdAt,
+          })),
+          ...failedSyncs.map((s) => ({
+            id: s.id,
+            source: 'Integration Sync',
+            message: s.errorMessage || `Sync failed for ${s.systemName}`,
+            timestamp: s.timestamp,
+          })),
+        ],
+      },
+    };
+  },
+
+  async getSecurityEvents(): Promise<SecurityEventEntry[]> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<SecurityEventEntry[]>('/api/v1/security-events');
+    }
+    const state = mockDb.getState();
+    const auditSec: SecurityEventEntry[] = state.auditTrail
+      .filter((a) => a.severity === 'security' || a.severity === 'warning')
+      .map((a) => ({
+        id: a.id,
+        source: 'AUDIT',
+        eventType: a.action,
+        severity: a.severity === 'security' ? 'CRITICAL' : 'WARNING',
+        actorName: a.actorName,
+        ipAddress: a.ipAddress,
+        summary: a.summary,
+        createdAt: a.timestamp,
+      }));
+    const authSec: SecurityEventEntry[] = state.loginHistory
+      .filter((l) => !l.success)
+      .map((l) => ({
+        id: l.id,
+        source: 'AUTH',
+        eventType: 'LOGIN_FAILED',
+        severity: 'CRITICAL',
+        actorName: l.email,
+        ipAddress: l.ipAddress,
+        summary: l.failureReason || `Failed login attempt for ${l.email}`,
+        createdAt: l.createdAt,
+      }));
+    return [...auditSec, ...authSec].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  },
+
+  async updateProfile(patch: {
+    fullName?: string;
+    phone?: string;
+    title?: string;
+    profileImage?: string;
+    employeeOrStudentId?: string;
+  }) {
+    if (!ENV.USE_MOCK_API) {
+      const updated = await apiClient.post<Record<string, unknown>>('/api/v1/auth/profile', patch);
+      const user = normalizeUser(updated);
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
+      return user;
+    }
+    const actor = currentActorInfo();
+    let updatedUser!: UserAccount;
+    mockDb.update((draft) => {
+      const target = draft.users.find((u) => u.id === actor.id);
+      if (target) {
+        Object.assign(target, patch);
+        if (patch.fullName) {
+          target.avatarInitials = patch.fullName
+            .split(' ')
+            .map((p) => p[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase();
+        }
+        updatedUser = { ...target };
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(updatedUser));
+      }
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'PROFILE_UPDATED',
+      entityType: 'UserAccount',
+      entityId: actor.id,
+      summary: `${actor.name} updated their account profile.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return updatedUser;
+  },
+
+  async changePassword(currentPassword: string, newPassword: string) {
+    if (newPassword.length < 8) {
+      throw new Error('New password must be at least 8 characters long.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.post('/api/v1/auth/change-password', { currentPassword, newPassword });
+    }
+    if (!currentPassword) {
+      throw new Error('Current password is required for verification.');
+    }
+    const actor = currentActorInfo();
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'PASSWORD_CHANGED',
+      entityType: 'UserAccount',
+      entityId: actor.id,
+      summary: `${actor.name} changed their account password.`,
+      ipAddress: '127.0.0.1',
+      severity: 'security',
+    });
+    return { updated: true };
+  },
+
+  async getMyActivity(): Promise<AuditTrailEntry[]> {
+    if (!ENV.USE_MOCK_API) {
+      const rows = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/auth/activity');
+      return rows.map((l) => ({
+        id: String(l.id),
+        timestamp: String(l.createdAt || ''),
+        actorName: String(l.actorName || ''),
+        actorRole: currentActorInfo().role,
+        action: String(l.action || ''),
+        entityType: String(l.resourceType || ''),
+        entityId: String(l.resourceId || ''),
+        summary: String(l.summary || ''),
+        ipAddress: String(l.ipAddress || 'Internal'),
+        severity: 'info',
+      }));
+    }
+    const actor = currentActorInfo();
+    return mockDb
+      .getState()
+      .auditTrail.filter((a) => a.actorName === actor.name || a.entityId === actor.id)
+      .slice(0, 20);
+  },
+
+  async getNotificationPreferences(): Promise<NotificationPreferences> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<NotificationPreferences>('/api/v1/notifications/preferences');
+    }
+    return { ...mockDb.getState().notificationPreferences };
+  },
+
+  async updateNotificationPreferences(prefs: NotificationPreferences) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch<NotificationPreferences>('/api/v1/notifications/preferences', prefs);
+    }
+    mockDb.update((draft) => {
+      draft.notificationPreferences = { ...prefs };
+    });
+    return prefs;
+  },
+
+  // ---------------- STRATEGIC PLANS, PILLARS, OBJECTIVES, ACTION PLANS ----------------
+  async createStrategicPlan(input: Omit<StrategicPlan, 'id' | 'createdAt' | 'updatedAt'>) {
+    if (!ENV.USE_MOCK_API) {
+      const created = await apiClient.post<StrategicPlan>('/api/v1/strategic-plans', {
+        code: input.code,
+        title: input.title,
+        periodLabel: input.periodLabel,
+        startYear: input.startYear,
+        endYear: input.endYear,
+        summary: input.summary,
+      });
+      notifyLiveMutation();
+      return created;
+    }
+    const now = new Date().toISOString().slice(0, 10);
+    const created: StrategicPlan = {
+      ...input,
+      id: `plan-${Date.now()}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    mockDb.update((draft) => {
+      draft.strategicPlans.unshift(created);
+    });
+    return created;
+  },
+
+  async updateStrategicPlanStatus(
+    planId: string,
+    status: StrategicPlan['status'],
+    approvedBy?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/strategic-plans/${planId}/status`, {
+        status: status.toUpperCase(),
+        remarks: approvedBy ? `Updated by ${approvedBy}` : undefined,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const plan = draft.strategicPlans.find((p) => p.id === planId);
+      if (plan) {
+        plan.status = status;
+        plan.updatedAt = new Date().toISOString().slice(0, 10);
+        if (approvedBy) plan.approvedBy = approvedBy;
+      }
+    });
+  },
+
+  async createPillar(input: Omit<StrategicPillar, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<StrategicPillar>('/api/v1/strategic-pillars', {
+        strategicPlanId: input.planId,
+        code: input.code,
+        title: input.title,
+        description: input.description,
+        weightPercent: input.weightPercent,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: StrategicPillar = { ...input, id: `pil-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.pillars.push(created);
+    });
+    return created;
+  },
+
+  async createObjective(input: Omit<StrategicObjective, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<StrategicObjective>('/api/v1/strategic-objectives', {
+        strategicPlanId: input.planId,
+        pillarId: input.pillarId,
+        code: input.code,
+        title: input.title,
+        description: input.description,
+        expectedOutcome: input.expectedOutcome,
+        assignedUnitId: input.assignedUnitId,
+        targetPercent: input.targetPercent,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: StrategicObjective = { ...input, id: `obj-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.objectives.push(created);
+    });
+    return created;
+  },
+
+  async createActionPlan(input: Omit<ActionPlan, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ActionPlan>('/api/v1/action-plans', {
+        objectiveId: input.objectiveId,
+        orgUnitId: input.orgUnitId,
+        title: input.title,
+        periodType: input.periodType.toUpperCase(),
+        plannedStart: input.startDate,
+        plannedEnd: input.endDate,
+        budgetAllocatedEtb: input.budgetAllocatedEtb,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: ActionPlan = { ...input, id: `ap-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.actionPlans.unshift(created);
+    });
+    return created;
+  },
+
+  async createActivity(input: Omit<PlanActivity, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<PlanActivity>('/api/v1/activities', {
+        actionPlanId: input.actionPlanId,
+        orgUnitId: input.orgUnitId,
+        title: input.title,
+        milestone: input.milestone,
+        deliverable: input.deliverable,
+        targetValue: input.targetValue,
+        actualValue: input.actualValue,
+        dueDate: input.dueDate,
+        status: input.status.toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: PlanActivity = { ...input, id: `act-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.activities.unshift(created);
+    });
+    return created;
+  },
+
+  async updateActivityStatus(activityId: string, status: PlanActivity['status'], actualValue?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/activities/${activityId}`, {
+        status: status.toUpperCase(),
+        actualValue,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const act = draft.activities.find((a) => a.id === activityId);
+      if (act) {
+        act.status = status;
+        if (actualValue !== undefined) act.actualValue = actualValue;
+      }
+    });
+  },
+
+  // ---------------- KPIS & MEASUREMENTS ----------------
+  async createKPI(input: Omit<KPIDefinition, 'id' | 'lastMeasuredAt'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<KPIDefinition>('/api/v1/kpis', {
+        code: input.code,
+        name: input.title,
+        objectiveId: input.objectiveId,
+        orgUnitId: input.orgUnitId,
+        measurementUnit: input.unitLabel || '%',
+        measurementType: input.unitType.toUpperCase(),
+        baselineValue: input.baselineValue,
+        annualTarget: input.annualTarget,
+        q1Target: input.q1Target,
+        q2Target: input.q2Target,
+        q3Target: input.q3Target,
+        q4Target: input.q4Target,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: KPIDefinition = {
+      ...input,
+      id: `kpi-${Date.now()}`,
+      lastMeasuredAt: new Date().toISOString().slice(0, 10),
+    };
+    mockDb.update((draft) => {
+      draft.kpis.unshift(created);
+    });
+    return created;
+  },
+
+  async recordKPIMeasurement(
+    kpiId: string,
+    measurement: Omit<KPIMeasurement, 'id' | 'kpiId' | 'recordedAt' | 'achievementPercent'>
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/kpis/${kpiId}/measurements`, {
+        periodLabel: measurement.periodLabel,
+        recordedValue: measurement.recordedValue,
+        targetValue: measurement.targetValue,
+        notes: measurement.notes,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const kpi = draft.kpis.find((k) => k.id === kpiId);
+      if (!kpi) return;
+      const pct = measurement.targetValue
+        ? Number(((measurement.recordedValue / measurement.targetValue) * 100).toFixed(1))
+        : 0;
+      const entry: KPIMeasurement = {
+        ...measurement,
+        id: `km-${Date.now()}`,
+        kpiId,
+        achievementPercent: pct,
+        recordedAt: new Date().toISOString().slice(0, 10),
+      };
+      draft.kpiMeasurements.unshift(entry);
+      kpi.currentActual = measurement.recordedValue;
+      kpi.achievementPercent = pct;
+      kpi.lastMeasuredAt = entry.recordedAt;
+      kpi.status =
+        pct >= 100 ? 'exceeding' : pct >= 80 ? 'on_track' : pct >= 60 ? 'warning' : 'critical';
+    });
+  },
+
+  // ---------------- PERFORMANCE REPORTS & EVIDENCE ----------------
+  async saveReport(
+    input: Omit<PerformanceReport, 'id' | 'code' | 'submittedAt' | 'version'> & { id?: string }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const saved = await apiClient.post<PerformanceReport>('/api/v1/reports', {
+        id: input.id,
+        title: input.title,
+        reportType: (input.reportType === 'institutional' || input.reportType === 'donor'
+          ? 'ANNUAL'
+          : input.reportType.toUpperCase()),
+        reportingPeriodLabel: input.reportingPeriod,
+        objectiveId: input.objectiveId,
+        kpiId: input.kpiId,
+        plannedTarget: input.plannedTarget,
+        actualAchievement: input.actualAchievement,
+        activitiesCompleted: input.activitiesCompleted,
+        challenges: input.challenges,
+        gapReasons: input.gapReasons,
+        correctiveMeasures: input.correctiveMeasures,
+        narrativeSummary: input.narrativeSummary,
+      });
+      if (input.status === 'submitted') {
+        await apiClient.post(`/api/v1/reports/${saved.id}/submit`);
+      }
+      notifyLiveMutation();
+      return saved;
+    }
+    let savedReport!: PerformanceReport;
+    mockDb.update((draft) => {
+      if (input.id) {
+        const idx = draft.reports.findIndex((r) => r.id === input.id);
+        if (idx >= 0) {
+          savedReport = {
+            ...draft.reports[idx],
+            ...input,
+            submittedAt: new Date().toISOString(),
+            version: draft.reports[idx].version + 1,
+          };
+          draft.reports[idx] = savedReport;
+          return;
+        }
+      }
+      savedReport = {
+        ...input,
+        id: `rep-${Date.now()}`,
+        code: `RPT-${input.reportType.toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
+        submittedAt: new Date().toISOString(),
+        version: 1,
+      };
+      draft.reports.unshift(savedReport);
+    });
+    return savedReport;
+  },
+
+  async reviewReport(
+    reportId: string,
+    decision: 'approved' | 'returned' | 'under_review',
+    reviewerName: string,
+    comment?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/reports/${reportId}/review`, {
+        decision: decision.toUpperCase(),
+        comment,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const report = draft.reports.find((r) => r.id === reportId);
+      if (report) {
+        report.status = decision;
+        report.reviewedBy = reviewerName;
+        report.reviewedAt = new Date().toISOString();
+        if (comment) report.reviewerComment = comment;
+      }
+    });
+  },
+
+  async uploadEvidence(input: Omit<EvidenceDocument, 'id' | 'uploadedAt' | 'verificationStatus'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<EvidenceDocument>('/api/v1/documents', {
+        title: input.title,
+        fileName: input.fileName,
+        fileType: input.fileType,
+        sizeLabel: `${input.fileSizeKb} KB`,
+        orgUnitId: input.orgUnitId,
+        reportId: input.reportId,
+        projectId: input.projectId,
+        notes: input.notes,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const doc: EvidenceDocument = {
+      ...input,
+      id: `ev-${Date.now()}`,
+      uploadedAt: new Date().toISOString().slice(0, 10),
+      verificationStatus: 'pending',
+    };
+    mockDb.update((draft) => {
+      draft.evidence.unshift(doc);
+    });
+    return doc;
+  },
+
+  async verifyEvidence(
+    evidenceId: string,
+    status: EvidenceDocument['verificationStatus'],
+    verifiedBy: string,
+    notes?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/documents/${evidenceId}/verify`, {
+        status: status.toUpperCase(),
+        notes,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const doc = draft.evidence.find((e) => e.id === evidenceId);
+      if (doc) {
+        doc.verificationStatus = status;
+        doc.verifiedBy = verifiedBy;
+        if (notes) doc.notes = notes;
+      }
+    });
+  },
+
+  // ---------------- DONORS & PROJECTS ----------------
+  async createDonor(input: Omit<DonorOrganization, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<DonorOrganization>('/api/v1/donors', {
+        code: input.code,
+        name: input.name,
+        country: input.country,
+        contactPerson: input.contactPerson,
+        contactEmail: input.email,
+        focusArea: input.focusArea,
+        totalCommittedEtb: input.totalCommittedEtb,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: DonorOrganization = { ...input, id: `don-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.donors.unshift(created);
+    });
+    return created;
+  },
+
+  async createDonorProject(input: Omit<DonorProject, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<DonorProject>('/api/v1/projects', {
+        code: input.code,
+        title: input.title,
+        description: input.deliverablesSummary,
+        donorId: input.donorId,
+        orgUnitId: input.orgUnitId,
+        approvedBudgetEtb: input.approvedBudgetEtb,
+        allocatedBudgetEtb: input.allocatedBudgetEtb,
+        totalMilestones: input.totalMilestones,
+        startDate: input.startDate,
+        endDate: input.endDate,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: DonorProject = { ...input, id: `proj-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.donorProjects.unshift(created);
+    });
+    return created;
+  },
+
+  async recordDonorExpenditure(input: Omit<DonorExpenditure, 'id' | 'recordedAt'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<DonorExpenditure>(`/api/v1/projects/${input.projectId}/expenditures`, {
+        periodLabel: input.periodLabel,
+        category: input.category,
+        amountEtb: input.amountEtb,
+        description: input.description,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const entry: DonorExpenditure = {
+      ...input,
+      id: `exp-${Date.now()}`,
+      recordedAt: new Date().toISOString().slice(0, 10),
+    };
+    mockDb.update((draft) => {
+      draft.donorExpenditures.unshift(entry);
+      const proj = draft.donorProjects.find((p) => p.id === input.projectId);
+      if (proj) {
+        proj.expenditureEtb += input.amountEtb;
+      }
+    });
+    return entry;
+  },
+
+  async updateProjectPhysicalProgress(projectId: string, physicalActualPercent: number, milestonesCompleted: number) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/projects/${projectId}/physical`, {
+        physicalActualPercent,
+        milestonesCompleted,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const proj = draft.donorProjects.find((p) => p.id === projectId);
+      if (proj) {
+        proj.physicalActualPercent = physicalActualPercent;
+        proj.milestonesCompleted = milestonesCompleted;
+      }
+    });
+  },
+
+  // ---------------- AUDIT & CORRECTIVE ACTIONS ----------------
+  async createAuditFinding(input: Omit<AuditFinding, 'id' | 'code' | 'createdAt'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<AuditFinding>('/api/v1/audit-findings', {
+        title: input.title,
+        orgUnitId: input.orgUnitId,
+        reportId: input.reportId,
+        severity: input.severity.toUpperCase(),
+        description: input.description,
+        recommendation: input.recommendation,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const finding: AuditFinding = {
+      ...input,
+      id: `af-${Date.now()}`,
+      code: `AUD-2026-${Math.floor(100 + Math.random() * 899)}`,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    mockDb.update((draft) => {
+      draft.auditFindings.unshift(finding);
+    });
+    return finding;
+  },
+
+  async createCorrectiveAction(input: Omit<CorrectiveAction, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<CorrectiveAction>('/api/v1/corrective-actions', {
+        findingId: input.findingId,
+        orgUnitId: input.orgUnitId,
+        title: input.title,
+        assignedToName: input.assignedTo,
+        dueDate: input.dueDate,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const action: CorrectiveAction = { ...input, id: `ca-${Date.now()}` };
+    mockDb.update((draft) => {
+      draft.correctiveActions.unshift(action);
+    });
+    return action;
+  },
+
+  async updateCorrectiveActionStatus(
+    actionId: string,
+    status: CorrectiveAction['status'],
+    remarks?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/corrective-actions/${actionId}`, {
+        status: status.toUpperCase(),
+        remarks,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const item = draft.correctiveActions.find((c) => c.id === actionId);
+      if (item) {
+        item.status = status;
+        if (remarks) item.auditorRemarks = remarks;
+      }
+    });
+  },
+
+  // ---------------- DECISION SUPPORT ----------------
+  async recordExecutiveDecision(
+    decisionId: string,
+    status: DecisionItem['status'],
+    decisionNote: string,
+    decidedBy: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/decision-support/decisions/${decisionId}`, {
+        status: status.toUpperCase(),
+        decisionNote,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const item = draft.decisions.find((d) => d.id === decisionId);
+      if (item) {
+        item.status = status;
+        item.decisionNote = decisionNote;
+        item.decidedBy = decidedBy;
+        item.decidedAt = new Date().toISOString().slice(0, 10);
+      }
+    });
+  },
+
+  // ---------------- INTEGRATIONS ----------------
+  async updateIntegrationEndpoint(systemId: string, endpointUrl: string, notes: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/integrations/${systemId}`, { endpointUrl, notes });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const sys = draft.integrations.find((s) => s.id === systemId);
+      if (sys) {
+        sys.endpointUrl = endpointUrl;
+        sys.notes = notes;
+        sys.status = endpointUrl ? 'paused' : 'not_configured';
+      }
+    });
+  },
+
+  async attemptIntegrationSync(systemId: string) {
+    if (!ENV.USE_MOCK_API) {
+      try {
+        return await apiClient.post(`/api/v1/integrations/${systemId}/sync`);
+      } finally {
+        notifyLiveMutation();
+      }
+    }
+    // Honest behavior per Requirement 5: do NOT fake successful synchronization without backend API
+    const sys = mockDb.getState().integrations.find((s) => s.id === systemId);
+    const errMsg = !sys?.endpointUrl
+      ? 'Cannot synchronize: adapter endpoint URL is not configured.'
+      : 'Backend proxy (VITE_API_BASE_URL) not connected in frontend-only mode; live sync deferred to backend API.';
+
+    mockDb.update((draft) => {
+      const target = draft.integrations.find((s) => s.id === systemId);
+      if (target) {
+        target.status = target.endpointUrl ? 'sync_error' : 'not_configured';
+      }
+      draft.integrationLogs.unshift({
+        id: `ilog-${Date.now()}`,
+        systemId,
+        systemName: target?.name || systemId,
+        timestamp: new Date().toISOString(),
+        direction: 'import',
+        status: 'failed',
+        recordsProcessed: 0,
+        errorMessage: errMsg,
+      });
+    });
+
+    throw new Error(errMsg);
+  },
+
+  // ---------------- STUDENT ENGAGEMENT & NOTIFICATIONS ----------------
+  async submitSurveyResponse(surveyId: string, answers: Record<string, unknown> = {}) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/surveys/${surveyId}/responses`, answers);
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const srv = draft.surveys.find((s) => s.id === surveyId);
+      if (srv && !srv.userResponded) {
+        srv.userResponded = true;
+        srv.totalResponses += 1;
+      }
+    });
+  },
+
+  async createSuggestion(
+    input: Omit<StudentSuggestion, 'id' | 'submittedAt' | 'status'>
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<StudentSuggestion>('/api/v1/suggestions', {
+        title: input.title,
+        category: input.category,
+        description: input.description,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: StudentSuggestion = {
+      ...input,
+      id: `sug-${Date.now()}`,
+      submittedAt: new Date().toISOString().slice(0, 10),
+      status: 'submitted',
+    };
+    mockDb.update((draft) => {
+      draft.suggestions.unshift(created);
+    });
+    return created;
+  },
+
+  async respondToSuggestion(suggestionId: string, officialResponse: string, respondedBy: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/suggestions/${suggestionId}/respond`, {
+        officialResponse,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const sug = draft.suggestions.find((s) => s.id === suggestionId);
+      if (sug) {
+        sug.status = 'responded';
+        sug.officialResponse = officialResponse;
+        sug.respondedBy = respondedBy;
+      }
+    });
+  },
+
+  async createAnnouncement(input: Omit<Announcement, 'id' | 'publishedAt'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<Announcement>('/api/v1/announcements', {
+        title: input.title,
+        audience: input.audience,
+        category: input.category,
+        content: input.content,
+        isPinned: input.isPinned,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: Announcement = {
+      ...input,
+      id: `ann-${Date.now()}`,
+      publishedAt: new Date().toISOString().slice(0, 10),
+    };
+    mockDb.update((draft) => {
+      draft.announcements.unshift(created);
+    });
+    return created;
+  },
+
+  async markNotificationRead(notificationId: string) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.patch(`/api/v1/notifications/${notificationId}/read`);
+    }
+    mockDb.update((draft) => {
+      const n = draft.notifications.find((item) => item.id === notificationId);
+      if (n) n.isRead = true;
+    });
+  },
+
+  async markAllNotificationsRead(role: ActorRole) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.post('/api/v1/notifications/read-all');
+    }
+    mockDb.update((draft) => {
+      draft.notifications.forEach((n) => {
+        if (n.targetRoles.includes(role)) n.isRead = true;
+      });
+    });
+  },
+};

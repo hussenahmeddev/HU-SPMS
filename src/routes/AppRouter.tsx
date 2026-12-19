@@ -1,0 +1,411 @@
+import React from 'react';
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { useAuth } from '@/auth/AuthContext';
+import { PortalLayout } from '@/components/layout/PortalLayout';
+import { ProtectedRoute } from '@/routes/ProtectedRoute';
+import {
+  AccountPendingPage,
+  AccountSuspendedPage,
+  ForgotPasswordPage,
+  LoginPage,
+  NotFoundPage,
+  ResetPasswordPage,
+  UnauthorizedPage,
+} from '@/pages/auth/AuthPages';
+import {
+  AdminDashboard,
+  AuditorDashboard,
+  DeanDashboard,
+  DepartmentDashboard,
+  DonorDashboard,
+  ExecutiveDashboard,
+  SpdoDashboard,
+  StudentDashboard,
+} from '@/pages/dashboards/AllActorDashboards';
+import {
+  OrgStructureWorkspace,
+  ReportingCyclesWorkspace,
+  RolesPermissionsWorkspace,
+  SystemConfigWorkspace,
+  SystemMonitoringWorkspace,
+  UsersWorkspace,
+} from '@/pages/modules/AdminModules';
+import {
+  ActionPlansWorkspace,
+  KpiWorkspace,
+  ObjectivesWorkspace,
+  PillarsWorkspace,
+  StrategicPlansWorkspace,
+} from '@/pages/modules/PlanningModules';
+import {
+  EvidenceWorkspace,
+  OrganizationalPerformanceWorkspace,
+  PerformanceReportsWorkspace,
+  ReportGenerationCenter,
+} from '@/pages/modules/ReportingModules';
+import {
+  AuditWorkspace,
+  DecisionSupportWorkspace,
+  DonorProjectsWorkspace,
+  IntegrationsWorkspace,
+  NotificationsWorkspace,
+  ProfileWorkspace,
+  StudentEngagementWorkspace,
+} from '@/pages/modules/DonorAuditDecisionModules';
+
+const HomeRedirect: React.FC = () => {
+  const { isAuthenticated, getHomePath } = useAuth();
+  return <Navigate to={isAuthenticated ? getHomePath() : '/login'} replace />;
+};
+
+const PortalShell: React.FC = () => (
+  <PortalLayout>
+    <Outlet />
+  </PortalLayout>
+);
+
+export const AppRouter: React.FC = () => {
+  return (
+    <Routes>
+      <Route path="/" element={<HomeRedirect />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/unauthorized" element={<UnauthorizedPage />} />
+      <Route path="/account-pending" element={<AccountPendingPage />} />
+      <Route path="/account-suspended" element={<AccountSuspendedPage />} />
+
+      {/* 1. SYSTEM ADMINISTRATOR */}
+      <Route element={<ProtectedRoute allowedRoles={['SYSTEM_ADMIN']} />}>
+        <Route path="/admin" element={<PortalShell />}>
+          <Route index element={<AdminDashboard />} />
+          <Route path="users" element={<UsersWorkspace filterMode="all" />} />
+          <Route path="users/add" element={<UsersWorkspace filterMode="add" />} />
+          <Route path="users/pending" element={<UsersWorkspace filterMode="pending" />} />
+          <Route path="users/active" element={<UsersWorkspace filterMode="active" />} />
+          <Route path="users/suspended" element={<UsersWorkspace filterMode="suspended" />} />
+          <Route path="roles" element={<RolesPermissionsWorkspace mode="roles" />} />
+          <Route path="roles/permissions" element={<RolesPermissionsWorkspace mode="permissions" />} />
+          <Route path="roles/matrix" element={<RolesPermissionsWorkspace mode="matrix" />} />
+          <Route path="org/university" element={<OrgStructureWorkspace unitType="all" />} />
+          <Route path="org/colleges" element={<OrgStructureWorkspace unitType="college" />} />
+          <Route path="org/directorates" element={<OrgStructureWorkspace unitType="directorate" />} />
+          <Route path="org/departments" element={<OrgStructureWorkspace unitType="department" />} />
+          <Route path="org/offices" element={<OrgStructureWorkspace unitType="office" />} />
+          <Route path="config/academic-years" element={<ReportingCyclesWorkspace filterType="all" viewMode="academic_years" />} />
+          <Route path="config/strategic-periods" element={<ReportingCyclesWorkspace filterType="strategic" viewMode="strategic_periods" />} />
+          <Route path="config/quarterly-periods" element={<ReportingCyclesWorkspace filterType="quarterly" viewMode="cycles" />} />
+          <Route path="config/midterm-periods" element={<ReportingCyclesWorkspace filterType="midterm" viewMode="cycles" />} />
+          <Route path="config/annual-periods" element={<ReportingCyclesWorkspace filterType="annual" viewMode="cycles" />} />
+          <Route path="config/deadlines" element={<ReportingCyclesWorkspace filterType="all" viewMode="deadlines" />} />
+          <Route path="integrations" element={<IntegrationsWorkspace mode="overview" />} />
+          <Route path="integrations/systems" element={<IntegrationsWorkspace mode="systems" />} />
+          <Route path="integrations/api" element={<IntegrationsWorkspace mode="api" />} />
+          <Route path="integrations/import" element={<IntegrationsWorkspace mode="import" />} />
+          <Route path="integrations/export" element={<IntegrationsWorkspace mode="export" />} />
+          <Route path="integrations/history" element={<IntegrationsWorkspace mode="history" />} />
+          <Route path="integrations/logs" element={<IntegrationsWorkspace mode="logs" />} />
+          <Route path="integrations/failed" element={<IntegrationsWorkspace mode="failed" />} />
+          <Route path="settings/general" element={<SystemConfigWorkspace section="general" />} />
+          <Route path="settings/profile" element={<SystemConfigWorkspace section="profile" />} />
+          <Route path="settings/branding" element={<SystemConfigWorkspace section="branding" />} />
+          <Route path="settings/notifications" element={<SystemConfigWorkspace section="notifications" />} />
+          <Route path="settings/security" element={<SystemConfigWorkspace section="security" />} />
+          <Route path="audit/logs" element={<AuditWorkspace mode="logs" />} />
+          <Route path="audit/logins" element={<AuditWorkspace mode="logins" />} />
+          <Route path="audit/security" element={<AuditWorkspace mode="security" />} />
+          <Route path="monitoring/api" element={<SystemMonitoringWorkspace focus="api" />} />
+          <Route path="monitoring/database" element={<SystemMonitoringWorkspace focus="database" />} />
+          <Route path="monitoring/storage" element={<SystemMonitoringWorkspace focus="storage" />} />
+          <Route path="monitoring/errors" element={<SystemMonitoringWorkspace focus="errors" />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 2. UNIVERSITY PRESIDENT / VICE PRESIDENT */}
+      <Route element={<ProtectedRoute allowedRoles={['PRESIDENT']} />}>
+        <Route path="/executive" element={<PortalShell />}>
+          <Route index element={<ExecutiveDashboard />} />
+          <Route path="strategic-plan" element={<StrategicPlansWorkspace filterStatus="published" />} />
+          <Route path="pillars" element={<PillarsWorkspace />} />
+          <Route path="objectives" element={<ObjectivesWorkspace />} />
+          <Route path="priorities" element={<StrategicPlansWorkspace filterStatus="priorities" />} />
+          <Route path="kpis" element={<KpiWorkspace mode="library" />} />
+          <Route path="objective-achievement" element={<ObjectivesWorkspace />} />
+          <Route path="annual-performance" element={<PerformanceReportsWorkspace mode="annual" />} />
+          <Route path="quarterly-performance" element={<PerformanceReportsWorkspace mode="quarterly" />} />
+          <Route path="variance" element={<KpiWorkspace mode="gaps" />} />
+          <Route path="colleges" element={<OrganizationalPerformanceWorkspace unitFilter="college" />} />
+          <Route path="directorates" element={<OrganizationalPerformanceWorkspace unitFilter="directorate" />} />
+          <Route path="departments" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" />} />
+          <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" />} />
+          <Route path="reports/annual" element={<PerformanceReportsWorkspace mode="annual" />} />
+          <Route path="reports/historical" element={<PerformanceReportsWorkspace mode="historical" />} />
+          <Route path="donor/projects" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="donor/progress" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="donor/budget" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="donor/risks" element={<DonorProjectsWorkspace mode="risks" />} />
+          <Route path="decision/insights" element={<DecisionSupportWorkspace mode="insights" />} />
+          <Route path="decision/trends" element={<DecisionSupportWorkspace mode="trends" />} />
+          <Route path="decision/ai-summaries" element={<DecisionSupportWorkspace mode="ai-summaries" />} />
+          <Route path="decision/history" element={<DecisionSupportWorkspace mode="history" />} />
+          <Route path="announcements" element={<StudentEngagementWorkspace mode="announcements" />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 3. STRATEGIC PLANNING AND DEVELOPMENT OFFICE (SPDO) */}
+      <Route element={<ProtectedRoute allowedRoles={['SPDO']} />}>
+        <Route path="/planning" element={<PortalShell />}>
+          <Route index element={<SpdoDashboard />} />
+          <Route path="plans" element={<StrategicPlansWorkspace filterStatus="all" />} />
+          <Route path="plans/create" element={<StrategicPlansWorkspace filterStatus="create" />} />
+          <Route path="plans/drafts" element={<StrategicPlansWorkspace filterStatus="draft" />} />
+          <Route path="plans/review" element={<StrategicPlansWorkspace filterStatus="under_review" />} />
+          <Route path="plans/approved" element={<StrategicPlansWorkspace filterStatus="approved" />} />
+          <Route path="plans/published" element={<StrategicPlansWorkspace filterStatus="published" />} />
+          <Route path="plans/archived" element={<StrategicPlansWorkspace filterStatus="archived" />} />
+          <Route path="pillars" element={<PillarsWorkspace />} />
+          <Route path="pillars/create" element={<PillarsWorkspace openCreate />} />
+          <Route path="pillars/objectives" element={<ObjectivesWorkspace />} />
+          <Route path="pillars/performance" element={<PillarsWorkspace />} />
+          <Route path="objectives" element={<ObjectivesWorkspace />} />
+          <Route path="objectives/create" element={<ObjectivesWorkspace openCreate />} />
+          <Route path="objectives/assignments" element={<ObjectivesWorkspace />} />
+          <Route path="objectives/progress" element={<ObjectivesWorkspace />} />
+          <Route path="objectives/evaluation" element={<ObjectivesWorkspace />} />
+          <Route path="action-plans" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="action-plans/create" element={<ActionPlansWorkspace mode="create" />} />
+          <Route path="action-plans/activities" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/milestones" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/assignments" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="action-plans/status" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="kpis" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/create" element={<KpiWorkspace mode="create" />} />
+          <Route path="kpis/categories" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/units" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/assignments" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/targets" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/actuals" element={<KpiWorkspace mode="actuals" />} />
+          <Route path="kpis/history" element={<KpiWorkspace mode="history" />} />
+          <Route path="monitoring/institutional" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="monitoring/colleges" element={<OrganizationalPerformanceWorkspace unitFilter="college" />} />
+          <Route path="monitoring/directorates" element={<OrganizationalPerformanceWorkspace unitFilter="directorate" />} />
+          <Route path="monitoring/departments" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="monitoring/kpi-achievement" element={<KpiWorkspace mode="library" />} />
+          <Route path="monitoring/gaps" element={<KpiWorkspace mode="gaps" />} />
+          <Route path="monitoring/trends" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="reports" element={<PerformanceReportsWorkspace mode="all" />} />
+          <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" />} />
+          <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" />} />
+          <Route path="reports/annual" element={<PerformanceReportsWorkspace mode="annual" />} />
+          <Route path="reports/pending" element={<PerformanceReportsWorkspace mode="pending" />} />
+          <Route path="reports/submitted" element={<PerformanceReportsWorkspace mode="submitted" />} />
+          <Route path="reports/returned" element={<PerformanceReportsWorkspace mode="returned" />} />
+          <Route path="reports/approved" element={<PerformanceReportsWorkspace mode="approved" />} />
+          <Route path="cycles" element={<ReportingCyclesWorkspace filterType="all" />} />
+          <Route path="cycles/quarterly" element={<ReportingCyclesWorkspace filterType="quarterly" />} />
+          <Route path="cycles/midterm" element={<ReportingCyclesWorkspace filterType="midterm" />} />
+          <Route path="cycles/annual" element={<ReportingCyclesWorkspace filterType="annual" />} />
+          <Route path="cycles/deadlines" element={<ReportingCyclesWorkspace filterType="all" />} />
+          <Route path="cycles/progress" element={<ReportingCyclesWorkspace filterType="all" />} />
+          <Route path="donor/projects" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="donor/performance" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="donor/milestones" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="donor/physical" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="donor/budget" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="donor/reports" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="analytics/kpis" element={<KpiWorkspace mode="library" />} />
+          <Route path="analytics/objectives" element={<ObjectivesWorkspace />} />
+          <Route path="analytics/comparison" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="analytics/yoy" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="analytics/gaps" element={<KpiWorkspace mode="gaps" />} />
+          <Route path="generate/quarterly" element={<ReportGenerationCenter defaultCategory="quarterly" />} />
+          <Route path="generate/midterm" element={<ReportGenerationCenter defaultCategory="midterm" />} />
+          <Route path="generate/annual" element={<ReportGenerationCenter defaultCategory="annual" />} />
+          <Route path="generate/institutional" element={<ReportGenerationCenter defaultCategory="institutional" />} />
+          <Route path="generate/executive" element={<ReportGenerationCenter defaultCategory="executive" />} />
+          <Route path="generate/export" element={<ReportGenerationCenter defaultCategory="export" />} />
+          <Route path="engagement/surveys" element={<StudentEngagementWorkspace mode="surveys" />} />
+          <Route path="engagement/results" element={<StudentEngagementWorkspace mode="survey-results" />} />
+          <Route path="engagement/suggestions" element={<StudentEngagementWorkspace mode="suggestions" />} />
+          <Route path="engagement/consultations" element={<StudentEngagementWorkspace mode="consultations" />} />
+          <Route path="engagement/community" element={<StudentEngagementWorkspace mode="announcements" />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 4. COLLEGE DEAN / DIRECTORATE HEAD */}
+      <Route element={<ProtectedRoute allowedRoles={['DEAN']} />}>
+        <Route path="/dean" element={<PortalShell />}>
+          <Route index element={<DeanDashboard />} />
+          <Route path="unit/profile" element={<OrganizationalPerformanceWorkspace unitFilter="college" />} />
+          <Route path="unit/structure" element={<OrgStructureWorkspace unitType="department" />} />
+          <Route path="unit/departments" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="unit/staff" element={<OrgStructureWorkspace unitType="department" />} />
+          <Route path="objectives" element={<ObjectivesWorkspace />} />
+          <Route path="objectives/details" element={<ObjectivesWorkspace />} />
+          <Route path="objectives/progress" element={<ObjectivesWorkspace />} />
+          <Route path="action-plans" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="action-plans/activities" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/milestones" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/progress" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="departments" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="departments/details" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="departments/performance" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="departments/reporting" element={<PerformanceReportsWorkspace mode="all" scopeToUnit />} />
+          <Route path="kpis" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/targets" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/actuals" element={<KpiWorkspace mode="actuals" />} />
+          <Route path="kpis/history" element={<KpiWorkspace mode="history" />} />
+          <Route path="reports/submissions" element={<PerformanceReportsWorkspace mode="all" scopeToUnit />} />
+          <Route path="reports/pending" element={<PerformanceReportsWorkspace mode="pending" scopeToUnit />} />
+          <Route path="reports/returned" element={<PerformanceReportsWorkspace mode="returned" scopeToUnit />} />
+          <Route path="reports/consolidated" element={<PerformanceReportsWorkspace mode="consolidated" scopeToUnit />} />
+          <Route path="reports/approved" element={<PerformanceReportsWorkspace mode="approved" scopeToUnit />} />
+          <Route path="evidence" element={<EvidenceWorkspace mode="all" />} />
+          <Route path="analytics" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 5. DEPARTMENT HEAD / PERFORMANCE FOCAL PERSON */}
+      <Route element={<ProtectedRoute allowedRoles={['DEPARTMENT_HEAD']} />}>
+        <Route path="/department" element={<PortalShell />}>
+          <Route index element={<DepartmentDashboard />} />
+          <Route path="info" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
+          <Route path="objectives" element={<ObjectivesWorkspace scopeToUnit />} />
+          <Route path="action-plans" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="action-plans/activities" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/milestones" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/completed" element={<ActionPlansWorkspace mode="completed" />} />
+          <Route path="action-plans/overdue" element={<ActionPlansWorkspace mode="overdue" />} />
+          <Route path="kpis" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/targets" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/actuals" element={<KpiWorkspace mode="actuals" />} />
+          <Route path="kpis/achievement" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/history" element={<KpiWorkspace mode="history" />} />
+          <Route path="reports/create" element={<PerformanceReportsWorkspace mode="create" scopeToUnit />} />
+          <Route path="reports/drafts" element={<PerformanceReportsWorkspace mode="drafts" scopeToUnit />} />
+          <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" scopeToUnit />} />
+          <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" scopeToUnit />} />
+          <Route path="reports/annual" element={<PerformanceReportsWorkspace mode="annual" scopeToUnit />} />
+          <Route path="reports/submitted" element={<PerformanceReportsWorkspace mode="submitted" scopeToUnit />} />
+          <Route path="reports/returned" element={<PerformanceReportsWorkspace mode="returned" scopeToUnit />} />
+          <Route path="reports/approved" element={<PerformanceReportsWorkspace mode="approved" scopeToUnit />} />
+          <Route path="evidence/upload" element={<EvidenceWorkspace mode="upload" />} />
+          <Route path="evidence/documents" element={<EvidenceWorkspace mode="all" />} />
+          <Route path="evidence/submitted" element={<EvidenceWorkspace mode="pending" />} />
+          <Route path="analytics" element={<KpiWorkspace mode="library" />} />
+          <Route path="history" element={<PerformanceReportsWorkspace mode="all" scopeToUnit />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 6. DONOR PROJECT COORDINATOR */}
+      <Route element={<ProtectedRoute allowedRoles={['DONOR_COORDINATOR']} />}>
+        <Route path="/donor" element={<PortalShell />}>
+          <Route index element={<DonorDashboard />} />
+          <Route path="donors" element={<DonorProjectsWorkspace mode="donors" />} />
+          <Route path="donors/add" element={<DonorProjectsWorkspace mode="add-donor" />} />
+          <Route path="donors/details" element={<DonorProjectsWorkspace mode="donors" />} />
+          <Route path="projects" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="projects/register" element={<DonorProjectsWorkspace mode="register" />} />
+          <Route path="projects/active" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="projects/completed" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="projects/suspended" element={<DonorProjectsWorkspace mode="risks" />} />
+          <Route path="activities" element={<ActionPlansWorkspace mode="activities" />} />
+          <Route path="activities/work-packages" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="activities/milestones" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="activities/deliverables" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="budget/approved" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="budget/allocations" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="budget/expenditure" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="budget/remaining" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="physical/targets" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="physical/accomplishments" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="physical/indicators" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" />} />
+          <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" />} />
+          <Route path="reports/annual" element={<PerformanceReportsWorkspace mode="annual" />} />
+          <Route path="reports/financial" element={<DonorProjectsWorkspace mode="budget" />} />
+          <Route path="reports/physical" element={<DonorProjectsWorkspace mode="physical" />} />
+          <Route path="documents" element={<EvidenceWorkspace mode="all" />} />
+          <Route path="analytics" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 7. INTERNAL AUDITOR / EVALUATOR */}
+      <Route element={<ProtectedRoute allowedRoles={['AUDITOR']} />}>
+        <Route path="/auditor" element={<PortalShell />}>
+          <Route index element={<AuditorDashboard />} />
+          <Route path="planning/schedule" element={<ReportingCyclesWorkspace filterType="all" />} />
+          <Route path="planning/assignments" element={<AuditWorkspace mode="findings" />} />
+          <Route path="planning/scope" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="evaluation/plans" element={<StrategicPlansWorkspace filterStatus="all" readOnlyPublic />} />
+          <Route path="evaluation/kpis" element={<KpiWorkspace mode="library" />} />
+          <Route path="evaluation/objectives" element={<ObjectivesWorkspace />} />
+          <Route path="evaluation/action-plans" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="reports/submitted" element={<PerformanceReportsWorkspace mode="submitted" />} />
+          <Route path="reports/approved" element={<PerformanceReportsWorkspace mode="approved" />} />
+          <Route path="reports/historical" element={<PerformanceReportsWorkspace mode="historical" />} />
+          <Route path="reports/versions" element={<PerformanceReportsWorkspace mode="all" />} />
+          <Route path="evidence" element={<EvidenceWorkspace mode="all" />} />
+          <Route path="evidence/pending" element={<EvidenceWorkspace mode="pending" />} />
+          <Route path="evidence/verified" element={<EvidenceWorkspace mode="verified" />} />
+          <Route path="evidence/missing" element={<EvidenceWorkspace mode="missing" />} />
+          <Route path="findings" element={<AuditWorkspace mode="findings" />} />
+          <Route path="findings/create" element={<AuditWorkspace mode="create-finding" />} />
+          <Route path="findings/critical" element={<AuditWorkspace mode="critical" />} />
+          <Route path="findings/resolved" element={<AuditWorkspace mode="resolved" />} />
+          <Route path="corrective/required" element={<AuditWorkspace mode="corrective" />} />
+          <Route path="corrective/pending" element={<AuditWorkspace mode="pending-corrective" />} />
+          <Route path="corrective/overdue" element={<AuditWorkspace mode="overdue-corrective" />} />
+          <Route path="corrective/completed" element={<AuditWorkspace mode="completed-corrective" />} />
+          <Route path="trail/activity" element={<AuditWorkspace mode="trail" />} />
+          <Route path="trail/modifications" element={<AuditWorkspace mode="trail" />} />
+          <Route path="trail/approvals" element={<AuditWorkspace mode="trail" />} />
+          <Route path="reports/audit" element={<ReportGenerationCenter defaultCategory="institutional" />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      {/* 8. STUDENT */}
+      <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
+        <Route path="/student" element={<PortalShell />}>
+          <Route index element={<StudentDashboard />} />
+          <Route path="plan/current" element={<StrategicPlansWorkspace filterStatus="published" readOnlyPublic />} />
+          <Route path="plan/pillars" element={<PillarsWorkspace />} />
+          <Route path="plan/objectives" element={<ObjectivesWorkspace />} />
+          <Route path="plan/priorities" element={<StrategicPlansWorkspace filterStatus="priorities" readOnlyPublic />} />
+          <Route path="plan/highlights" element={<StrategicPlansWorkspace filterStatus="highlights" readOnlyPublic />} />
+          <Route path="plan/archived" element={<StrategicPlansWorkspace filterStatus="archived" readOnlyPublic />} />
+          <Route path="surveys/active" element={<StudentEngagementWorkspace mode="surveys" />} />
+          <Route path="surveys/available" element={<StudentEngagementWorkspace mode="surveys" />} />
+          <Route path="surveys/responses" element={<StudentEngagementWorkspace mode="surveys" />} />
+          <Route path="surveys/history" element={<StudentEngagementWorkspace mode="surveys" />} />
+          <Route path="suggestions/submit" element={<StudentEngagementWorkspace mode="submit-suggestion" />} />
+          <Route path="suggestions" element={<StudentEngagementWorkspace mode="suggestions" />} />
+          <Route path="suggestions/status" element={<StudentEngagementWorkspace mode="suggestions" />} />
+          <Route path="suggestions/responded" element={<StudentEngagementWorkspace mode="suggestions" />} />
+          <Route path="community/consultations" element={<StudentEngagementWorkspace mode="consultations" />} />
+          <Route path="community/activities" element={<StudentEngagementWorkspace mode="consultations" />} />
+          <Route path="community/events" element={<StudentEngagementWorkspace mode="consultations" />} />
+          <Route path="announcements" element={<StudentEngagementWorkspace mode="announcements" />} />
+          <Route path="notifications" element={<NotificationsWorkspace />} />
+          <Route path="profile" element={<ProfileWorkspace />} />
+        </Route>
+      </Route>
+
+      <Route path="*" element={<NotFoundPage />} />
+    </Routes>
+  );
+};

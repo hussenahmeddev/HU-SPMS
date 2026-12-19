@@ -1,0 +1,1020 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Injectable,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString } from 'class-validator';
+import { diskStorage } from 'multer';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { DataSource, Repository } from 'typeorm';
+import { v4 as uuid } from 'uuid';
+import {
+  AuthenticatedUser,
+  CurrentUser,
+  RequirePermissions,
+  Roles,
+} from '@/common/decorators/auth.decorators';
+import {
+  AuditSeverity,
+  CoreActorRole,
+  CorrectiveActionStatus,
+  FindingStatus,
+  ProjectStatus,
+  VerificationStatus,
+} from '@/common/enums/domain.enums';
+import { AuditTrailService } from '@/common/utilities/audit-trail.service';
+import { LoginHistoryEntity } from '@/database/entities/identity.entities';
+import {
+  AnnouncementEntity,
+  AuditFindingEntity,
+  AuditLogEntity,
+  CorrectiveActionEntity,
+  DecisionRecordEntity,
+  DocumentEntity,
+  DonorEntity,
+  DonorProjectEntity,
+  IntegrationSourceEntity,
+  IntegrationSyncLogEntity,
+  NotificationEntity,
+  ProjectExpenditureEntity,
+  ProjectPhysicalAccomplishmentEntity,
+  SuggestionEntity,
+  SurveyEntity,
+  SurveyResponseEntity,
+  SystemSettingEntity,
+} from '@/database/entities/donor-audit-engagement.entities';
+
+export class CreateDonorDto {
+  @IsString() code: string;
+  @IsString() name: string;
+  @IsString() country: string;
+  @IsString() contactPerson: string;
+  @IsString() contactEmail: string;
+  @IsString() focusArea: string;
+  @IsNumber() totalCommittedEtb: number;
+}
+
+export class CreateProjectDto {
+  @IsString() code: string;
+  @IsString() title: string;
+  @IsOptional() @IsString() description?: string;
+  @IsString() donorId: string;
+  @IsString() orgUnitId: string;
+  @IsNumber() approvedBudgetEtb: number;
+  @IsNumber() allocatedBudgetEtb: number;
+  @IsInt() totalMilestones: number;
+  @IsString() startDate: string;
+  @IsString() endDate: string;
+}
+
+export class RecordExpenditureDto {
+  @IsString() periodLabel: string;
+  @IsString() category: string;
+  @IsNumber() amountEtb: number;
+  @IsString() description: string;
+}
+
+export class RecordPhysicalDto {
+  @IsNumber() physicalActualPercent: number;
+  @IsInt() milestonesCompleted: number;
+  @IsString() deliverablesSummary: string;
+}
+
+export class CreateAuditFindingDto {
+  @IsString() title: string;
+  @IsString() orgUnitId: string;
+  @IsOptional() @IsString() reportId?: string;
+  @IsEnum(AuditSeverity) severity: AuditSeverity;
+  @IsString() description: string;
+  @IsString() recommendation: string;
+}
+
+export class CreateCorrectiveActionDto {
+  @IsString() findingId: string;
+  @IsString() orgUnitId: string;
+  @IsString() title: string;
+  @IsString() assignedToName: string;
+  @IsString() dueDate: string;
+}
+
+@Injectable()
+export class OperationsService {
+  constructor(
+    private readonly dataSource: DataSource,
+    @InjectRepository(DonorEntity) private readonly donorRepo: Repository<DonorEntity>,
+    @InjectRepository(DonorProjectEntity) private readonly projectRepo: Repository<DonorProjectEntity>,
+    @InjectRepository(ProjectExpenditureEntity) private readonly expRepo: Repository<ProjectExpenditureEntity>,
+    @InjectRepository(ProjectPhysicalAccomplishmentEntity) private readonly physRepo: Repository<ProjectPhysicalAccomplishmentEntity>,
+    @InjectRepository(DocumentEntity) private readonly docRepo: Repository<DocumentEntity>,
+    @InjectRepository(AuditFindingEntity) private readonly findingRepo: Repository<AuditFindingEntity>,
+    @InjectRepository(CorrectiveActionEntity) private readonly caRepo: Repository<CorrectiveActionEntity>,
+    @InjectRepository(AuditLogEntity) private readonly logRepo: Repository<AuditLogEntity>,
+    @InjectRepository(IntegrationSourceEntity) private readonly intRepo: Repository<IntegrationSourceEntity>,
+    @InjectRepository(IntegrationSyncLogEntity) private readonly intLogRepo: Repository<IntegrationSyncLogEntity>,
+    @InjectRepository(DecisionRecordEntity) private readonly decRepo: Repository<DecisionRecordEntity>,
+    @InjectRepository(SurveyEntity) private readonly surveyRepo: Repository<SurveyEntity>,
+    @InjectRepository(SurveyResponseEntity) private readonly surveyRespRepo: Repository<SurveyResponseEntity>,
+    @InjectRepository(SuggestionEntity) private readonly sugRepo: Repository<SuggestionEntity>,
+    @InjectRepository(AnnouncementEntity) private readonly annRepo: Repository<AnnouncementEntity>,
+    @InjectRepository(NotificationEntity) private readonly notifRepo: Repository<NotificationEntity>,
+    @InjectRepository(LoginHistoryEntity) private readonly loginHistoryRepo: Repository<LoginHistoryEntity>,
+    @InjectRepository(SystemSettingEntity) private readonly settingRepo: Repository<SystemSettingEntity>,
+    private readonly auditTrail: AuditTrailService
+  ) {}
+
+  // Donors & Projects
+  listDonors() {
+    return this.donorRepo.find();
+  }
+
+  createDonor(dto: CreateDonorDto) {
+    return this.donorRepo.save(this.donorRepo.create({ id: uuid(), ...dto }));
+  }
+
+  listProjects() {
+    return this.projectRepo.find({ order: { createdAt: 'DESC' } });
+  }
+
+  createProject(dto: CreateProjectDto, actor: AuthenticatedUser) {
+    return this.projectRepo.save(
+      this.projectRepo.create({
+        id: uuid(),
+        ...dto,
+        coordinatorId: actor.userId,
+        status: ProjectStatus.ACTIVE,
+      })
+    );
+  }
+
+  async recordExpenditure(projectId: string, dto: RecordExpenditureDto, actor: AuthenticatedUser) {
+    const project = await this.projectRepo.findOne({ where: { id: projectId } });
+    if (!project) throw new NotFoundException('Project not found');
+    return this.dataSource.transaction(async (em) => {
+      const entry = await em.save(
+        em.create(ProjectExpenditureEntity, {
+          id: uuid(),
+          projectId,
+          ...dto,
+          recordedById: actor.userId,
+        })
+      );
+      project.expenditureEtb = Number(project.expenditureEtb) + dto.amountEtb;
+      await em.save(project);
+      return { expenditure: entry, project };
+    });
+  }
+
+  async recordPhysicalAccomplishment(projectId: string, dto: RecordPhysicalDto, actor: AuthenticatedUser) {
+    const project = await this.projectRepo.findOne({ where: { id: projectId } });
+    if (!project) throw new NotFoundException('Project not found');
+    return this.dataSource.transaction(async (em) => {
+      const entry = await em.save(
+        em.create(ProjectPhysicalAccomplishmentEntity, {
+          id: uuid(),
+          projectId,
+          ...dto,
+          recordedById: actor.userId,
+        })
+      );
+      // Physical progress is tracked independently of financial expenditure
+      project.physicalActualPercent = dto.physicalActualPercent;
+      project.milestonesCompleted = dto.milestonesCompleted;
+      await em.save(project);
+      return { accomplishment: entry, project };
+    });
+  }
+
+  // Documents / Evidence
+  listDocuments() {
+    return this.docRepo.find({ order: { uploadedAt: 'DESC' } });
+  }
+
+  async saveUploadedDocument(
+    file: Express.Multer.File,
+    body: { title: string; reportId?: string; projectId?: string },
+    actor: AuthenticatedUser
+  ) {
+    if (!file) throw new BadRequestException('File attachment is required.');
+    const doc = this.docRepo.create({
+      id: uuid(),
+      title: body.title || file.originalname,
+      originalFilename: file.originalname,
+      storagePath: file.path,
+      mimeType: file.mimetype,
+      sizeBytes: file.size,
+      orgUnitId: actor.orgUnitId || 'unknown',
+      reportId: body.reportId || null,
+      projectId: body.projectId || null,
+      uploadedById: actor.userId,
+      verificationStatus: VerificationStatus.PENDING,
+    });
+    return this.docRepo.save(doc);
+  }
+
+  async saveDocumentMetadata(
+    body: {
+      title: string;
+      fileName: string;
+      fileType?: string;
+      sizeLabel?: string;
+      orgUnitId?: string;
+      reportId?: string;
+      projectId?: string;
+      notes?: string;
+    },
+    actor: AuthenticatedUser
+  ) {
+    const doc = await this.docRepo.save(
+      this.docRepo.create({
+        id: uuid(),
+        title: body.title,
+        originalFilename: body.fileName || `${body.title}.pdf`,
+        storagePath: `metadata/${uuid()}-${body.fileName || 'evidence.pdf'}`,
+        mimeType: body.fileType || 'application/pdf',
+        sizeBytes: 0,
+        orgUnitId: body.orgUnitId || actor.orgUnitId || 'org-hu',
+        reportId: body.reportId || null,
+        projectId: body.projectId || null,
+        uploadedById: actor.userId,
+        verificationStatus: VerificationStatus.PENDING,
+        notes: body.notes || null,
+      })
+    );
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'EVIDENCE_UPLOADED',
+      resourceType: 'Document',
+      resourceId: doc.id,
+      summary: `Registered evidence ${doc.title}.`,
+    });
+    return doc;
+  }
+
+  async verifyDocument(id: string, status: VerificationStatus, notes: string | undefined, actor: AuthenticatedUser) {
+    const doc = await this.docRepo.findOne({ where: { id } });
+    if (!doc) throw new NotFoundException('Document not found');
+    doc.verificationStatus = status;
+    doc.verifiedById = actor.userId;
+    if (notes) doc.notes = notes;
+    return this.docRepo.save(doc);
+  }
+
+  // Audit & Corrective Actions
+  listFindings() {
+    return this.findingRepo.find({ order: { createdAt: 'DESC' } });
+  }
+
+  async createFinding(dto: CreateAuditFindingDto, actor: AuthenticatedUser) {
+    const finding = this.findingRepo.create({
+      id: uuid(),
+      code: `AUD-2026-${Math.floor(100 + Math.random() * 899)}`,
+      ...dto,
+      status: FindingStatus.OPEN,
+      auditorId: actor.userId,
+    });
+    await this.findingRepo.save(finding);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'AUDIT_FINDING_CREATED',
+      resourceType: 'AuditFinding',
+      resourceId: finding.id,
+      summary: `Created ${dto.severity} audit finding ${finding.code}.`,
+    });
+    return finding;
+  }
+
+  listCorrectiveActions() {
+    return this.caRepo.find({ order: { createdAt: 'DESC' } });
+  }
+
+  createCorrectiveAction(dto: CreateCorrectiveActionDto) {
+    return this.caRepo.save(this.caRepo.create({ id: uuid(), ...dto }));
+  }
+
+  async updateCorrectiveAction(id: string, status: CorrectiveActionStatus, remarks?: string) {
+    const item = await this.caRepo.findOne({ where: { id } });
+    if (!item) throw new NotFoundException('Corrective action not found');
+    item.status = status;
+    if (remarks) item.auditorRemarks = remarks;
+    return this.caRepo.save(item);
+  }
+
+  private classifyAuditSeverity(action: string, resourceType: string): 'INFO' | 'WARNING' | 'CRITICAL' {
+    if (/(FAILED|LOCK|SUSPEND|SECURITY|ERROR|REJECT)/i.test(action)) return 'CRITICAL';
+    if (/(RESET|REVOKE|PERMISSION|ROLE_ASSIGN|SETTINGS|RETURN|ARCHIVE|DELETE)/i.test(action) || resourceType === 'RolePermission') {
+      return 'WARNING';
+    }
+    return 'INFO';
+  }
+
+  async listAuditLogs(filters?: {
+    search?: string;
+    action?: string;
+    userId?: string;
+    severity?: string;
+    from?: string;
+    to?: string;
+  }) {
+    const rows = await this.logRepo.find({ order: { createdAt: 'DESC' }, take: 300 });
+    return rows
+      .map((r) => ({
+        ...r,
+        severity: this.classifyAuditSeverity(r.action, r.resourceType),
+      }))
+      .filter((r) => {
+        if (filters?.action && filters.action !== 'ALL' && r.action !== filters.action) return false;
+        if (filters?.userId && filters.userId !== 'ALL' && r.userId !== filters.userId) return false;
+        if (filters?.severity && filters.severity !== 'ALL' && r.severity !== filters.severity) return false;
+        if (filters?.from && new Date(r.createdAt) < new Date(filters.from)) return false;
+        if (filters?.to) {
+          const end = new Date(filters.to);
+          end.setHours(23, 59, 59, 999);
+          if (new Date(r.createdAt) > end) return false;
+        }
+        if (filters?.search) {
+          const q = filters.search.toLowerCase();
+          return (
+            r.actorName.toLowerCase().includes(q) ||
+            r.action.toLowerCase().includes(q) ||
+            r.resourceType.toLowerCase().includes(q) ||
+            r.summary.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      });
+  }
+
+  async listLoginHistory(filters?: { search?: string; success?: string; from?: string; to?: string }) {
+    const rows = await this.loginHistoryRepo.find({ order: { createdAt: 'DESC' }, take: 300 });
+    return rows.filter((r) => {
+      if (filters?.success === 'true' && !r.success) return false;
+      if (filters?.success === 'false' && r.success) return false;
+      if (filters?.from && new Date(r.createdAt) < new Date(filters.from)) return false;
+      if (filters?.to) {
+        const end = new Date(filters.to);
+        end.setHours(23, 59, 59, 999);
+        if (new Date(r.createdAt) > end) return false;
+      }
+      if (filters?.search) {
+        const q = filters.search.toLowerCase();
+        return (
+          r.email.toLowerCase().includes(q) ||
+          (r.ipAddress || '').toLowerCase().includes(q) ||
+          (r.failureReason || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }
+
+  async listSecurityEvents() {
+    const [logs, logins] = await Promise.all([
+      this.logRepo.find({ order: { createdAt: 'DESC' }, take: 200 }),
+      this.loginHistoryRepo.find({ where: { success: false }, order: { createdAt: 'DESC' }, take: 100 }),
+    ]);
+
+    const securityLogs = logs
+      .filter((l) => /(PASSWORD|ROLE|PERMISSION|STATUS|SETTINGS|SECURITY|SUSPEND|FAILED)/i.test(l.action))
+      .map((l) => ({
+        id: l.id,
+        source: 'AUDIT',
+        eventType: l.action,
+        severity: this.classifyAuditSeverity(l.action, l.resourceType),
+        actorName: l.actorName,
+        ipAddress: l.ipAddress || 'Internal',
+        summary: l.summary,
+        createdAt: l.createdAt,
+      }));
+
+    const failedLogins = logins.map((f) => ({
+      id: f.id,
+      source: 'AUTH',
+      eventType: 'LOGIN_FAILED',
+      severity: 'CRITICAL' as const,
+      actorName: f.email,
+      ipAddress: f.ipAddress || 'Unknown',
+      summary: f.failureReason || `Failed authentication attempt for ${f.email}.`,
+      createdAt: f.createdAt,
+    }));
+
+    return [...securityLogs, ...failedLogins].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  async getSystemMonitoring() {
+    const apiStarted = Date.now();
+    let dbHealthy = false;
+    let dbLatencyMs = 0;
+    let dbVersion = 'Unavailable';
+    let dbName = 'hu_spms';
+    let dbError: string | null = null;
+
+    const dbStart = Date.now();
+    try {
+      const rows = (await this.dataSource.query(
+        'SELECT VERSION() AS version, DATABASE() AS dbName'
+      )) as Array<{ version?: string; dbName?: string }>;
+      dbLatencyMs = Date.now() - dbStart;
+      dbHealthy = true;
+      dbVersion = rows?.[0]?.version || 'TiDB Cloud MySQL';
+      dbName = rows?.[0]?.dbName || 'hu_spms';
+    } catch (err) {
+      dbLatencyMs = Date.now() - dbStart;
+      dbError = err instanceof Error ? err.message : 'Database connection check failed';
+    }
+
+    const uploadDir = path.resolve(process.env.FILE_STORAGE_PATH || './uploads');
+    let uploadFilesCount = 0;
+    let uploadBytesUsed = 0;
+    let uploadExists = false;
+    try {
+      if (fs.existsSync(uploadDir)) {
+        uploadExists = true;
+        const entries = fs.readdirSync(uploadDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (entry.isFile()) {
+            uploadFilesCount += 1;
+            uploadBytesUsed += fs.statSync(path.join(uploadDir, entry.name)).size;
+          }
+        }
+      }
+    } catch {
+      uploadExists = false;
+    }
+
+    const [docCount, docAgg, failedLogins, failedSyncs, recentAuthFailures, recentSyncErrors] =
+      await Promise.all([
+        this.docRepo.count(),
+        this.docRepo.createQueryBuilder('d').select('COALESCE(SUM(d.size_bytes), 0)', 'totalBytes').getRawOne(),
+        this.loginHistoryRepo.find({ where: { success: false }, order: { createdAt: 'DESC' }, take: 25 }),
+        this.intLogRepo.find({ where: { status: 'FAILED' }, order: { createdAt: 'DESC' }, take: 25 }),
+        this.loginHistoryRepo.count({ where: { success: false } }),
+        this.intLogRepo.count({ where: { status: 'FAILED' } }),
+      ]);
+
+    const mem = process.memoryUsage();
+    const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
+    const freeMemMb = Math.round(os.freemem() / (1024 * 1024));
+
+    return {
+      checkedAt: new Date().toISOString(),
+      api: {
+        status: 'UP',
+        uptimeSeconds: Math.round(process.uptime()),
+        nodeVersion: process.version,
+        environment: process.env.NODE_ENV || 'development',
+        responseLatencyMs: Date.now() - apiStarted,
+        heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+        rssMemoryMb: Math.round(mem.rss / (1024 * 1024)),
+        hostTotalMemMb: totalMemMb,
+        hostFreeMemMb: freeMemMb,
+      },
+      database: {
+        status: dbHealthy ? 'CONNECTED' : 'ERROR',
+        engine: 'TiDB Cloud MySQL',
+        sslMode: 'REQUIRED (TLS)',
+        databaseName: dbName,
+        version: dbVersion,
+        latencyMs: dbLatencyMs,
+        error: dbError,
+      },
+      storage: {
+        provider: process.env.FILE_STORAGE_PROVIDER || 'local',
+        directoryReady: uploadExists,
+        physicalFileCount: uploadFilesCount,
+        physicalBytesUsed: uploadBytesUsed,
+        registeredDocumentsCount: docCount,
+        registeredDocumentBytes: Number((docAgg as { totalBytes?: string })?.totalBytes || 0),
+      },
+      errors: {
+        failedLoginCount: recentAuthFailures,
+        failedSyncCount: recentSyncErrors,
+        recentFailures: [
+          ...failedLogins.map((f) => ({
+            id: f.id,
+            source: 'Authentication',
+            message: f.failureReason || `Failed sign-in for ${f.email}`,
+            timestamp: f.createdAt,
+          })),
+          ...failedSyncs.map((s) => ({
+            id: s.id,
+            source: 'Integration Sync',
+            message: s.errorMessage || `Sync ${s.direction} failed`,
+            timestamp: s.createdAt,
+          })),
+        ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()),
+      },
+    };
+  }
+
+  // Integrations
+  listIntegrations() {
+    return this.intRepo.find();
+  }
+
+  listIntegrationLogs() {
+    return this.intLogRepo.find({ order: { createdAt: 'DESC' } });
+  }
+
+  async updateIntegrationEndpoint(id: string, endpointUrl: string, notes: string) {
+    const src = await this.intRepo.findOne({ where: { id } });
+    if (!src) throw new NotFoundException('Integration source not found');
+    src.endpointUrl = endpointUrl;
+    src.notes = notes;
+    src.status = endpointUrl ? 'PAUSED' : 'NOT_CONFIGURED';
+    return this.intRepo.save(src);
+  }
+
+  async triggerIntegrationSync(id: string, actor: AuthenticatedUser) {
+    const src = await this.intRepo.findOne({ where: { id } });
+    if (!src) throw new NotFoundException('Integration source not found');
+    const errMsg = !src.endpointUrl
+      ? 'Cannot synchronize: adapter endpoint URL is not configured.'
+      : `Remote adapter proxy for ${src.endpointUrl} did not return a configured integration handshake.`;
+    src.status = src.endpointUrl ? 'SYNC_ERROR' : 'NOT_CONFIGURED';
+    await this.intRepo.save(src);
+    await this.intLogRepo.save(
+      this.intLogRepo.create({
+        id: uuid(),
+        sourceId: src.id,
+        direction: 'import',
+        status: 'FAILED',
+        recordsProcessed: 0,
+        errorMessage: errMsg,
+      })
+    );
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'INTEGRATION_SYNC_ATTEMPTED',
+      resourceType: 'IntegrationSource',
+      resourceId: src.id,
+      summary: errMsg,
+    });
+    throw new BadRequestException(errMsg);
+  }
+
+  // Decision Support
+  listDecisions() {
+    return this.decRepo.find({ order: { createdAt: 'DESC' } });
+  }
+
+  async recordDecision(id: string, status: string, decisionNote: string, actor: AuthenticatedUser) {
+    const dec = await this.decRepo.findOne({ where: { id } });
+    if (!dec) throw new NotFoundException('Decision brief not found');
+    dec.status = status;
+    dec.decisionNote = decisionNote;
+    dec.decidedById = actor.userId;
+    dec.decidedAt = new Date();
+    return this.decRepo.save(dec);
+  }
+
+  // Student Engagement & Notifications
+  listSurveys() {
+    return this.surveyRepo.find();
+  }
+
+  async submitSurveyResponse(surveyId: string, answers: Record<string, unknown>, actor: AuthenticatedUser) {
+    const existing = await this.surveyRespRepo.findOne({
+      where: { surveyId, studentId: actor.userId },
+    });
+    if (existing) throw new BadRequestException('You have already submitted a response for this survey.');
+    return this.surveyRespRepo.save(
+      this.surveyRespRepo.create({
+        id: uuid(),
+        surveyId,
+        studentId: actor.userId,
+        answersJson: answers,
+      })
+    );
+  }
+
+  listSuggestions() {
+    return this.sugRepo.find({ order: { submittedAt: 'DESC' } });
+  }
+
+  createSuggestion(body: { title: string; category: string; description: string }, actor: AuthenticatedUser) {
+    return this.sugRepo.save(
+      this.sugRepo.create({
+        id: uuid(),
+        title: body.title,
+        category: body.category,
+        description: body.description,
+        studentId: actor.userId,
+        status: 'SUBMITTED',
+      })
+    );
+  }
+
+  async respondToSuggestion(id: string, officialResponse: string, actor: AuthenticatedUser) {
+    const sug = await this.sugRepo.findOne({ where: { id } });
+    if (!sug) throw new NotFoundException('Suggestion not found');
+    sug.status = 'RESPONDED';
+    sug.officialResponse = officialResponse;
+    sug.respondedById = actor.userId;
+    return this.sugRepo.save(sug);
+  }
+
+  listAnnouncements() {
+    return this.annRepo.find({ order: { publishedAt: 'DESC' } });
+  }
+
+  async createAnnouncement(
+    body: { title: string; audience?: string; category: string; content: string; isPinned?: boolean },
+    actor: AuthenticatedUser
+  ) {
+    const saved = await this.annRepo.save(
+      this.annRepo.create({
+        id: uuid(),
+        title: body.title,
+        audience: (body.audience || 'ALL').toUpperCase(),
+        category: body.category,
+        content: body.content,
+        publishedById: actor.userId,
+        isPinned: Boolean(body.isPinned),
+      })
+    );
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'ANNOUNCEMENT_PUBLISHED',
+      resourceType: 'Announcement',
+      resourceId: saved.id,
+      summary: `Published announcement ${saved.title}.`,
+    });
+    return saved;
+  }
+
+  listNotifications(actor: AuthenticatedUser) {
+    return this.notifRepo.find({
+      where: actor.roles.map((r) => ({ targetRole: r })),
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async markNotificationRead(id: string) {
+    await this.notifRepo.update({ id }, { isRead: true });
+    return { updated: true };
+  }
+
+  async markAllNotificationsRead(actor: AuthenticatedUser) {
+    for (const role of actor.roles) {
+      await this.notifRepo.update({ targetRole: role, isRead: false }, { isRead: true });
+    }
+    return { updated: true };
+  }
+
+  async getNotificationPreferences(actor: AuthenticatedUser) {
+    const row = await this.settingRepo.findOne({ where: { settingKey: `notif_prefs_${actor.userId}` } });
+    if (!row) {
+      return {
+        deadlineAlerts: true,
+        reportSubmissions: true,
+        securityAlerts: true,
+        systemEvents: true,
+        emailDigest: false,
+      };
+    }
+    try {
+      return JSON.parse(row.settingValue) as Record<string, boolean>;
+    } catch {
+      return { deadlineAlerts: true, reportSubmissions: true, securityAlerts: true, systemEvents: true, emailDigest: false };
+    }
+  }
+
+  async updateNotificationPreferences(prefs: Record<string, boolean>, actor: AuthenticatedUser) {
+    const key = `notif_prefs_${actor.userId}`;
+    let row = await this.settingRepo.findOne({ where: { settingKey: key } });
+    if (!row) {
+      row = this.settingRepo.create({ id: uuid(), settingKey: key, settingValue: JSON.stringify(prefs) });
+    } else {
+      row.settingValue = JSON.stringify(prefs);
+    }
+    await this.settingRepo.save(row);
+    return prefs;
+  }
+}
+
+@ApiTags('Donor, Audit, Decision, Integrations & Engagement')
+@ApiBearerAuth()
+@Controller()
+export class OperationsController {
+  constructor(private readonly service: OperationsService) {}
+
+  @Get('donors')
+  listDonors() {
+    return this.service.listDonors();
+  }
+
+  @Post('donors')
+  @RequirePermissions({ resource: 'donor_projects', action: 'create' })
+  createDonor(@Body() dto: CreateDonorDto) {
+    return this.service.createDonor(dto);
+  }
+
+  @Get('projects')
+  listProjects() {
+    return this.service.listProjects();
+  }
+
+  @Post('projects')
+  @RequirePermissions({ resource: 'donor_projects', action: 'create' })
+  createProject(@Body() dto: CreateProjectDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.createProject(dto, user);
+  }
+
+  @Post('projects/:id/expenditures')
+  @RequirePermissions({ resource: 'donor_projects', action: 'update' })
+  recordExp(@Param('id') id: string, @Body() dto: RecordExpenditureDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.recordExpenditure(id, dto, user);
+  }
+
+  @Post('projects/:id/accomplishments')
+  @RequirePermissions({ resource: 'donor_projects', action: 'update' })
+  recordPhys(@Param('id') id: string, @Body() dto: RecordPhysicalDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.recordPhysicalAccomplishment(id, dto, user);
+  }
+
+  @Patch('projects/:id/physical')
+  @RequirePermissions({ resource: 'donor_projects', action: 'update' })
+  updatePhysAlias(
+    @Param('id') id: string,
+    @Body() body: { physicalActualPercent: number; milestonesCompleted: number; deliverablesSummary?: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.recordPhysicalAccomplishment(
+      id,
+      {
+        physicalActualPercent: body.physicalActualPercent,
+        milestonesCompleted: body.milestonesCompleted,
+        deliverablesSummary: body.deliverablesSummary || 'Milestone update',
+      },
+      user
+    );
+  }
+
+  @Get('documents')
+  listDocuments() {
+    return this.service.listDocuments();
+  }
+
+  @Post('documents')
+  @RequirePermissions({ resource: 'evidence', action: 'create' })
+  saveDocumentMeta(
+    @Body()
+    body: {
+      title: string;
+      fileName: string;
+      fileType?: string;
+      sizeLabel?: string;
+      orgUnitId?: string;
+      reportId?: string;
+      projectId?: string;
+      notes?: string;
+    },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.saveDocumentMetadata(body, user);
+  }
+
+  @Post('documents/upload')
+  @RequirePermissions({ resource: 'evidence', action: 'create' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: diskStorage({
+        destination: process.env.FILE_STORAGE_PATH || './uploads',
+        filename: (_req, file, cb) => {
+          const safeExt = path.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, '');
+          cb(null, `${uuid()}${safeExt}`);
+        },
+      }),
+      limits: { fileSize: 10 * 1024 * 1024 },
+      fileFilter: (_req, file, cb) => {
+        const allowed = [
+          'application/pdf',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'image/png',
+          'image/jpeg',
+        ];
+        cb(null, allowed.includes(file.mimetype));
+      },
+    })
+  )
+  uploadDoc(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() body: { title: string; reportId?: string; projectId?: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.saveUploadedDocument(file, body, user);
+  }
+
+  @Patch('documents/:id/verify')
+  @RequirePermissions({ resource: 'evidence', action: 'review' })
+  verifyDoc(
+    @Param('id') id: string,
+    @Body() body: { status: VerificationStatus; notes?: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.verifyDocument(id, body.status, body.notes, user);
+  }
+
+  @Get('audit-findings')
+  listFindings() {
+    return this.service.listFindings();
+  }
+
+  @Post('audit-findings')
+  @RequirePermissions({ resource: 'audit_findings', action: 'create' })
+  createFinding(@Body() dto: CreateAuditFindingDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.createFinding(dto, user);
+  }
+
+  @Get('corrective-actions')
+  listCorrectiveActions() {
+    return this.service.listCorrectiveActions();
+  }
+
+  @Post('corrective-actions')
+  @RequirePermissions({ resource: 'corrective_actions', action: 'create' })
+  createCA(@Body() dto: CreateCorrectiveActionDto) {
+    return this.service.createCorrectiveAction(dto);
+  }
+
+  @Patch('corrective-actions/:id')
+  @RequirePermissions({ resource: 'corrective_actions', action: 'update' })
+  updateCA(@Param('id') id: string, @Body() body: { status: CorrectiveActionStatus; remarks?: string }) {
+    return this.service.updateCorrectiveAction(id, body.status, body.remarks);
+  }
+
+  @Get('audit-logs')
+  @Roles(CoreActorRole.SYSTEM_ADMINISTRATOR, CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)
+  listLogs(
+    @Query('search') search?: string,
+    @Query('action') action?: string,
+    @Query('userId') userId?: string,
+    @Query('severity') severity?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string
+  ) {
+    return this.service.listAuditLogs({ search, action, userId, severity, from, to });
+  }
+
+  @Get('login-history')
+  @Roles(CoreActorRole.SYSTEM_ADMINISTRATOR, CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)
+  listLoginHistory(
+    @Query('search') search?: string,
+    @Query('success') success?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string
+  ) {
+    return this.service.listLoginHistory({ search, success, from, to });
+  }
+
+  @Get('security-events')
+  @Roles(CoreActorRole.SYSTEM_ADMINISTRATOR, CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)
+  listSecurityEvents() {
+    return this.service.listSecurityEvents();
+  }
+
+  @Get('monitoring/health')
+  @Roles(CoreActorRole.SYSTEM_ADMINISTRATOR)
+  getMonitoringHealth() {
+    return this.service.getSystemMonitoring();
+  }
+
+  @Get('integrations')
+  listIntegrations() {
+    return this.service.listIntegrations();
+  }
+
+  @Get('integrations/logs')
+  listIntegrationLogs() {
+    return this.service.listIntegrationLogs();
+  }
+
+  @Patch('integrations/:id')
+  @Roles(CoreActorRole.SYSTEM_ADMINISTRATOR)
+  updateIntegration(@Param('id') id: string, @Body() body: { endpointUrl: string; notes: string }) {
+    return this.service.updateIntegrationEndpoint(id, body.endpointUrl, body.notes);
+  }
+
+  @Post('integrations/:id/sync')
+  @Roles(CoreActorRole.SYSTEM_ADMINISTRATOR)
+  syncIntegration(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.triggerIntegrationSync(id, user);
+  }
+
+  @Get('decision-support/overview')
+  listDecisions() {
+    return this.service.listDecisions();
+  }
+
+  @Post('decision-support/decisions/:id')
+  @RequirePermissions({ resource: 'decision_support', action: 'approve' })
+  recordDecision(
+    @Param('id') id: string,
+    @Body() body: { status: string; decisionNote: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.recordDecision(id, body.status, body.decisionNote, user);
+  }
+
+  @Get('surveys')
+  listSurveys() {
+    return this.service.listSurveys();
+  }
+
+  @Post('surveys/:id/responses')
+  @RequirePermissions({ resource: 'surveys', action: 'submit' })
+  submitSurvey(
+    @Param('id') id: string,
+    @Body() answers: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.submitSurveyResponse(id, answers, user);
+  }
+
+  @Get('suggestions')
+  listSuggestions() {
+    return this.service.listSuggestions();
+  }
+
+  @Post('suggestions')
+  @RequirePermissions({ resource: 'suggestions', action: 'create' })
+  createSuggestion(
+    @Body() body: { title: string; category: string; description: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.createSuggestion(body, user);
+  }
+
+  @Post('suggestions/:id/respond')
+  @RequirePermissions({ resource: 'suggestions', action: 'review' })
+  respondSuggestion(
+    @Param('id') id: string,
+    @Body() body: { officialResponse: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.respondToSuggestion(id, body.officialResponse, user);
+  }
+
+  @Get('announcements')
+  listAnnouncements() {
+    return this.service.listAnnouncements();
+  }
+
+  @Post('announcements')
+  @RequirePermissions({ resource: 'announcements', action: 'create' })
+  createAnnouncement(
+    @Body() body: { title: string; audience?: string; category: string; content: string; isPinned?: boolean },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.createAnnouncement(body, user);
+  }
+
+  @Get('notifications')
+  listNotifications(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listNotifications(user);
+  }
+
+  @Patch('notifications/:id/read')
+  markNotificationRead(@Param('id') id: string) {
+    return this.service.markNotificationRead(id);
+  }
+
+  @Post('notifications/read-all')
+  markAllNotificationsRead(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.markAllNotificationsRead(user);
+  }
+
+  @Get('notifications/preferences')
+  getNotificationPreferences(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.getNotificationPreferences(user);
+  }
+
+  @Patch('notifications/preferences')
+  updateNotificationPreferences(
+    @Body() prefs: Record<string, boolean>,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.updateNotificationPreferences(prefs, user);
+  }
+}

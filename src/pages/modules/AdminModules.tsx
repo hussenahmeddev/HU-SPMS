@@ -1,0 +1,2630 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { z } from 'zod';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Building2,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Database,
+  Edit3,
+  Eye,
+  GitBranch,
+  HardDrive,
+  History,
+  KeyRound,
+  Lock,
+  Palette,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  XCircle,
+} from 'lucide-react';
+import { useAuth } from '@/auth/AuthContext';
+import { useToast } from '@/components/feedback/ToastContext';
+import { DataTable, TableColumn } from '@/components/tables/DataTable';
+import { DashboardSkeleton, ErrorState } from '@/components/ui/FeedbackStates';
+import { ConfirmDialog, Modal } from '@/components/ui/Modal';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { ACTOR_ROLES, ROLE_LIST } from '@/constants/roles';
+import { SPMS_QUERY_KEY, useSpmsData } from '@/hooks/useSpmsData';
+import { spmsService } from '@/services/spmsService';
+import {
+  AcademicYear,
+  ActorRole,
+  OrgUnit,
+  PermissionAction,
+  ReportingCycle,
+  ResourceType,
+  StrategicPeriod,
+  SystemSettings,
+  UserAccount,
+} from '@/types/domain';
+
+const ROLE_ENUM = z.enum([
+  'SYSTEM_ADMIN',
+  'PRESIDENT',
+  'SPDO',
+  'DEAN',
+  'DEPARTMENT_HEAD',
+  'DONOR_COORDINATOR',
+  'AUDITOR',
+  'STUDENT',
+]);
+
+const userCreateSchema = z.object({
+  fullName: z.string().min(3, 'Full name must be at least 3 characters'),
+  email: z.string().email('Valid institutional email is required'),
+  employeeOrStudentId: z.string().optional(),
+  password: z.string().optional(),
+  role: ROLE_ENUM,
+  orgUnitId: z.string().min(1, 'Organizational unit is required'),
+  title: z.string().min(2, 'Job title is required'),
+  phone: z.string().min(6, 'Phone number is required'),
+  status: z.enum(['active', 'pending']),
+});
+
+type UserFormValues = z.infer<typeof userCreateSchema>;
+
+// =========================================================================
+// 1. USER MANAGEMENT WORKSPACE
+// =========================================================================
+export const UsersWorkspace: React.FC<{
+  filterMode?: 'all' | 'add' | 'pending' | 'active' | 'suspended';
+}> = ({ filterMode = 'all' }) => {
+  const { data: store, isLoading, error, refetch } = useSpmsData();
+  const { user: currentUser, canCreate, canUpdate } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [createOpen, setCreateOpen] = useState(filterMode === 'add');
+  const [editTarget, setEditTarget] = useState<UserAccount | null>(null);
+  const [detailTarget, setDetailTarget] = useState<UserAccount | null>(null);
+  const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+
+  const [confirmStatus, setConfirmStatus] = useState<{
+    user: UserAccount;
+    nextStatus: UserAccount['status'];
+    label: string;
+  } | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
+
+  // Edit form local state
+  const [editForm, setEditForm] = useState({
+    fullName: '',
+    email: '',
+    employeeOrStudentId: '',
+    role: 'DEPARTMENT_HEAD' as ActorRole,
+    orgUnitId: '',
+    title: '',
+    phone: '',
+  });
+  const [editBusy, setEditBusy] = useState(false);
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    setValue,
+    formState: { errors, isSubmitting },
+  } = useForm<UserFormValues>({
+    resolver: zodResolver(userCreateSchema),
+    defaultValues: {
+      role: 'DEPARTMENT_HEAD',
+      orgUnitId: '',
+      status: 'active',
+    },
+  });
+
+  useEffect(() => {
+    if (store?.orgUnits.length) {
+      setValue('orgUnitId', store.orgUnits[0].id);
+    }
+  }, [store?.orgUnits, setValue]);
+
+  useEffect(() => {
+    if (filterMode === 'add') setCreateOpen(true);
+  }, [filterMode]);
+
+  useEffect(() => {
+    if (editTarget) {
+      setEditForm({
+        fullName: editTarget.fullName,
+        email: editTarget.email,
+        employeeOrStudentId: editTarget.employeeOrStudentId || '',
+        role: editTarget.role,
+        orgUnitId: editTarget.orgUnitId || store?.orgUnits[0]?.id || '',
+        title: editTarget.title || '',
+        phone: editTarget.phone || '',
+      });
+    }
+  }, [editTarget, store?.orgUnits]);
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+  if (error) return <ErrorState message="Unable to load user directory." onRetry={() => refetch()} />;
+
+  const users = store.users.filter((u) => {
+    if (filterMode === 'pending') return u.status === 'pending';
+    if (filterMode === 'active') return u.status === 'active';
+    if (filterMode === 'suspended') return u.status === 'suspended' || u.status === 'inactive';
+    return true;
+  });
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+
+  const onCreateSubmit = async (values: UserFormValues) => {
+    try {
+      const unit = store.orgUnits.find((o) => o.id === values.orgUnitId);
+      await spmsService.createUser({
+        ...values,
+        orgUnitName: unit?.name || 'Haramaya University',
+      });
+      await invalidate();
+      notify({
+        type: 'success',
+        title: 'User Account Created',
+        message: `${values.fullName} registered as ${ACTOR_ROLES[values.role].label}.`,
+      });
+      reset();
+      setCreateOpen(false);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Unable to Create User',
+        message: err instanceof Error ? err.message : 'Check fields and try again.',
+      });
+    }
+  };
+
+  const onEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setEditBusy(true);
+    try {
+      const unit = store.orgUnits.find((o) => o.id === editForm.orgUnitId);
+      await spmsService.updateUser(editTarget.id, {
+        ...editForm,
+        orgUnitName: unit?.name || editTarget.orgUnitName,
+      });
+      await invalidate();
+      notify({ type: 'success', title: 'User Updated', message: `Saved changes for ${editForm.fullName}.` });
+      setEditTarget(null);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Update Failed',
+        message: err instanceof Error ? err.message : 'Could not update user.',
+      });
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const onResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (newPassword.length < 8) {
+      notify({ type: 'error', title: 'Weak Password', message: 'Password must be at least 8 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      notify({ type: 'error', title: 'Mismatch', message: 'Passwords do not match.' });
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await spmsService.resetUserPassword(resetTarget.id, newPassword);
+      notify({
+        type: 'success',
+        title: 'Password Reset',
+        message: `New credentials issued for ${resetTarget.email}.`,
+      });
+      setNewPassword('');
+      setConfirmPassword('');
+      setResetTarget(null);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Password Reset Failed',
+        message: err instanceof Error ? err.message : 'Error resetting credentials.',
+      });
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const columns: TableColumn<UserAccount>[] = [
+    {
+      key: 'fullName',
+      header: 'User & ID',
+      accessor: (r) => `${r.fullName} ${r.email} ${r.employeeOrStudentId || ''}`,
+      render: (r) => (
+        <div>
+          <p className="font-bold text-[#12324D]">{r.fullName}</p>
+          <p className="text-[11px] text-[#64748B]">
+            {r.email}
+            {r.employeeOrStudentId ? ` · ID: ${r.employeeOrStudentId}` : ''}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'role',
+      header: 'Actor Role',
+      accessor: (r) => ACTOR_ROLES[r.role].label,
+      render: (r) => (
+        <span className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold text-[#1166A5]">
+          {ACTOR_ROLES[r.role].shortLabel}
+        </span>
+      ),
+    },
+    { key: 'orgUnitName', header: 'Organizational Unit', accessor: (r) => r.orgUnitName },
+    { key: 'title', header: 'Title', accessor: (r) => r.title || '—' },
+    {
+      key: 'status',
+      header: 'Status',
+      accessor: (r) => r.status,
+      render: (r) => <StatusBadge status={r.status} />,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      sortable: false,
+      accessor: (r) => r.id,
+      render: (r) => (
+        <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={() => setDetailTarget(r)}
+            title="View User Details"
+            className="rounded-lg bg-slate-100 p-1.5 text-slate-700 hover:bg-slate-200"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+          {canUpdate('users') && (
+            <>
+              <button
+                type="button"
+                onClick={() => setEditTarget(r)}
+                title="Edit User & Role"
+                className="rounded-lg bg-sky-50 p-1.5 text-[#1166A5] hover:bg-sky-100"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetTarget(r);
+                  setNewPassword('');
+                  setConfirmPassword('');
+                }}
+                title="Reset Password"
+                className="rounded-lg bg-amber-50 p-1.5 text-[#E99A21] hover:bg-amber-100"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+              </button>
+              {r.status === 'pending' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmStatus({ user: r, nextStatus: 'active', label: 'Approve Account' })
+                    }
+                    className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A] hover:bg-emerald-100"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmStatus({ user: r, nextStatus: 'inactive', label: 'Reject Request' })
+                    }
+                    className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-[#DC4652] hover:bg-rose-100"
+                  >
+                    Reject
+                  </button>
+                </>
+              )}
+              {(r.status === 'suspended' || r.status === 'inactive') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmStatus({ user: r, nextStatus: 'active', label: 'Reactivate Account' })
+                  }
+                  className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A] hover:bg-emerald-100"
+                >
+                  Reactivate
+                </button>
+              )}
+              {r.status === 'active' && r.id !== currentUser?.id && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmStatus({ user: r, nextStatus: 'inactive', label: 'Deactivate Account' })
+                    }
+                    className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                  >
+                    Deactivate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmStatus({ user: r, nextStatus: 'suspended', label: 'Suspend Account' })
+                    }
+                    className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-[#DC4652] hover:bg-rose-100"
+                  >
+                    Suspend
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">
+            {filterMode === 'pending'
+              ? 'Pending Account Approvals'
+              : filterMode === 'active'
+                ? 'Active Institutional Users'
+                : filterMode === 'suspended'
+                  ? 'Suspended & Inactive Accounts'
+                  : 'User Account Directory'}
+          </h2>
+          <p className="text-xs text-[#64748B]">
+            Search by name, email, or employee/student ID. Edit profiles, assign roles, reset passwords & verify registrations.
+          </p>
+        </div>
+        {canCreate('users') && (
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+          >
+            <UserPlus className="h-4 w-4" />
+            Add User
+          </button>
+        )}
+      </div>
+
+      <DataTable
+        data={users}
+        columns={columns}
+        rowKey={(r) => r.id}
+        searchPlaceholder="Search name, email, or employee/student ID..."
+        exportFilename={`hu-spms-users-${filterMode}`}
+        onRowClick={(r) => setDetailTarget(r)}
+        filters={[
+          {
+            key: 'role',
+            label: 'Role',
+            options: ROLE_LIST.map((r) => ({ label: r.shortLabel, value: r.role })),
+            predicate: (row, val) => row.role === val,
+          },
+          {
+            key: 'orgUnit',
+            label: 'Department / Unit',
+            options: store.orgUnits.map((o) => ({ label: o.name, value: o.id })),
+            predicate: (row, val) => row.orgUnitId === val,
+          },
+          {
+            key: 'status',
+            label: 'Status',
+            options: [
+              { label: 'Active', value: 'active' },
+              { label: 'Pending', value: 'pending' },
+              { label: 'Inactive', value: 'inactive' },
+              { label: 'Suspended', value: 'suspended' },
+            ],
+            predicate: (row, val) => row.status === val,
+          },
+        ]}
+      />
+
+      {/* Register User Modal */}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Register New HU-SPMS User"
+        subtitle="Assign core actor role, organizational unit & initial account status"
+      >
+        <form onSubmit={handleSubmit(onCreateSubmit)} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Full Name *</label>
+              <input
+                {...register('fullName')}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Dr. Abebe Kebede"
+              />
+              {errors.fullName && <p className="mt-1 text-[11px] text-[#DC4652]">{errors.fullName.message}</p>}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">University Email *</label>
+              <input
+                {...register('email')}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="abebe.kebede@haramaya.edu.et"
+              />
+              {errors.email && <p className="mt-1 text-[11px] text-[#DC4652]">{errors.email.message}</p>}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Employee / Student ID</label>
+              <input
+                {...register('employeeOrStudentId')}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="HU-EMP-2041 or 2481/16"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Initial Password</label>
+              <input
+                type="password"
+                {...register('password')}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Min 8 chars (optional temp default)"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Core Actor Role *</label>
+              <select {...register('role')} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                {ROLE_LIST.map((r) => (
+                  <option key={r.role} value={r.role}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Organizational Unit *</label>
+              <select {...register('orgUnitId')} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                {store.orgUnits.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Official Title *</label>
+              <input
+                {...register('title')}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Department Head"
+              />
+              {errors.title && <p className="mt-1 text-[11px] text-[#DC4652]">{errors.title.message}</p>}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Phone *</label>
+              <input
+                {...register('phone')}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="+251 25 553 0000"
+              />
+              {errors.phone && <p className="mt-1 text-[11px] text-[#DC4652]">{errors.phone.message}</p>}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Initial Account Status</label>
+              <select {...register('status')} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                <option value="active">Active</option>
+                <option value="pending">Pending Approval</option>
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                reset();
+                setCreateOpen(false);
+              }}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60"
+            >
+              {isSubmitting ? 'Creating...' : 'Create User'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit User Modal */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={`Edit User — ${editTarget?.fullName}`}
+        subtitle="Update account profile, role & organizational assignment"
+      >
+        <form onSubmit={onEditSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Full Name *</label>
+              <input
+                required
+                value={editForm.fullName}
+                onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">University Email *</label>
+              <input
+                required
+                type="email"
+                value={editForm.email}
+                onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Employee / Student ID</label>
+              <input
+                value={editForm.employeeOrStudentId}
+                onChange={(e) => setEditForm({ ...editForm, employeeOrStudentId: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Core Actor Role</label>
+              <select
+                value={editForm.role}
+                onChange={(e) => setEditForm({ ...editForm, role: e.target.value as ActorRole })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              >
+                {ROLE_LIST.map((r) => (
+                  <option key={r.role} value={r.role}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Organizational Unit</label>
+              <select
+                value={editForm.orgUnitId}
+                onChange={(e) => setEditForm({ ...editForm, orgUnitId: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              >
+                {store.orgUnits.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Title</label>
+              <input
+                value={editForm.title}
+                onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#12324D]">Phone</label>
+              <input
+                value={editForm.phone}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditTarget(null)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={editBusy}
+              className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60"
+            >
+              {editBusy ? 'Saving...' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* User Details Modal */}
+      <Modal
+        open={Boolean(detailTarget)}
+        onClose={() => setDetailTarget(null)}
+        title={detailTarget?.fullName || 'User Details'}
+        subtitle={detailTarget ? ACTOR_ROLES[detailTarget.role].label : ''}
+        size="md"
+      >
+        {detailTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+              <div>
+                <span className="text-[#64748B]">Email</span>
+                <p className="font-semibold text-[#12324D]">{detailTarget.email}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Account Status</span>
+                <div className="mt-0.5">
+                  <StatusBadge status={detailTarget.status} />
+                </div>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Employee / Student ID</span>
+                <p className="font-semibold text-[#12324D]">
+                  {detailTarget.employeeOrStudentId || 'Not assigned'}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Organizational Unit</span>
+                <p className="font-semibold text-[#12324D]">{detailTarget.orgUnitName}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Title</span>
+                <p className="font-semibold text-[#12324D]">{detailTarget.title || '—'}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Phone</span>
+                <p className="font-semibold text-[#12324D]">{detailTarget.phone || '—'}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Last Login</span>
+                <p className="font-semibold text-[#12324D]">
+                  {detailTarget.lastLoginAt ? new Date(detailTarget.lastLoginAt).toLocaleString() : 'Never'}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Created At</span>
+                <p className="font-semibold text-[#12324D]">
+                  {detailTarget.createdAt ? detailTarget.createdAt.slice(0, 10) : '—'}
+                </p>
+              </div>
+            </div>
+            {canUpdate('users') && (
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailTarget(null);
+                    setEditTarget(detailTarget);
+                  }}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 font-semibold text-[#12324D] hover:bg-slate-50"
+                >
+                  Edit Profile & Role
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailTarget(null);
+                    setResetTarget(detailTarget);
+                  }}
+                  className="rounded-xl bg-amber-50 px-3 py-1.5 font-semibold text-[#E99A21] hover:bg-amber-100"
+                >
+                  Reset Password
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Admin Password Reset Modal */}
+      <Modal
+        open={Boolean(resetTarget)}
+        onClose={() => setResetTarget(null)}
+        title="Administrative Password Reset"
+        subtitle={resetTarget ? `Issue new credentials for ${resetTarget.email}` : ''}
+        size="md"
+      >
+        <form onSubmit={onResetPassword} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#12324D]">New Password (min 8 chars) *</label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-[#12324D]">Confirm New Password *</label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setResetTarget(null)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={resetBusy}
+              className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60"
+            >
+              {resetBusy ? 'Resetting...' : 'Reset Password'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmStatus)}
+        onClose={() => setConfirmStatus(null)}
+        title={confirmStatus?.label || 'Confirm Account Change'}
+        message={`Confirm changing status of ${confirmStatus?.user.fullName} (${confirmStatus?.user.email}) to "${confirmStatus?.nextStatus}"? This action is recorded in the audit trail.`}
+        variant={
+          confirmStatus?.nextStatus === 'suspended' || confirmStatus?.nextStatus === 'inactive'
+            ? 'danger'
+            : 'primary'
+        }
+        busy={statusBusy}
+        onConfirm={async () => {
+          if (!confirmStatus) return;
+          setStatusBusy(true);
+          try {
+            await spmsService.updateUserStatus(confirmStatus.user.id, confirmStatus.nextStatus);
+            await invalidate();
+            notify({
+              type: 'success',
+              title: 'Account Status Updated',
+              message: `${confirmStatus.user.fullName} is now ${confirmStatus.nextStatus}.`,
+            });
+            setConfirmStatus(null);
+          } catch (err) {
+            notify({
+              type: 'error',
+              title: 'Action Blocked',
+              message: err instanceof Error ? err.message : 'Unable to update status.',
+            });
+          } finally {
+            setStatusBusy(false);
+          }
+        }}
+      />
+    </div>
+  );
+};
+
+// =========================================================================
+// 2. ROLE & PERMISSION MANAGEMENT WORKSPACE
+// =========================================================================
+const MATRIX_RESOURCES: ResourceType[] = [
+  'users',
+  'roles',
+  'org_units',
+  'reporting_cycles',
+  'system_config',
+  'audit_logs',
+  'monitoring',
+  'strategic_plans',
+  'pillars',
+  'objectives',
+  'action_plans',
+  'kpis',
+  'reports',
+  'donor_projects',
+  'audit_findings',
+  'corrective_actions',
+  'evidence',
+  'decision_support',
+  'integrations',
+  'surveys',
+  'suggestions',
+  'notifications',
+];
+
+const MATRIX_ACTIONS: PermissionAction[] = [
+  'view',
+  'create',
+  'update',
+  'delete',
+  'submit',
+  'review',
+  'approve',
+  'export',
+];
+
+export const RolesPermissionsWorkspace: React.FC<{
+  mode?: 'roles' | 'permissions' | 'matrix';
+}> = ({ mode = 'matrix' }) => {
+  const { data: store, isLoading, refetch } = useSpmsData();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const [selectedRole, setSelectedRole] = useState<ActorRole>('SPDO');
+  const [resourceFilter, setResourceFilter] = useState('');
+
+  const { data: roleHistory = [], refetch: refetchHistory } = useQuery({
+    queryKey: ['role-change-history'],
+    queryFn: () => spmsService.getRoleChangeHistory(),
+  });
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+
+  const filteredResources = MATRIX_RESOURCES.filter((r) =>
+    resourceFilter ? r.toLowerCase().includes(resourceFilter.toLowerCase()) : true
+  );
+
+  const handleToggle = async (role: ActorRole, res: ResourceType, action: PermissionAction) => {
+    try {
+      await spmsService.toggleRolePermission(role, res, action);
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+      refetchHistory();
+      notify({
+        type: 'success',
+        title: 'Permission Updated',
+        message: `Updated ${res}:${action} for ${ACTOR_ROLES[role].shortLabel}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Security Guardrail Enforced',
+        message: err instanceof Error ? err.message : 'Cannot modify protected administrative permission.',
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">
+            {mode === 'roles'
+              ? 'Eight Core Institutional Roles'
+              : mode === 'permissions'
+                ? 'Role Permission Assignment'
+                : 'RBAC Permission Matrix'}
+          </h2>
+          <p className="text-xs text-[#64748B]">
+            Exactly eight core actor roles enforced across frontend and NestJS RBAC guards. Core admin self-lockout protection is active.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            refetch();
+            refetchHistory();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh Policy
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {ROLE_LIST.map((r) => {
+          const userCount = store.users.filter((u) => u.role === r.role).length;
+          const permCount = Object.values(store.rolePermissions[r.role] || {}).reduce(
+            (sum, list) => sum + list.length,
+            0
+          );
+          return (
+            <div
+              key={r.role}
+              onClick={() => setSelectedRole(r.role)}
+              className={`cursor-pointer rounded-2xl border bg-white p-4 shadow-card transition ${
+                selectedRole === r.role ? 'border-[#1166A5] ring-2 ring-[#1166A5]/15' : 'border-slate-200/80'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <ShieldCheck className="h-5 w-5 text-[#1166A5]" />
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-[#64748B]">
+                  {userCount} users · {permCount} perms
+                </span>
+              </div>
+              <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{r.label}</h3>
+              <p className="mt-1 text-xs text-[#64748B]">{r.description}</p>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#12324D]">
+              Permissions for: <span className="text-[#1166A5]">{ACTOR_ROLES[selectedRole].label}</span>
+            </h3>
+            <p className="text-xs text-[#64748B]">
+              Toggle resource/action rights below. Core System Administrator recovery permissions are locked against self-revocation.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={resourceFilter}
+              onChange={(e) => setResourceFilter(e.target.value)}
+              placeholder="Filter resources..."
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <select
+              value={selectedRole}
+              onChange={(e) => setSelectedRole(e.target.value as ActorRole)}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-[#12324D]"
+            >
+              {ROLE_LIST.map((r) => (
+                <option key={r.role} value={r.role}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-100 bg-slate-50 text-[11px] uppercase text-[#64748B]">
+                <th className="px-3 py-2.5">Resource</th>
+                {MATRIX_ACTIONS.map((a) => (
+                  <th key={a} className="px-3 py-2.5 text-center">
+                    {a}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredResources.map((res) => {
+                const perms = store.rolePermissions[selectedRole]?.[res] || [];
+                return (
+                  <tr key={res} className="hover:bg-slate-50">
+                    <td className="px-3 py-2.5 font-semibold text-[#12324D]">
+                      {res.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </td>
+                    {MATRIX_ACTIONS.map((action) => {
+                      const active = perms.includes(action);
+                      const isProtected =
+                        selectedRole === 'SYSTEM_ADMIN' &&
+                        active &&
+                        ['users:view', 'users:update', 'roles:view', 'roles:update'].includes(`${res}:${action}`);
+                      return (
+                        <td key={action} className="px-3 py-2.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleToggle(selectedRole, res, action)}
+                            aria-label={`${selectedRole} ${res} ${action}`}
+                            title={
+                              isProtected
+                                ? 'Protected core admin permission'
+                                : `Toggle ${res}:${action}`
+                            }
+                            className={`inline-flex h-6 w-6 items-center justify-center rounded-md border transition ${
+                              active
+                                ? isProtected
+                                  ? 'border-[#07518C] bg-[#07518C] text-white'
+                                  : 'border-[#1166A5] bg-[#1166A5] text-white'
+                                : 'border-slate-200 bg-white text-transparent hover:border-slate-300'
+                            }`}
+                          >
+                            {isProtected ? <Lock className="h-3 w-3" /> : <Check className="h-3.5 w-3.5" />}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+        <div className="mb-3 flex items-center gap-2">
+          <History className="h-4 w-4 text-[#1166A5]" />
+          <h3 className="text-sm font-bold text-[#12324D]">Role & Permission Change History</h3>
+        </div>
+        {roleHistory.length === 0 ? (
+          <p className="text-xs text-[#64748B]">No role or permission modifications recorded yet.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 text-xs">
+            {roleHistory.slice(0, 12).map((item) => (
+              <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div>
+                  <span className="font-semibold text-[#12324D]">{item.actorName}</span>{' '}
+                  <span className="text-[#64748B]">— {item.summary}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={item.action} />
+                  <span className="text-[11px] text-slate-400">
+                    {item.timestamp ? item.timestamp.slice(0, 16).replace('T', ' ') : ''}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// =========================================================================
+// 3. ORGANIZATIONAL STRUCTURE WORKSPACE
+// =========================================================================
+export const OrgStructureWorkspace: React.FC<{
+  unitType?: OrgUnit['type'] | 'all';
+}> = ({ unitType = 'all' }) => {
+  const { data: store, isLoading } = useSpmsData();
+  const { canCreate, canUpdate } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [viewMode, setViewMode] = useState<'table' | 'tree'>(unitType === 'all' ? 'tree' : 'table');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<OrgUnit | null>(null);
+  const [detailTarget, setDetailTarget] = useState<OrgUnit | null>(null);
+  const [toggleTarget, setToggleTarget] = useState<OrgUnit | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [formState, setFormState] = useState({
+    code: '',
+    name: '',
+    type: (unitType === 'all' ? 'college' : unitType) as OrgUnit['type'],
+    parentId: '',
+    headName: '',
+    staffCount: 25,
+  });
+
+  useEffect(() => {
+    setFormState((prev) => ({ ...prev, type: unitType === 'all' ? 'college' : unitType }));
+  }, [unitType]);
+
+  useEffect(() => {
+    if (editTarget) {
+      setFormState({
+        code: editTarget.code,
+        name: editTarget.name,
+        type: editTarget.type,
+        parentId: editTarget.parentId || '',
+        headName: editTarget.headName || '',
+        staffCount: editTarget.staffCount,
+      });
+    }
+  }, [editTarget]);
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+
+  const units = store.orgUnits.filter((u) => {
+    if (unitType !== 'all' && u.type !== unitType) return false;
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.code.toLowerCase().includes(q) ||
+        u.headName.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+
+  const openCreateModal = () => {
+    const defaultParent = store.orgUnits.find((o) => o.type === 'university')?.id || '';
+    setFormState({
+      code: '',
+      name: '',
+      type: unitType === 'all' ? 'college' : unitType,
+      parentId: defaultParent,
+      headName: '',
+      staffCount: 20,
+    });
+    setCreateOpen(true);
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await spmsService.createOrgUnit({
+        code: formState.code,
+        name: formState.name,
+        type: formState.type,
+        parentId: formState.parentId || null,
+        headName: formState.headName || 'TBD',
+        staffCount: formState.staffCount,
+        status: 'active',
+        performanceScore: 85,
+        activePlansCount: 0,
+      });
+      await invalidate();
+      notify({ type: 'success', title: 'Organizational Unit Created', message: formState.name });
+      setCreateOpen(false);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Creation Blocked',
+        message: err instanceof Error ? err.message : 'Unable to create unit.',
+      });
+    }
+  };
+
+  const handleEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    try {
+      await spmsService.updateOrgUnit(editTarget.id, {
+        code: formState.code,
+        name: formState.name,
+        type: formState.type,
+        parentId: formState.parentId || null,
+        headName: formState.headName,
+        staffCount: formState.staffCount,
+      });
+      await invalidate();
+      notify({ type: 'success', title: 'Unit Updated', message: `Saved changes for ${formState.name}.` });
+      setEditTarget(null);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Update Blocked',
+        message: err instanceof Error ? err.message : 'Invalid unit configuration or circular hierarchy.',
+      });
+    }
+  };
+
+  const unitById = new Map(store.orgUnits.map((u) => [u.id, u]));
+
+  const renderTree = (parentId: string | null, depth = 0): React.ReactNode => {
+    const children = store.orgUnits.filter((u) => (u.parentId || null) === parentId);
+    if (!children.length) return null;
+    return (
+      <div className={depth > 0 ? 'ml-6 border-l border-slate-200 pl-4 space-y-2 mt-2' : 'space-y-3'}>
+        {children.map((node) => {
+          const matchesSearch =
+            !searchQuery ||
+            node.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            node.code.toLowerCase().includes(searchQuery.toLowerCase());
+          return (
+            <div key={node.id}>
+              {matchesSearch && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-xs">
+                  <div className="flex items-center gap-2.5">
+                    <GitBranch className="h-4 w-4 text-[#1166A5]" />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-[#12324D]">
+                          {node.code}
+                        </span>
+                        <span className="text-sm font-bold text-[#12324D]">{node.name}</span>
+                        <StatusBadge status={node.type} />
+                        <StatusBadge status={node.status} />
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[#64748B]">
+                        Head: {node.headName || 'Unassigned'} · {node.staffCount} staff
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDetailTarget(node)}
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                    >
+                      Details
+                    </button>
+                    {canUpdate('org_units') && (
+                      <button
+                        type="button"
+                        onClick={() => setEditTarget(node)}
+                        className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
+                      >
+                        Edit / Move
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {renderTree(node.id, depth + 1)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const columns: TableColumn<OrgUnit>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    {
+      key: 'name',
+      header: 'Unit Name',
+      accessor: (r) => r.name,
+      render: (r) => <span className="font-bold text-[#12324D]">{r.name}</span>,
+    },
+    { key: 'type', header: 'Type', accessor: (r) => r.type, render: (r) => <StatusBadge status={r.type} /> },
+    {
+      key: 'parent',
+      header: 'Parent Unit',
+      accessor: (r) => (r.parentId ? unitById.get(r.parentId)?.name || '—' : 'Top Level'),
+    },
+    { key: 'headName', header: 'Unit Head', accessor: (r) => r.headName || '—' },
+    { key: 'staffCount', header: 'Staff', accessor: (r) => r.staffCount, align: 'right' },
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+    {
+      key: 'actions',
+      header: 'Actions',
+      sortable: false,
+      accessor: (r) => r.id,
+      render: (r) => (
+        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={() => setDetailTarget(r)}
+            className="rounded-lg bg-slate-100 p-1.5 text-slate-700 hover:bg-slate-200"
+            title="View Unit Details"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+          {canUpdate('org_units') && (
+            <>
+              <button
+                type="button"
+                onClick={() => setEditTarget(r)}
+                className="rounded-lg bg-sky-50 p-1.5 text-[#1166A5] hover:bg-sky-100"
+                title="Edit / Reassign Parent"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+              </button>
+              {r.type !== 'university' && (
+                <button
+                  type="button"
+                  onClick={() => setToggleTarget(r)}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                    r.status === 'active'
+                      ? 'bg-rose-50 text-[#DC4652] hover:bg-rose-100'
+                      : 'bg-emerald-50 text-[#16A36A] hover:bg-emerald-100'
+                  }`}
+                >
+                  {r.status === 'active' ? 'Deactivate' : 'Activate'}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">
+            Organizational Hierarchy — {unitType === 'all' ? 'University Structure' : `${unitType.toUpperCase()}S`}
+          </h2>
+          <p className="text-xs text-[#64748B]">
+            University, Colleges, Directorates, Departments & Administrative Offices with parent-child validation.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`rounded-lg px-3 py-1.5 ${viewMode === 'table' ? 'bg-[#1166A5] text-white' : 'text-[#64748B]'}`}
+            >
+              Table View
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('tree')}
+              className={`rounded-lg px-3 py-1.5 ${viewMode === 'tree' ? 'bg-[#1166A5] text-white' : 'text-[#64748B]'}`}
+            >
+              Hierarchy Tree
+            </button>
+          </div>
+          {canCreate('org_units') && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+            >
+              <Plus className="h-4 w-4" />
+              Add Organizational Unit
+            </button>
+          )}
+        </div>
+      </div>
+
+      {viewMode === 'tree' ? (
+        <div className="space-y-4 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-5">
+          <div className="flex items-center justify-between gap-3">
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter organizational tree by name, code, or unit head..."
+              className="w-full max-w-md rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs"
+            />
+            <span className="text-xs font-semibold text-[#64748B]">{store.orgUnits.length} total units</span>
+          </div>
+          {renderTree(null)}
+        </div>
+      ) : (
+        <DataTable
+          data={units}
+          columns={columns}
+          rowKey={(r) => r.id}
+          exportFilename={`hu-org-${unitType}`}
+          onRowClick={(r) => setDetailTarget(r)}
+          filters={[
+            {
+              key: 'status',
+              label: 'Status',
+              options: [
+                { label: 'Active', value: 'active' },
+                { label: 'Inactive', value: 'inactive' },
+              ],
+              predicate: (r, val) => r.status === val,
+            },
+          ]}
+        />
+      )}
+
+      {/* Create / Edit Modal */}
+      <Modal
+        open={createOpen || Boolean(editTarget)}
+        onClose={() => {
+          setCreateOpen(false);
+          setEditTarget(null);
+        }}
+        title={editTarget ? `Edit Unit — ${editTarget.name}` : 'Create Organizational Unit'}
+        subtitle="Validate unique unit code and valid parent-child hierarchy"
+      >
+        <form onSubmit={editTarget ? handleEdit : handleCreate} className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Unit Code *</label>
+              <input
+                required
+                value={formState.code}
+                onChange={(e) => setFormState({ ...formState, code: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="COL-ENG"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Unit Type *</label>
+              <select
+                value={formState.type}
+                onChange={(e) => setFormState({ ...formState, type: e.target.value as OrgUnit['type'] })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              >
+                <option value="university">University</option>
+                <option value="college">College</option>
+                <option value="directorate">Directorate</option>
+                <option value="department">Department</option>
+                <option value="office">Office</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Unit Name *</label>
+            <input
+              required
+              value={formState.name}
+              onChange={(e) => setFormState({ ...formState, name: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              placeholder="Haramaya Institute of Technology"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Parent Organizational Unit</label>
+            <select
+              value={formState.parentId}
+              onChange={(e) => setFormState({ ...formState, parentId: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            >
+              <option value="">None (Root Level)</option>
+              {store.orgUnits
+                .filter((u) => u.id !== editTarget?.id)
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.code} — {u.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Assigned Unit Head</label>
+              <input
+                value={formState.headName}
+                onChange={(e) => setFormState({ ...formState, headName: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Dr. / Ato Name"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Staff Count</label>
+              <input
+                type="number"
+                min={0}
+                value={formState.staffCount}
+                onChange={(e) => setFormState({ ...formState, staffCount: Number(e.target.value) })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCreateOpen(false);
+                setEditTarget(null);
+              }}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
+              {editTarget ? 'Save Changes' : 'Save Unit'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Unit Details Modal */}
+      <Modal
+        open={Boolean(detailTarget)}
+        onClose={() => setDetailTarget(null)}
+        title={detailTarget?.name || 'Unit Details'}
+        subtitle={detailTarget ? `${detailTarget.code} · ${detailTarget.type.toUpperCase()}` : ''}
+      >
+        {detailTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+              <div>
+                <span className="text-[#64748B]">Parent Unit</span>
+                <p className="font-semibold text-[#12324D]">
+                  {detailTarget.parentId ? unitById.get(detailTarget.parentId)?.name || '—' : 'Top-Level University'}
+                </p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Unit Head</span>
+                <p className="font-semibold text-[#12324D]">{detailTarget.headName || 'Unassigned'}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Staff Count</span>
+                <p className="font-semibold text-[#12324D]">{detailTarget.staffCount}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Status</span>
+                <div className="mt-0.5">
+                  <StatusBadge status={detailTarget.status} />
+                </div>
+              </div>
+            </div>
+            <div>
+              <h4 className="mb-2 font-bold text-[#12324D]">Subordinate Units</h4>
+              {store.orgUnits.filter((u) => u.parentId === detailTarget.id).length === 0 ? (
+                <p className="text-[#64748B]">No child units assigned.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {store.orgUnits
+                    .filter((u) => u.parentId === detailTarget.id)
+                    .map((c) => (
+                      <div key={c.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2">
+                        <span className="font-semibold text-[#12324D]">
+                          {c.code} — {c.name}
+                        </span>
+                        <StatusBadge status={c.status} />
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <h4 className="mb-2 font-bold text-[#12324D]">Assigned Accounts</h4>
+              {store.users.filter((u) => u.orgUnitId === detailTarget.id).length === 0 ? (
+                <p className="text-[#64748B]">No user accounts directly assigned to this unit.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {store.users
+                    .filter((u) => u.orgUnitId === detailTarget.id)
+                    .map((u) => (
+                      <div key={u.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2">
+                        <span>
+                          <strong className="text-[#12324D]">{u.fullName}</strong> ({u.email})
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#1166A5]">{ACTOR_ROLES[u.role].shortLabel}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(toggleTarget)}
+        onClose={() => setToggleTarget(null)}
+        title={toggleTarget?.status === 'active' ? 'Deactivate Organizational Unit' : 'Activate Organizational Unit'}
+        message={`Confirm ${toggleTarget?.status === 'active' ? 'deactivating' : 'activating'} ${toggleTarget?.name}? Historical reports remain preserved.`}
+        variant={toggleTarget?.status === 'active' ? 'danger' : 'primary'}
+        onConfirm={async () => {
+          if (!toggleTarget) return;
+          const next = toggleTarget.status === 'active' ? 'inactive' : 'active';
+          await spmsService.updateOrgUnit(toggleTarget.id, { status: next });
+          await invalidate();
+          notify({ type: 'success', title: 'Unit Updated', message: `${toggleTarget.name} is now ${next}.` });
+          setToggleTarget(null);
+        }}
+      />
+    </div>
+  );
+};
+
+// =========================================================================
+// 4. ACADEMIC & REPORTING CONFIGURATION WORKSPACE
+// =========================================================================
+export const ReportingCyclesWorkspace: React.FC<{
+  filterType?: ReportingCycle['periodType'] | 'all';
+  viewMode?: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines';
+}> = ({ filterType = 'all', viewMode }) => {
+  const inferredTab: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines' =
+    viewMode || (filterType === 'strategic' ? 'strategic_periods' : 'cycles');
+
+  const { data: store, isLoading } = useSpmsData();
+  const { canCreate, canUpdate } = useAuth();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [activeTab, setActiveTab] = useState(inferredTab);
+  useEffect(() => {
+    setActiveTab(inferredTab);
+  }, [inferredTab]);
+
+  // Academic Year modal state
+  const [ayOpen, setAyOpen] = useState(false);
+  const [ayEdit, setAyEdit] = useState<AcademicYear | null>(null);
+  const [ayForm, setAyForm] = useState({ label: '', startDate: '2027-07-01', endDate: '2028-06-30', isCurrent: false });
+
+  // Strategic Period modal state
+  const [spOpen, setSpOpen] = useState(false);
+  const [spEdit, setSpEdit] = useState<StrategicPeriod | null>(null);
+  const [spForm, setSpForm] = useState({ name: '', startYear: 2025, endYear: 2030, status: 'open' as StrategicPeriod['status'] });
+
+  // Reporting Cycle modal state
+  const [cycleOpen, setCycleOpen] = useState(false);
+  const [cycleEdit, setCycleEdit] = useState<ReportingCycle | null>(null);
+  const [cycleForm, setCycleForm] = useState({
+    name: '',
+    academicYear: '2026/27 (2019 E.C.)',
+    periodType: (filterType === 'all' ? 'quarterly' : filterType) as ReportingCycle['periodType'],
+    startDate: '2027-01-01',
+    endDate: '2027-03-31',
+    submissionDeadline: '2027-04-15',
+    status: 'open' as ReportingCycle['status'],
+  });
+
+  if (isLoading || !store) return <DashboardSkeleton />;
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+
+  const cycles = store.reportingCycles.filter((c) => (filterType === 'all' ? true : c.periodType === filterType));
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">Academic & Reporting Configuration</h2>
+          <p className="text-xs text-[#64748B]">
+            Configure academic years, 5-year strategic periods, quarterly/midterm/annual windows & deadlines.
+          </p>
+        </div>
+        {canCreate('reporting_cycles') && (
+          <button
+            type="button"
+            onClick={() => {
+              if (activeTab === 'academic_years') {
+                setAyEdit(null);
+                setAyForm({ label: '', startDate: '2027-07-01', endDate: '2028-06-30', isCurrent: false });
+                setAyOpen(true);
+              } else if (activeTab === 'strategic_periods') {
+                setSpEdit(null);
+                setSpForm({ name: '', startYear: 2025, endYear: 2030, status: 'open' });
+                setSpOpen(true);
+              } else {
+                setCycleEdit(null);
+                setCycleForm({
+                  name: '',
+                  academicYear: store.settings.currentAcademicYear,
+                  periodType: filterType === 'all' ? 'quarterly' : filterType,
+                  startDate: '2027-01-01',
+                  endDate: '2027-03-31',
+                  submissionDeadline: '2027-04-15',
+                  status: 'open',
+                });
+                setCycleOpen(true);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+          >
+            <Plus className="h-4 w-4" />
+            {activeTab === 'academic_years'
+              ? 'Add Academic Year'
+              : activeTab === 'strategic_periods'
+                ? 'Add Strategic Period'
+                : 'Configure Reporting Period'}
+          </button>
+        )}
+      </div>
+
+      {/* Section tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2 text-xs font-semibold">
+        {[
+          { key: 'academic_years', label: 'Academic Years' },
+          { key: 'strategic_periods', label: 'Strategic Periods' },
+          { key: 'cycles', label: 'Reporting Periods' },
+          { key: 'deadlines', label: 'Submission Deadlines' },
+        ].map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setActiveTab(t.key as typeof activeTab)}
+            className={`rounded-xl px-3.5 py-2 transition ${
+              activeTab === t.key ? 'bg-[#1166A5] text-white' : 'bg-white text-[#64748B] hover:bg-slate-100'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'academic_years' && (
+        <DataTable<AcademicYear>
+          data={store.academicYears}
+          rowKey={(r) => r.id}
+          exportFilename="hu-academic-years"
+          columns={[
+            { key: 'label', header: 'Academic Year', accessor: (r) => r.label, render: (r) => <span className="font-bold text-[#12324D]">{r.label}</span> },
+            { key: 'startDate', header: 'Start Date', accessor: (r) => r.startDate },
+            { key: 'endDate', header: 'End Date', accessor: (r) => r.endDate },
+            {
+              key: 'isCurrent',
+              header: 'Current',
+              accessor: (r) => (r.isCurrent ? 'Active' : 'Inactive'),
+              render: (r) => <StatusBadge status={r.isCurrent ? 'active' : 'closed'} />,
+            },
+            {
+              key: 'actions',
+              header: 'Actions',
+              sortable: false,
+              accessor: (r) => r.id,
+              render: (r) =>
+                canUpdate('reporting_cycles') ? (
+                  <div className="flex gap-1.5">
+                    {!r.isCurrent && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await spmsService.updateAcademicYear(r.id, { isCurrent: true });
+                          await invalidate();
+                          notify({ type: 'success', title: 'Academic Year Activated', message: r.label });
+                        }}
+                        className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A]"
+                      >
+                        Set Current
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAyEdit(r);
+                        setAyForm({ label: r.label, startDate: r.startDate, endDate: r.endDate, isCurrent: r.isCurrent });
+                        setAyOpen(true);
+                      }}
+                      className="rounded-lg bg-sky-50 p-1.5 text-[#1166A5]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    {!r.isCurrent && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await spmsService.deleteAcademicYear(r.id);
+                            await invalidate();
+                            notify({ type: 'info', title: 'Academic Year Removed', message: r.label });
+                          } catch (err) {
+                            notify({ type: 'error', title: 'Cannot Delete', message: err instanceof Error ? err.message : 'In use' });
+                          }
+                        }}
+                        className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ) : null,
+            },
+          ]}
+        />
+      )}
+
+      {activeTab === 'strategic_periods' && (
+        <DataTable<StrategicPeriod>
+          data={store.strategicPeriods}
+          rowKey={(r) => r.id}
+          exportFilename="hu-strategic-periods"
+          columns={[
+            { key: 'name', header: 'Strategic Period', accessor: (r) => r.name, render: (r) => <span className="font-bold text-[#12324D]">{r.name}</span> },
+            { key: 'horizon', header: 'Horizon', accessor: (r) => `${r.startYear}–${r.endYear}` },
+            { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+            {
+              key: 'actions',
+              header: 'Actions',
+              sortable: false,
+              accessor: (r) => r.id,
+              render: (r) =>
+                canUpdate('reporting_cycles') ? (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpEdit(r);
+                        setSpForm({ name: r.name, startYear: r.startYear, endYear: r.endYear, status: r.status });
+                        setSpOpen(true);
+                      }}
+                      className="rounded-lg bg-sky-50 p-1.5 text-[#1166A5]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = r.status === 'open' ? 'closed' : 'open';
+                        await spmsService.updateStrategicPeriod(r.id, { status: next });
+                        await invalidate();
+                        notify({ type: 'success', title: 'Period Updated', message: `${r.name} is now ${next}.` });
+                      }}
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#12324D]"
+                    >
+                      {r.status === 'open' ? 'Close' : 'Open'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await spmsService.deleteStrategicPeriod(r.id);
+                        await invalidate();
+                        notify({ type: 'info', title: 'Strategic Period Updated' });
+                      }}
+                      className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : null,
+            },
+          ]}
+        />
+      )}
+
+      {(activeTab === 'cycles' || activeTab === 'deadlines') && (
+        <DataTable<ReportingCycle>
+          data={cycles}
+          rowKey={(r) => r.id}
+          exportFilename={`hu-reporting-${activeTab}`}
+          columns={[
+            { key: 'name', header: 'Reporting Period', accessor: (r) => r.name, render: (r) => <span className="font-bold text-[#12324D]">{r.name}</span> },
+            { key: 'academicYear', header: 'Academic Year', accessor: (r) => r.academicYear },
+            { key: 'periodType', header: 'Frequency', accessor: (r) => r.periodType, render: (r) => <StatusBadge status={r.periodType} /> },
+            { key: 'window', header: 'Period Dates', accessor: (r) => `${r.startDate} → ${r.endDate}` },
+            {
+              key: 'submissionDeadline',
+              header: 'Submission Deadline',
+              accessor: (r) => r.submissionDeadline,
+              render: (r) => (
+                <span className="inline-flex items-center gap-1 font-semibold text-[#12324D]">
+                  <Calendar className="h-3.5 w-3.5 text-[#E99A21]" />
+                  {r.submissionDeadline}
+                </span>
+              ),
+            },
+            { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+            {
+              key: 'actions',
+              header: 'Controls',
+              sortable: false,
+              accessor: (r) => r.id,
+              render: (r) =>
+                canUpdate('reporting_cycles') ? (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCycleEdit(r);
+                        setCycleForm({
+                          name: r.name,
+                          academicYear: r.academicYear,
+                          periodType: r.periodType,
+                          startDate: r.startDate,
+                          endDate: r.endDate,
+                          submissionDeadline: r.submissionDeadline,
+                          status: r.status,
+                        });
+                        setCycleOpen(true);
+                      }}
+                      className="rounded-lg bg-sky-50 p-1.5 text-[#1166A5]"
+                      title="Edit Period & Deadline"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = r.status === 'open' ? 'closed' : 'open';
+                        await spmsService.updateCycleStatus(r.id, next);
+                        await invalidate();
+                        notify({ type: 'success', title: 'Cycle Updated', message: `${r.name} is now ${next}.` });
+                      }}
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#12324D]"
+                    >
+                      {r.status === 'open' ? 'Close' : 'Open'}
+                    </button>
+                  </div>
+                ) : null,
+            },
+          ]}
+        />
+      )}
+
+      {/* Academic Year Modal */}
+      <Modal
+        open={ayOpen}
+        onClose={() => setAyOpen(false)}
+        title={ayEdit ? 'Edit Academic Year' : 'Configure Academic Year'}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              if (ayEdit) {
+                await spmsService.updateAcademicYear(ayEdit.id, ayForm);
+              } else {
+                await spmsService.createAcademicYear(ayForm);
+              }
+              await invalidate();
+              notify({ type: 'success', title: 'Academic Year Saved', message: ayForm.label });
+              setAyOpen(false);
+            } catch (err) {
+              notify({ type: 'error', title: 'Validation Failed', message: err instanceof Error ? err.message : 'Check dates' });
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Academic Year Label *</label>
+            <input required value={ayForm.label} onChange={(e) => setAyForm({ ...ayForm, label: e.target.value })} placeholder="2027/28 (2020 E.C.)" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Start Date *</label>
+              <input type="date" required value={ayForm.startDate} onChange={(e) => setAyForm({ ...ayForm, startDate: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">End Date *</label>
+              <input type="date" required value={ayForm.endDate} onChange={(e) => setAyForm({ ...ayForm, endDate: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[#12324D]">
+            <input type="checkbox" checked={ayForm.isCurrent} onChange={(e) => setAyForm({ ...ayForm, isCurrent: e.target.checked })} />
+            Set as active current academic year
+          </label>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setAyOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Academic Year</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Strategic Period Modal */}
+      <Modal
+        open={spOpen}
+        onClose={() => setSpOpen(false)}
+        title={spEdit ? 'Edit Strategic Period' : 'Configure Strategic Period'}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              if (spEdit) {
+                await spmsService.updateStrategicPeriod(spEdit.id, spForm);
+              } else {
+                await spmsService.createStrategicPeriod(spForm);
+              }
+              await invalidate();
+              notify({ type: 'success', title: 'Strategic Period Saved', message: spForm.name });
+              setSpOpen(false);
+            } catch (err) {
+              notify({ type: 'error', title: 'Validation Failed', message: err instanceof Error ? err.message : 'Check years' });
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Strategic Period Name *</label>
+            <input required value={spForm.name} onChange={(e) => setSpForm({ ...spForm, name: e.target.value })} placeholder="HU 2025-2030 Strategic Period" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Start Year *</label>
+              <input type="number" required value={spForm.startYear} onChange={(e) => setSpForm({ ...spForm, startYear: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">End Year *</label>
+              <input type="number" required value={spForm.endYear} onChange={(e) => setSpForm({ ...spForm, endYear: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Status</label>
+              <select value={spForm.status} onChange={(e) => setSpForm({ ...spForm, status: e.target.value as StrategicPeriod['status'] })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                <option value="open">Open</option>
+                <option value="upcoming">Upcoming</option>
+                <option value="closed">Closed</option>
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setSpOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Strategic Period</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Reporting Cycle Modal */}
+      <Modal
+        open={cycleOpen}
+        onClose={() => setCycleOpen(false)}
+        title={cycleEdit ? 'Edit Reporting Cycle & Deadline' : 'Configure Reporting Cycle'}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              if (cycleEdit) {
+                await spmsService.updateReportingCycle(cycleEdit.id, cycleForm);
+              } else {
+                await spmsService.createReportingCycle({ ...cycleForm, completionRate: 0 });
+              }
+              await invalidate();
+              notify({ type: 'success', title: 'Reporting Cycle Saved', message: `${cycleForm.name} configured.` });
+              setCycleOpen(false);
+            } catch (err) {
+              notify({ type: 'error', title: 'Cycle Validation Failed', message: err instanceof Error ? err.message : 'Check period dates' });
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Cycle Name *</label>
+            <input required value={cycleForm.name} onChange={(e) => setCycleForm({ ...cycleForm, name: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" placeholder="FY 2026/27 Quarter 3" />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Academic Year</label>
+              <input value={cycleForm.academicYear} onChange={(e) => setCycleForm({ ...cycleForm, academicYear: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Period Type</label>
+              <select value={cycleForm.periodType} onChange={(e) => setCycleForm({ ...cycleForm, periodType: e.target.value as ReportingCycle['periodType'] })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                <option value="quarterly">Quarterly</option>
+                <option value="midterm">Midterm</option>
+                <option value="annual">Annual</option>
+                <option value="strategic">Strategic</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Status</label>
+              <select value={cycleForm.status} onChange={(e) => setCycleForm({ ...cycleForm, status: e.target.value as ReportingCycle['status'] })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">
+                <option value="open">Open</option>
+                <option value="upcoming">Upcoming</option>
+                <option value="closed">Closed</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Start Date *</label>
+              <input type="date" required value={cycleForm.startDate} onChange={(e) => setCycleForm({ ...cycleForm, startDate: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">End Date *</label>
+              <input type="date" required value={cycleForm.endDate} onChange={(e) => setCycleForm({ ...cycleForm, endDate: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Submission Deadline *</label>
+              <input type="date" required value={cycleForm.submissionDeadline} onChange={(e) => setCycleForm({ ...cycleForm, submissionDeadline: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setCycleOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
+            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Cycle</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+// =========================================================================
+// 5. SYSTEM CONFIGURATION WORKSPACE (SECTION-SPECIFIC)
+// =========================================================================
+export const SystemConfigWorkspace: React.FC<{
+  section?: 'general' | 'profile' | 'branding' | 'notifications' | 'security';
+}> = ({ section = 'general' }) => {
+  const { data: store, isLoading } = useSpmsData();
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+  const [formState, setFormState] = useState<SystemSettings | undefined>(store?.settings);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (store?.settings) {
+      setFormState(store.settings);
+    }
+  }, [store?.settings]);
+
+  if (isLoading || !store || !formState) return <DashboardSkeleton />;
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await spmsService.updateSystemSettings(formState);
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+      notify({
+        type: 'success',
+        title: 'Configuration Saved',
+        message: `${section.toUpperCase()} settings persisted successfully.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Save Failed',
+        message: err instanceof Error ? err.message : 'Unable to save settings.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <div>
+        <h2 className="text-lg font-bold text-[#12324D]">
+          System Configuration —{' '}
+          {section === 'profile'
+            ? 'University Profile'
+            : section === 'branding'
+              ? 'Institutional Branding'
+              : section === 'notifications'
+                ? 'Notification Policy'
+                : section === 'security'
+                  ? 'Security & Session Policy'
+                  : 'General Settings'}
+        </h2>
+        <p className="text-xs text-[#64748B]">
+          Persisted institutional governance, branding, alert & security policies. Sensitive secrets are never exposed to the browser.
+        </p>
+      </div>
+
+      <form onSubmit={handleSave} className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+        {section === 'general' && (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Platform Short Name</label>
+                <input
+                  required
+                  value={formState.shortName}
+                  onChange={(e) => setFormState({ ...formState, shortName: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Current Academic Year</label>
+                <input
+                  required
+                  value={formState.currentAcademicYear}
+                  onChange={(e) => setFormState({ ...formState, currentAcademicYear: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Active Reporting Quarter</label>
+                <select
+                  value={formState.currentQuarter}
+                  onChange={(e) =>
+                    setFormState({ ...formState, currentQuarter: e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4' })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="Q1">Q1</option>
+                  <option value="Q2">Q2</option>
+                  <option value="Q3">Q3</option>
+                  <option value="Q4">Q4</option>
+                </select>
+              </div>
+            </div>
+            <div className="space-y-2.5 pt-2">
+              <label className="flex items-center gap-2 text-xs text-[#12324D]">
+                <input
+                  type="checkbox"
+                  checked={formState.requireEvidenceOnSubmit}
+                  onChange={(e) => setFormState({ ...formState, requireEvidenceOnSubmit: e.target.checked })}
+                />
+                Require supporting evidence attachment on performance report submission
+              </label>
+              <label className="flex items-center gap-2 text-xs text-[#12324D]">
+                <input
+                  type="checkbox"
+                  checked={formState.autoLockAfterDeadline}
+                  onChange={(e) => setFormState({ ...formState, autoLockAfterDeadline: e.target.checked })}
+                />
+                Automatically lock submissions after reporting cycle deadline
+              </label>
+            </div>
+          </>
+        )}
+
+        {section === 'profile' && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">University Name *</label>
+              <input
+                required
+                value={formState.universityName}
+                onChange={(e) => setFormState({ ...formState, universityName: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Institutional Code</label>
+              <input
+                value={formState.universityCode || ''}
+                onChange={(e) => setFormState({ ...formState, universityCode: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold">Official University Motto *</label>
+              <input
+                required
+                value={formState.motto}
+                onChange={(e) => setFormState({ ...formState, motto: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-semibold">Campus Address</label>
+              <input
+                value={formState.address || ''}
+                onChange={(e) => setFormState({ ...formState, address: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Official Website</label>
+              <input
+                value={formState.website || ''}
+                onChange={(e) => setFormState({ ...formState, website: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">SPDO Contact Email</label>
+              <input
+                type="email"
+                value={formState.contactEmail || ''}
+                onChange={(e) => setFormState({ ...formState, contactEmail: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+        )}
+
+        {section === 'branding' && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <img
+                src={formState.logoUrl || '/hu-logo.jpg'}
+                alt="Haramaya University Logo"
+                className="h-14 w-14 rounded-full border border-slate-200 bg-white object-contain p-1"
+              />
+              <div>
+                <p className="text-xs font-bold text-[#12324D]">{formState.universityName}</p>
+                <p className="text-[11px] text-[#64748B]">{formState.motto}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Institutional Logo Path / URL</label>
+                <input
+                  value={formState.logoUrl || '/hu-logo.jpg'}
+                  onChange={(e) => setFormState({ ...formState, logoUrl: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold flex items-center gap-1.5">
+                  <Palette className="h-3.5 w-3.5 text-[#1166A5]" />
+                  Primary Brand Color
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={formState.primaryColor}
+                    onChange={(e) => setFormState({ ...formState, primaryColor: e.target.value })}
+                    className="h-9 w-12 rounded-lg border border-slate-200"
+                  />
+                  <input
+                    value={formState.primaryColor}
+                    onChange={(e) => setFormState({ ...formState, primaryColor: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Report & Portal Footer Caption</label>
+              <input
+                value={formState.footerText || ''}
+                onChange={(e) => setFormState({ ...formState, footerText: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+        )}
+
+        {section === 'notifications' && (
+          <div className="space-y-4">
+            <label className="flex items-center gap-2 text-xs text-[#12324D]">
+              <input
+                type="checkbox"
+                checked={formState.emailNotificationsEnabled}
+                onChange={(e) =>
+                  setFormState({ ...formState, emailNotificationsEnabled: e.target.checked })
+                }
+              />
+              Enable automated alerts for reporting deadlines, approvals & returned submissions
+            </label>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Deadline Reminder Lead Days</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={formState.deadlineReminderDays ?? 7}
+                  onChange={(e) =>
+                    setFormState({ ...formState, deadlineReminderDays: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Digest Cadence</label>
+                <select
+                  value={formState.digestFrequency || 'daily'}
+                  onChange={(e) =>
+                    setFormState({
+                      ...formState,
+                      digestFrequency: e.target.value as 'immediate' | 'daily' | 'weekly',
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="immediate">Immediate</option>
+                  <option value="daily">Daily Summary</option>
+                  <option value="weekly">Weekly Executive Digest</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {section === 'security' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Session Timeout (Minutes)</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={480}
+                  value={formState.sessionTimeoutMinutes}
+                  onChange={(e) =>
+                    setFormState({ ...formState, sessionTimeoutMinutes: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Minimum Password Length</label>
+                <input
+                  type="number"
+                  min={8}
+                  max={64}
+                  value={formState.passwordMinLength ?? 8}
+                  onChange={(e) =>
+                    setFormState({ ...formState, passwordMinLength: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Max Failed Login Attempts</label>
+                <input
+                  type="number"
+                  min={3}
+                  max={20}
+                  value={formState.maxFailedLoginAttempts ?? 5}
+                  onChange={(e) =>
+                    setFormState({ ...formState, maxFailedLoginAttempts: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Audit Log Retention (Days)</label>
+                <input
+                  type="number"
+                  min={90}
+                  max={3650}
+                  value={formState.auditRetentionDays ?? 365}
+                  onChange={(e) =>
+                    setFormState({ ...formState, auditRetentionDays: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-[#12324D]">
+              <input
+                type="checkbox"
+                checked={Boolean(formState.requireMfaForAdmins)}
+                onChange={(e) => setFormState({ ...formState, requireMfaForAdmins: e.target.checked })}
+              />
+              Enforce multi-factor verification policy for System Administrator accounts
+            </label>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setFormState(store.settings)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-[#12324D]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-xl bg-[#1166A5] px-5 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60"
+          >
+            {saving ? 'Saving...' : 'Save Configuration'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+// =========================================================================
+// 6. SYSTEM MONITORING WORKSPACE (REAL TELEMETRY)
+// =========================================================================
+export const SystemMonitoringWorkspace: React.FC<{ focus?: 'api' | 'database' | 'storage' | 'errors' }> = ({
+  focus = 'api',
+}) => {
+  const { notify } = useToast();
+  const {
+    data: health,
+    isLoading,
+    error,
+    refetch,
+    isFetching,
+  } = useQuery({
+    queryKey: ['admin-system-health'],
+    queryFn: () => spmsService.getSystemMonitoring(),
+  });
+
+  if (isLoading) return <DashboardSkeleton />;
+  if (error || !health) {
+    return <ErrorState message="Failed to query live system health telemetry." onRetry={() => refetch()} />;
+  }
+
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const panels = [
+    {
+      key: 'api',
+      title: 'Backend REST API Status',
+      status: health.api.status === 'UP' ? 'active' : 'critical',
+      icon: Server,
+      summary: `Status ${health.api.status} · Latency ${health.api.responseLatencyMs} ms · Uptime ${Math.floor(
+        health.api.uptimeSeconds / 60
+      )}m`,
+      metrics: [
+        ['Runtime', health.api.nodeVersion],
+        ['Environment', health.api.environment],
+        ['Heap / RSS', `${health.api.heapUsedMb} MB / ${health.api.rssMemoryMb} MB`],
+        ['Host Free Memory', `${health.api.hostFreeMemMb} / ${health.api.hostTotalMemMb} MB`],
+      ],
+    },
+    {
+      key: 'database',
+      title: 'TiDB Cloud MySQL Database Status',
+      status: health.database.status === 'CONNECTED' ? 'connected' : 'critical',
+      icon: Database,
+      summary:
+        health.database.status === 'CONNECTED'
+          ? `Connected to ${health.database.databaseName} (${health.database.latencyMs} ms SELECT VERSION())`
+          : health.database.error || 'Connection error',
+      metrics: [
+        ['Engine', health.database.engine],
+        ['Version', health.database.version],
+        ['Transport Security', health.database.sslMode],
+        ['Query Latency', `${health.database.latencyMs} ms`],
+      ],
+    },
+    {
+      key: 'storage',
+      title: 'Document & Evidence Storage',
+      status: health.storage.directoryReady ? 'active' : 'warning',
+      icon: HardDrive,
+      summary: `${health.storage.registeredDocumentsCount} registered evidence files (${formatBytes(
+        health.storage.registeredDocumentBytes
+      )})`,
+      metrics: [
+        ['Provider', health.storage.provider.toUpperCase()],
+        ['Upload Directory', health.storage.directoryReady ? 'Ready & Writable' : 'Unavailable'],
+        ['Physical Files', String(health.storage.physicalFileCount)],
+        ['Physical Bytes Used', formatBytes(health.storage.physicalBytesUsed)],
+      ],
+    },
+    {
+      key: 'errors',
+      title: 'Error & Failure Monitoring',
+      status:
+        health.errors.failedLoginCount + health.errors.failedSyncCount > 0 ? 'warning' : 'active',
+      icon: AlertTriangle,
+      summary: `${health.errors.failedLoginCount} failed login(s) · ${health.errors.failedSyncCount} failed integration sync(s)`,
+      metrics: [
+        ['Failed Sign-ins', String(health.errors.failedLoginCount)],
+        ['Failed Sync Jobs', String(health.errors.failedSyncCount)],
+        ['Recent Failures Logged', String(health.errors.recentFailures.length)],
+        ['Last Checked', new Date(health.checkedAt).toLocaleTimeString()],
+      ],
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#12324D]">
+            System Health & Infrastructure Monitoring ({focus.toUpperCase()})
+          </h2>
+          <p className="text-xs text-[#64748B]">
+            Real-time API, TiDB Cloud MySQL, storage & failure telemetry · Last checked:{' '}
+            {new Date(health.checkedAt).toLocaleString()}
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={isFetching}
+          onClick={() => {
+            refetch();
+            notify({ type: 'info', title: 'Telemetry Refreshed' });
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+          Refresh Health Check
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {panels.map((p) => {
+          const Icon = p.icon;
+          const focused = p.key === focus;
+          return (
+            <div
+              key={p.key}
+              className={`rounded-2xl border bg-white p-5 shadow-card ${
+                focused ? 'border-[#1166A5] ring-2 ring-[#1166A5]/15' : 'border-slate-200/80'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-[#1166A5]">
+                    <Icon className="h-4 w-4" />
+                  </div>
+                  <h3 className="text-sm font-bold text-[#12324D]">{p.title}</h3>
+                </div>
+                <StatusBadge status={p.status} />
+              </div>
+              <p className="mt-3 text-xs font-medium text-[#12324D]">{p.summary}</p>
+              <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-3 text-[11px]">
+                {p.metrics.map(([k, v]) => (
+                  <div key={k}>
+                    <span className="text-[#64748B]">{k}</span>
+                    <p className="font-semibold text-[#12324D]">{v}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+        <h3 className="text-sm font-bold text-[#12324D]">Recorded System & Authentication Failures</h3>
+        {health.errors.recentFailures.length === 0 ? (
+          <div className="mt-3 flex items-center gap-2 text-xs text-[#16A36A]">
+            <CheckCircle2 className="h-4 w-4" />
+            Zero recent errors or integration failures recorded.
+          </div>
+        ) : (
+          <div className="mt-3 divide-y divide-slate-100 text-xs">
+            {health.errors.recentFailures.map((err) => (
+              <div key={err.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="flex items-center gap-2">
+                  <XCircle className="h-4 w-4 text-[#DC4652]" />
+                  <span className="rounded bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-[#DC4652]">
+                    {err.source}
+                  </span>
+                  <span className="text-[#12324D]">{err.message}</span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {err.timestamp ? new Date(err.timestamp).toLocaleString() : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
