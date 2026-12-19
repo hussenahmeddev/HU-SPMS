@@ -23,33 +23,33 @@ import {
   CurrentUser,
   RequirePermissions,
   Roles,
-} from '@/common/decorators/auth.decorators';
+} from '../../common/decorators/auth.decorators';
 import {
   AccountStatus,
   CoreActorRole,
   OrgUnitType,
   PeriodStatus,
   ReportingPeriodType,
-} from '@/common/enums/domain.enums';
-import { AuditTrailService } from '@/common/utilities/audit-trail.service';
+} from '../../common/enums/domain.enums';
+import { AuditTrailService } from '../../common/utilities/audit-trail.service';
 import {
   PermissionEntity,
   RoleEntity,
   RolePermissionEntity,
   UserEntity,
   UserRoleEntity,
-} from '@/database/entities/identity.entities';
+} from '../../database/entities/identity.entities';
 import {
   AcademicYearEntity,
   OrgUnitEntity,
   ReportingPeriodEntity,
   StrategicPeriodEntity,
-} from '@/database/entities/organization.entities';
+} from '../../database/entities/organization.entities';
 import {
   AuditLogEntity,
   NotificationEntity,
   SystemSettingEntity,
-} from '@/database/entities/donor-audit-engagement.entities';
+} from '../../database/entities/donor-audit-engagement.entities';
 
 export class CreateUserDto {
   @IsString() @MinLength(2) fullName: string;

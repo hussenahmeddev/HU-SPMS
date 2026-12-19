@@ -19,13 +19,13 @@ import {
   CurrentUser,
   OrgScoped,
   RequirePermissions,
-} from '@/common/decorators/auth.decorators';
+} from '../../common/decorators/auth.decorators';
 import {
   CoreActorRole,
   ReportingPeriodType,
   StrategicPlanStatus,
-} from '@/common/enums/domain.enums';
-import { AuditTrailService } from '@/common/utilities/audit-trail.service';
+} from '../../common/enums/domain.enums';
+import { AuditTrailService } from '../../common/utilities/audit-trail.service';
 import {
   ActionPlanActivityEntity,
   ActionPlanEntity,
@@ -33,7 +33,7 @@ import {
   StrategicPillarEntity,
   StrategicPlanEntity,
   StrategicPlanVersionEntity,
-} from '@/database/entities/planning.entities';
+} from '../../database/entities/planning.entities';
 
 export class CreateStrategicPlanDto {
   @IsString() code: string;

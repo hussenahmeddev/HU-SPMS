@@ -7,7 +7,7 @@ import {
   UpdateDateColumn,
   VersionColumn,
 } from 'typeorm';
-import { ReportingPeriodType, StrategicPlanStatus } from '@/common/enums/domain.enums';
+import { ReportingPeriodType, StrategicPlanStatus } from '../../common/enums/domain.enums';
 
 @Entity('strategic_plans')
 export class StrategicPlanEntity {

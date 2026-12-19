@@ -12,7 +12,7 @@ import {
   KpiMeasurementType,
   ReportStatus,
   ReportingPeriodType,
-} from '@/common/enums/domain.enums';
+} from '../../common/enums/domain.enums';
 
 @Entity('kpi_categories')
 export class KpiCategoryEntity {

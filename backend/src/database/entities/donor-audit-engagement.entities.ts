@@ -13,7 +13,7 @@ import {
   FindingStatus,
   ProjectStatus,
   VerificationStatus,
-} from '@/common/enums/domain.enums';
+} from '../../common/enums/domain.enums';
 
 @Entity('donors')
 export class DonorEntity {

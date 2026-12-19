@@ -13,8 +13,8 @@ import {
   PERMISSIONS_KEY,
   RequiredPermission,
   ROLES_KEY,
-} from '@/common/decorators/auth.decorators';
-import { CoreActorRole } from '@/common/enums/domain.enums';
+} from '../decorators/auth.decorators';
+import { CoreActorRole } from '../enums/domain.enums';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {

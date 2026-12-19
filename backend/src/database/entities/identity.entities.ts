@@ -8,7 +8,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
-import { AccountStatus, CoreActorRole } from '@/common/enums/domain.enums';
+import { AccountStatus, CoreActorRole } from '../../common/enums/domain.enums';
 
 @Entity('users')
 export class UserEntity {

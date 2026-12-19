@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { v4 as uuid } from 'uuid';
-import { AuditLogEntity } from '@/database/entities/donor-audit-engagement.entities';
+import { AuditLogEntity } from '../../database/entities/donor-audit-engagement.entities';
 
 @Injectable()
 export class AuditTrailService {

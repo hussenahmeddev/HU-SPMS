@@ -1,5 +1,5 @@
 import { createParamDecorator, ExecutionContext, SetMetadata } from '@nestjs/common';
-import { CoreActorRole } from '@/common/enums/domain.enums';
+import { CoreActorRole } from '../enums/domain.enums';
 
 export const IS_PUBLIC_KEY = 'isPublic';
 export const ROLES_KEY = 'roles';

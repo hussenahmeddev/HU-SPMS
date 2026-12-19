@@ -4,9 +4,9 @@ import {
   CoreActorRole,
   KpiDirection,
   KpiMeasurementType,
-} from '@/common/enums/domain.enums';
-import { OrgScopeGuard, PermissionsGuard, RolesGuard } from '@/common/guards/auth.guards';
-import { calculateKpiAchievement } from '@/common/utilities/kpi-calculator';
+} from '../common/enums/domain.enums';
+import { OrgScopeGuard, PermissionsGuard, RolesGuard } from '../common/guards/auth.guards';
+import { calculateKpiAchievement } from '../common/utilities/kpi-calculator';
 
 function mockContext(user: any, params: any = {}, query: any = {}, body: any = {}): ExecutionContext {
   return {

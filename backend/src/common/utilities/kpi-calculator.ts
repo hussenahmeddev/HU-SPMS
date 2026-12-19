@@ -1,4 +1,4 @@
-import { KpiDirection, KpiMeasurementType } from '@/common/enums/domain.enums';
+import { KpiDirection, KpiMeasurementType } from '../enums/domain.enums';
 
 export interface KpiCalculationInput {
   measurementType: KpiMeasurementType;

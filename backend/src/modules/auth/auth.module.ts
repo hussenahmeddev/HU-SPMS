@@ -20,9 +20,9 @@ import { Request } from 'express';
 import * as crypto from 'node:crypto';
 import { IsNull, Repository } from 'typeorm';
 import { v4 as uuid } from 'uuid';
-import { AuthenticatedUser, CurrentUser, Public } from '@/common/decorators/auth.decorators';
-import { AccountStatus } from '@/common/enums/domain.enums';
-import { AuditTrailService } from '@/common/utilities/audit-trail.service';
+import { AuthenticatedUser, CurrentUser, Public } from '../../common/decorators/auth.decorators';
+import { AccountStatus } from '../../common/enums/domain.enums';
+import { AuditTrailService } from '../../common/utilities/audit-trail.service';
 import {
   LoginHistoryEntity,
   PasswordResetTokenEntity,
@@ -30,8 +30,8 @@ import {
   RolePermissionEntity,
   UserEntity,
   UserRoleEntity,
-} from '@/database/entities/identity.entities';
-import { OrgUnitEntity } from '@/database/entities/organization.entities';
+} from '../../database/entities/identity.entities';
+import { OrgUnitEntity } from '../../database/entities/organization.entities';
 
 export class LoginDto {
   @IsEmail()

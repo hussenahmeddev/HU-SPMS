@@ -4,14 +4,14 @@ import { PassportStrategy } from '@nestjs/passport';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Repository } from 'typeorm';
-import { AuthenticatedUser } from '@/common/decorators/auth.decorators';
-import { AccountStatus } from '@/common/enums/domain.enums';
+import { AuthenticatedUser } from '../../common/decorators/auth.decorators';
+import { AccountStatus } from '../../common/enums/domain.enums';
 import {
   RolePermissionEntity,
   UserEntity,
   UserRoleEntity,
-} from '@/database/entities/identity.entities';
-import { OrgUnitEntity } from '@/database/entities/organization.entities';
+} from '../../database/entities/identity.entities';
+import { OrgUnitEntity } from '../../database/entities/organization.entities';
 
 export interface JwtPayload {
   sub: string;

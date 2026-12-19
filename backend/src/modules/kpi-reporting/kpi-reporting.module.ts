@@ -25,24 +25,24 @@ import {
   CurrentUser,
   OrgScoped,
   RequirePermissions,
-} from '@/common/decorators/auth.decorators';
+} from '../../common/decorators/auth.decorators';
 import {
   CoreActorRole,
   KpiDirection,
   KpiMeasurementType,
   ReportStatus,
   ReportingPeriodType,
-} from '@/common/enums/domain.enums';
-import { AuditTrailService } from '@/common/utilities/audit-trail.service';
-import { calculateKpiAchievement } from '@/common/utilities/kpi-calculator';
+} from '../../common/enums/domain.enums';
+import { AuditTrailService } from '../../common/utilities/audit-trail.service';
+import { calculateKpiAchievement } from '../../common/utilities/kpi-calculator';
 import {
   KpiEntity,
   KpiMeasurementEntity,
   PerformanceReportEntity,
   ReportReviewEntity,
   ReportVersionEntity,
-} from '@/database/entities/kpi-reporting.entities';
-import { OrgUnitEntity } from '@/database/entities/organization.entities';
+} from '../../database/entities/kpi-reporting.entities';
+import { OrgUnitEntity } from '../../database/entities/organization.entities';
 
 export class CreateKpiDto {
   @IsString() code: string;

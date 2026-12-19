@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Controller, Get, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
@@ -10,18 +10,32 @@ import {
   OrgScopeGuard,
   PermissionsGuard,
   RolesGuard,
-} from '@/common/guards/auth.guards';
-import { AuditTrailService } from '@/common/utilities/audit-trail.service';
-import { appConfig, authConfig, storageConfig } from '@/config/app.config';
-import { databaseConfig } from '@/config/database.config';
-import { ALL_ENTITIES } from '@/database/data-source';
-import { AuthController, AuthService } from '@/modules/auth/auth.module';
-import { JwtStrategy } from '@/modules/auth/jwt.strategy';
-import { DashboardsController, DashboardsService } from '@/modules/dashboards/dashboards.module';
-import { KpiReportingController, KpiReportingService } from '@/modules/kpi-reporting/kpi-reporting.module';
-import { OperationsController, OperationsService } from '@/modules/operations/operations.module';
-import { PlanningController, PlanningService } from '@/modules/planning/planning.module';
-import { UsersOrgController, UsersOrgService } from '@/modules/users-org/users-org.module';
+} from './common/guards/auth.guards';
+import { Public } from './common/decorators/auth.decorators';
+import { AuditTrailService } from './common/utilities/audit-trail.service';
+import { appConfig, authConfig, storageConfig } from './config/app.config';
+import { databaseConfig } from './config/database.config';
+import { ALL_ENTITIES } from './database/data-source';
+import { AuthController, AuthService } from './modules/auth/auth.module';
+import { JwtStrategy } from './modules/auth/jwt.strategy';
+import { DashboardsController, DashboardsService } from './modules/dashboards/dashboards.module';
+import { KpiReportingController, KpiReportingService } from './modules/kpi-reporting/kpi-reporting.module';
+import { OperationsController, OperationsService } from './modules/operations/operations.module';
+import { PlanningController, PlanningService } from './modules/planning/planning.module';
+import { UsersOrgController, UsersOrgService } from './modules/users-org/users-org.module';
+
+@Controller()
+export class HealthController {
+  @Public()
+  @Get('health')
+  health() {
+    return {
+      ok: true,
+      service: 'hu-spms-backend',
+      timestamp: new Date().toISOString(),
+    };
+  }
+}
 
 @Module({
   imports: [
@@ -50,6 +64,7 @@ import { UsersOrgController, UsersOrgService } from '@/modules/users-org/users-o
     }),
   ],
   controllers: [
+    HealthController,
     AuthController,
     UsersOrgController,
     PlanningController,

@@ -1,12 +1,12 @@
-import './register-paths-runtime';
+import 'reflect-metadata';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
-import { AppModule } from '@/app.module';
-import { GlobalExceptionFilter } from '@/common/filters/http-exception.filter';
-import { ResponseInterceptor } from '@/common/interceptors/response.interceptor';
+import { AppModule } from './app.module';
+import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
+import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -56,21 +56,25 @@ async function bootstrap() {
   app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('HU-SPMS API')
-    .setDescription(
-      'Haramaya University Strategic Planning, Performance Monitoring, Evaluation and Decision Support System REST API'
-    )
-    .setVersion('1.0.0')
-    .addBearerAuth()
-    .build();
+  if (!process.env.VERCEL) {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('HU-SPMS API')
+      .setDescription(
+        'Haramaya University Strategic Planning, Performance Monitoring, Evaluation and Decision Support System REST API'
+      )
+      .setVersion('1.0.0')
+      .addBearerAuth()
+      .build();
 
-  const swaggerDoc = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('api/docs', app, swaggerDoc);
+    const swaggerDoc = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('api/docs', app, swaggerDoc);
+  }
 
   await app.listen(port);
   console.log(`HU-SPMS Backend listening on http://localhost:${port}/${apiPrefix}`);
-  console.log(`Swagger OpenAPI UI available at http://localhost:${port}/api/docs`);
+  if (!process.env.VERCEL) {
+    console.log(`Swagger OpenAPI UI available at http://localhost:${port}/api/docs`);
+  }
 }
 
 bootstrap();

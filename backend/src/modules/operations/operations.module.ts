@@ -27,7 +27,7 @@ import {
   CurrentUser,
   RequirePermissions,
   Roles,
-} from '@/common/decorators/auth.decorators';
+} from '../../common/decorators/auth.decorators';
 import {
   AuditSeverity,
   CoreActorRole,
@@ -35,9 +35,9 @@ import {
   FindingStatus,
   ProjectStatus,
   VerificationStatus,
-} from '@/common/enums/domain.enums';
-import { AuditTrailService } from '@/common/utilities/audit-trail.service';
-import { LoginHistoryEntity } from '@/database/entities/identity.entities';
+} from '../../common/enums/domain.enums';
+import { AuditTrailService } from '../../common/utilities/audit-trail.service';
+import { LoginHistoryEntity } from '../../database/entities/identity.entities';
 import {
   AnnouncementEntity,
   AuditFindingEntity,
@@ -56,7 +56,7 @@ import {
   SurveyEntity,
   SurveyResponseEntity,
   SystemSettingEntity,
-} from '@/database/entities/donor-audit-engagement.entities';
+} from '../../database/entities/donor-audit-engagement.entities';
 
 export class CreateDonorDto {
   @IsString() code: string;

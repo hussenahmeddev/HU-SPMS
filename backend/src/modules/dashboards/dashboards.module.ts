@@ -2,7 +2,7 @@ import { Controller, Get, Injectable } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { AuthenticatedUser, CurrentUser, Roles } from '@/common/decorators/auth.decorators';
+import { AuthenticatedUser, CurrentUser, Roles } from '../../common/decorators/auth.decorators';
 import {
   AccountStatus,
   CoreActorRole,
@@ -10,26 +10,26 @@ import {
   ReportStatus,
   StrategicPlanStatus,
   VerificationStatus,
-} from '@/common/enums/domain.enums';
+} from '../../common/enums/domain.enums';
 import {
   LoginHistoryEntity,
   RoleEntity,
   UserEntity,
   UserRoleEntity,
-} from '@/database/entities/identity.entities';
-import { OrgUnitEntity, ReportingPeriodEntity } from '@/database/entities/organization.entities';
+} from '../../database/entities/identity.entities';
+import { OrgUnitEntity, ReportingPeriodEntity } from '../../database/entities/organization.entities';
 import {
   ActionPlanActivityEntity,
   ActionPlanEntity,
   StrategicObjectiveEntity,
   StrategicPillarEntity,
   StrategicPlanEntity,
-} from '@/database/entities/planning.entities';
+} from '../../database/entities/planning.entities';
 import {
   KpiEntity,
   KpiMeasurementEntity,
   PerformanceReportEntity,
-} from '@/database/entities/kpi-reporting.entities';
+} from '../../database/entities/kpi-reporting.entities';
 import {
   AnnouncementEntity,
   AuditFindingEntity,
@@ -47,7 +47,7 @@ import {
   SurveyEntity,
   SurveyQuestionEntity,
   SurveyResponseEntity,
-} from '@/database/entities/donor-audit-engagement.entities';
+} from '../../database/entities/donor-audit-engagement.entities';
 
 @Injectable()
 export class DashboardsService {

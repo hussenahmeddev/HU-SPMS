@@ -8,7 +8,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
-import { OrgUnitType, PeriodStatus, ReportingPeriodType } from '@/common/enums/domain.enums';
+import { OrgUnitType, PeriodStatus, ReportingPeriodType } from '../../common/enums/domain.enums';
 
 @Entity('organizational_unit_types')
 export class OrgUnitTypeEntity {
