@@ -222,9 +222,14 @@ export const spmsService = {
 
     if (!ENV.USE_MOCK_API) {
       const me = await apiClient.get<Record<string, unknown>>('/api/v1/auth/me');
-      const user = normalizeUser(me);
+      const rawUser =
+        me.user && typeof me.user === 'object'
+          ? (me.user as Record<string, unknown>)
+          : me;
+      const user = normalizeUser(rawUser);
       const permissions =
-        (me.permissions as RolePermissionMatrix) || DEFAULT_PERMISSION_MATRIX[user.role];
+        ((me.permissions || rawUser.permissions) as RolePermissionMatrix) ||
+        DEFAULT_PERMISSION_MATRIX[user.role];
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
       return { token, user, permissions };
     }
