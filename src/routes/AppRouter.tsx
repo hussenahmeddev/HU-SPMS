@@ -87,7 +87,7 @@ export const AppRouter: React.FC = () => {
           <Route path="roles" element={<RolesPermissionsWorkspace mode="roles" />} />
           <Route path="roles/permissions" element={<RolesPermissionsWorkspace mode="permissions" />} />
           <Route path="roles/matrix" element={<RolesPermissionsWorkspace mode="matrix" />} />
-          <Route path="org/university" element={<OrgStructureWorkspace unitType="all" />} />
+          <Route path="org/university" element={<OrgStructureWorkspace unitType="university" />} />
           <Route path="org/colleges" element={<OrgStructureWorkspace unitType="college" />} />
           <Route path="org/directorates" element={<OrgStructureWorkspace unitType="directorate" />} />
           <Route path="org/departments" element={<OrgStructureWorkspace unitType="department" />} />

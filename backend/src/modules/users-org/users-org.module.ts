@@ -51,6 +51,20 @@ import {
   SystemSettingEntity,
 } from '../../database/entities/donor-audit-engagement.entities';
 
+// Valid parent types for each organizational unit level.
+const VALID_ORG_PARENT_TYPES: Record<OrgUnitType, OrgUnitType[]> = {
+  [OrgUnitType.UNIVERSITY]: [],
+  [OrgUnitType.COLLEGE]: [OrgUnitType.UNIVERSITY],
+  [OrgUnitType.DIRECTORATE]: [OrgUnitType.UNIVERSITY],
+  [OrgUnitType.DEPARTMENT]: [OrgUnitType.COLLEGE, OrgUnitType.DIRECTORATE],
+  [OrgUnitType.OFFICE]: [
+    OrgUnitType.UNIVERSITY,
+    OrgUnitType.COLLEGE,
+    OrgUnitType.DIRECTORATE,
+    OrgUnitType.DEPARTMENT,
+  ],
+};
+
 export class CreateUserDto {
   @IsString() @MinLength(2) fullName: string;
   @IsEmail() email: string;
@@ -491,15 +505,61 @@ export class UsersOrgService {
     return this.orgUnitRepo.find({ order: { type: 'ASC', name: 'ASC' } });
   }
 
+  private async validateOrgUnitPlacement(
+    type: OrgUnitType,
+    parentId: string | null,
+    unitId?: string
+  ): Promise<void> {
+    if (type === OrgUnitType.UNIVERSITY) {
+      if (parentId) {
+        throw new BadRequestException('The university root cannot have a parent unit.');
+      }
+      const existingUniversity = await this.orgUnitRepo.findOne({
+        where: { type: OrgUnitType.UNIVERSITY },
+      });
+      if (existingUniversity && existingUniversity.id !== unitId) {
+        throw new ConflictException('A university root already exists. Only one university root is allowed.');
+      }
+      return;
+    }
+
+    const allowedParents = VALID_ORG_PARENT_TYPES[type];
+    if (!parentId) {
+      throw new BadRequestException(
+        `A parent unit (${allowedParents.map((t) => t.toLowerCase()).join(' or ')}) is required for a ${type.toLowerCase()}.`
+      );
+    }
+    if (unitId && parentId === unitId) {
+      throw new BadRequestException('An organizational unit cannot be its own parent.');
+    }
+    const parent = await this.orgUnitRepo.findOne({ where: { id: parentId } });
+    if (!parent) throw new NotFoundException('Parent organizational unit not found.');
+    if (unitId) {
+      const allUnits = await this.orgUnitRepo.find();
+      const byId = new Map(allUnits.map((u) => [u.id, u]));
+      let cursor: string | null = parent.parentId || null;
+      while (cursor) {
+        if (cursor === unitId) {
+          throw new BadRequestException('A unit cannot be moved under one of its own descendant units.');
+        }
+        cursor = byId.get(cursor)?.parentId || null;
+      }
+    }
+    if (!allowedParents.includes(parent.type)) {
+      throw new BadRequestException(
+        `Cannot place a ${type.toLowerCase()} unit under a ${parent.type.toLowerCase()} unit. Allowed parents: ${allowedParents
+          .map((t) => t.toLowerCase())
+          .join(', ')}.`
+      );
+    }
+  }
+
   async createOrgUnit(dto: CreateOrgUnitDto, actor: AuthenticatedUser) {
     const normalizedCode = dto.code.trim().toUpperCase();
     const dup = await this.orgUnitRepo.findOne({ where: { code: normalizedCode } });
     if (dup) throw new ConflictException(`Organizational unit code ${normalizedCode} already exists.`);
 
-    if (dto.parentId) {
-      const parent = await this.orgUnitRepo.findOne({ where: { id: dto.parentId } });
-      if (!parent) throw new NotFoundException('Parent organizational unit not found.');
-    }
+    await this.validateOrgUnitPlacement(dto.type, dto.parentId || null);
 
     const unit = this.orgUnitRepo.create({
       id: uuid(),
@@ -527,6 +587,12 @@ export class UsersOrgService {
     const unit = await this.orgUnitRepo.findOne({ where: { id } });
     if (!unit) throw new NotFoundException('Organizational unit not found');
 
+    if (dto.type !== undefined || dto.parentId !== undefined) {
+      const nextType = dto.type ?? unit.type;
+      const nextParentId = dto.parentId !== undefined ? dto.parentId || null : unit.parentId || null;
+      await this.validateOrgUnitPlacement(nextType, nextParentId, id);
+    }
+
     if (dto.code && dto.code.trim().toUpperCase() !== unit.code) {
       const normalizedCode = dto.code.trim().toUpperCase();
       const dup = await this.orgUnitRepo.findOne({ where: { code: normalizedCode } });
@@ -537,20 +603,6 @@ export class UsersOrgService {
     }
 
     if (dto.parentId !== undefined) {
-      if (dto.parentId === id) {
-        throw new BadRequestException('An organizational unit cannot be its own parent.');
-      }
-      if (dto.parentId) {
-        const allUnits = await this.orgUnitRepo.find();
-        const byId = new Map(allUnits.map((u) => [u.id, u]));
-        let cursor: string | null = dto.parentId;
-        while (cursor) {
-          if (cursor === id) {
-            throw new BadRequestException('Circular organizational hierarchy detected.');
-          }
-          cursor = byId.get(cursor)?.parentId || null;
-        }
-      }
       unit.parentId = dto.parentId || null;
     }
 

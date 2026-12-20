@@ -117,6 +117,54 @@ function normalizeOrgUnit(raw: Record<string, unknown>): OrgUnit {
   };
 }
 
+const MOCK_ORG_PARENT_TYPES: Record<OrgUnit['type'], OrgUnit['type'][]> = {
+  university: [],
+  college: ['university'],
+  directorate: ['university'],
+  department: ['college', 'directorate'],
+  office: ['university', 'college', 'directorate', 'department'],
+};
+
+function validateMockOrgUnitPlacement(
+  input: { code: string; name: string; type: OrgUnit['type']; parentId: string | null },
+  units: OrgUnit[],
+  editingId?: string
+): void {
+  const code = input.code.trim().toUpperCase();
+  if (!code) throw new Error('Unit code is required.');
+  if (!input.name.trim()) throw new Error('Unit name is required.');
+  if (units.some((u) => u.id !== editingId && u.code.toUpperCase() === code)) {
+    throw new Error(`Organizational unit code ${code} already exists.`);
+  }
+  if (input.type === 'university') {
+    if (units.some((u) => u.id !== editingId && u.type === 'university')) {
+      throw new Error('A university root already exists. Only one university root is allowed.');
+    }
+    if (input.parentId) throw new Error('The university is the root unit and cannot have a parent.');
+    return;
+  }
+  if (editingId && input.parentId === editingId) {
+    throw new Error('An organizational unit cannot be its own parent.');
+  }
+  const allowed = MOCK_ORG_PARENT_TYPES[input.type];
+  if (!input.parentId) {
+    throw new Error(`A parent unit (${allowed.join(' or ')}) is required for this ${input.type}.`);
+  }
+  const parent = units.find((u) => u.id === input.parentId);
+  if (!parent) throw new Error('Parent organizational unit not found.');
+  if (editingId) {
+    const byId = new Map(units.map((u) => [u.id, u]));
+    let cursor: string | null = parent.parentId || null;
+    while (cursor) {
+      if (cursor === editingId) throw new Error('Cannot move a unit under one of its own descendants.');
+      cursor = byId.get(cursor)?.parentId || null;
+    }
+  }
+  if (!allowed.includes(parent.type)) {
+    throw new Error(`Cannot place a ${input.type} unit under a ${parent.type} unit.`);
+  }
+}
+
 function normalizeReportingCycle(raw: Record<string, unknown>): ReportingCycle {
   return {
     id: String(raw.id || ''),
@@ -1124,11 +1172,24 @@ export const spmsService = {
       return normalizeOrgUnit(raw);
     }
     const normalizedCode = input.code.trim().toUpperCase();
-    if (mockDb.getState().orgUnits.some((u) => u.code.toUpperCase() === normalizedCode)) {
-      throw new Error(`Organizational unit code ${normalizedCode} already exists.`);
-    }
+    const allUnits = mockDb.getState().orgUnits;
+    validateMockOrgUnitPlacement(
+      {
+        code: normalizedCode,
+        name: input.name,
+        type: input.type,
+        parentId: input.parentId || null,
+      },
+      allUnits
+    );
     const actor = currentActorInfo();
-    const created: OrgUnit = { ...input, code: normalizedCode, id: `org-${Date.now()}` };
+    const created: OrgUnit = {
+      ...input,
+      code: normalizedCode,
+      name: input.name.trim(),
+      parentId: input.parentId || null,
+      id: `org-${Date.now()}`,
+    };
     mockDb.update((draft) => {
       draft.orgUnits.push(created);
     });
@@ -1162,28 +1223,28 @@ export const spmsService = {
       return normalizeOrgUnit(raw);
     }
     const allUnits = mockDb.getState().orgUnits;
-    if (patch.code) {
-      const norm = patch.code.trim().toUpperCase();
-      if (allUnits.some((u) => u.id !== unitId && u.code.toUpperCase() === norm)) {
-        throw new Error(`Duplicate unit code ${norm}.`);
-      }
-      patch.code = norm;
-    }
-    if (patch.parentId !== undefined) {
-      if (patch.parentId === unitId) {
-        throw new Error('An organizational unit cannot be its own parent.');
-      }
-      const byId = new Map(allUnits.map((u) => [u.id, u]));
-      let cur: string | null = patch.parentId;
-      while (cur) {
-        if (cur === unitId) throw new Error('Circular organizational hierarchy detected.');
-        cur = byId.get(cur)?.parentId || null;
-      }
-    }
+    const existing = allUnits.find((u) => u.id === unitId);
+    if (!existing) throw new Error('Organizational unit not found.');
+    const nextCode = (patch.code ?? existing.code).trim().toUpperCase();
+    const nextName = (patch.name ?? existing.name).trim();
+    const nextType = patch.type ?? existing.type;
+    const nextParentId = patch.parentId !== undefined ? patch.parentId : existing.parentId;
+    validateMockOrgUnitPlacement(
+      { code: nextCode, name: nextName, type: nextType, parentId: nextParentId },
+      allUnits,
+      unitId
+    );
+    const normalizedPatch: Partial<Omit<OrgUnit, 'id'>> = {
+      ...patch,
+      code: nextCode,
+      name: nextName,
+      type: nextType,
+      parentId: nextParentId,
+    };
     const actor = currentActorInfo();
     mockDb.update((draft) => {
       const target = draft.orgUnits.find((u) => u.id === unitId);
-      if (target) Object.assign(target, patch);
+      if (target) Object.assign(target, normalizedPatch);
     });
     mockDb.addAuditLog({
       actorName: actor.name,
@@ -1191,7 +1252,7 @@ export const spmsService = {
       action: 'ORG_UNIT_UPDATED',
       entityType: 'OrgUnit',
       entityId: unitId,
-      summary: `Updated organizational unit ${patch.code || unitId}.`,
+      summary: `Updated organizational unit ${normalizedPatch.code || unitId}.`,
       ipAddress: '127.0.0.1',
       severity: 'info',
     });

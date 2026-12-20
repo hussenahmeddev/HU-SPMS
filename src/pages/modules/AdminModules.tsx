@@ -1077,6 +1077,84 @@ export const RolesPermissionsWorkspace: React.FC<{
 // =========================================================================
 // 3. ORGANIZATIONAL STRUCTURE WORKSPACE
 // =========================================================================
+const ORG_UNIT_LABELS: Record<OrgUnit['type'], { singular: string; plural: string }> = {
+  university: { singular: 'University', plural: 'University' },
+  college: { singular: 'College', plural: 'Colleges' },
+  directorate: { singular: 'Directorate', plural: 'Directorates' },
+  department: { singular: 'Department', plural: 'Departments' },
+  office: { singular: 'Office', plural: 'Offices' },
+};
+
+// Valid parent -> child placement rules used by the UI and mirrored by the backend.
+const VALID_ORG_PARENT_TYPES: Record<OrgUnit['type'], OrgUnit['type'][]> = {
+  university: [],
+  college: ['university'],
+  directorate: ['university'],
+  department: ['college', 'directorate'],
+  office: ['university', 'college', 'directorate', 'department'],
+};
+
+function collectOrgDescendantIds(units: OrgUnit[], rootId: string): Set<string> {
+  const childrenByParent = new Map<string, OrgUnit[]>();
+  units.forEach((unit) => {
+    if (!unit.parentId) return;
+    const list = childrenByParent.get(unit.parentId) || [];
+    list.push(unit);
+    childrenByParent.set(unit.parentId, list);
+  });
+  const descendants = new Set<string>();
+  const stack = [...(childrenByParent.get(rootId) || [])];
+  while (stack.length) {
+    const node = stack.pop() as OrgUnit;
+    if (descendants.has(node.id)) continue;
+    descendants.add(node.id);
+    stack.push(...(childrenByParent.get(node.id) || []));
+  }
+  return descendants;
+}
+
+function validateOrgUnitPlacement(
+  input: { code: string; name: string; type: OrgUnit['type']; parentId: string | null },
+  units: OrgUnit[],
+  editingId?: string
+): string | null {
+  const code = input.code.trim().toUpperCase();
+  const name = input.name.trim();
+  if (!code) return 'Unit code is required.';
+  if (!name) return 'Unit name is required.';
+  if (units.some((u) => u.id !== editingId && u.code.toUpperCase() === code)) {
+    return `Organizational unit code ${code} already exists.`;
+  }
+
+  if (input.type === 'university') {
+    if (units.some((u) => u.id !== editingId && u.type === 'university')) {
+      return 'A university root already exists. Only one university root is allowed.';
+    }
+    if (input.parentId) return 'The university is the root unit and cannot have a parent.';
+    return null;
+  }
+
+  if (editingId && input.parentId === editingId) {
+    return 'An organizational unit cannot be its own parent.';
+  }
+
+  const allowedParents = VALID_ORG_PARENT_TYPES[input.type]
+    .map((t) => ORG_UNIT_LABELS[t].singular.toLowerCase())
+    .join(' or ');
+  if (!input.parentId) {
+    return `Select a parent unit (${allowedParents}) for this ${ORG_UNIT_LABELS[input.type].singular.toLowerCase()}.`;
+  }
+  const parent = units.find((u) => u.id === input.parentId);
+  if (!parent) return 'Selected parent unit no longer exists.';
+  if (editingId && collectOrgDescendantIds(units, editingId).has(parent.id)) {
+    return 'Cannot move a unit under one of its own descendant units.';
+  }
+  if (!VALID_ORG_PARENT_TYPES[input.type].includes(parent.type)) {
+    return `A ${ORG_UNIT_LABELS[input.type].singular.toLowerCase()} cannot be placed under a ${ORG_UNIT_LABELS[parent.type].singular.toLowerCase()}. Allowed parents: ${allowedParents}.`;
+  }
+  return null;
+}
+
 export const OrgStructureWorkspace: React.FC<{
   unitType?: OrgUnit['type'] | 'all';
 }> = ({ unitType = 'all' }) => {
@@ -1085,25 +1163,43 @@ export const OrgStructureWorkspace: React.FC<{
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
-  const [viewMode, setViewMode] = useState<'table' | 'tree'>(unitType === 'all' ? 'tree' : 'table');
+  const isUniversityScope = unitType === 'university' || unitType === 'all';
+  const isTypeLocked = unitType !== 'university' && unitType !== 'all';
+  const defaultCreateType: OrgUnit['type'] = isTypeLocked ? (unitType as OrgUnit['type']) : 'college';
+
+  const [viewMode, setViewMode] = useState<'table' | 'tree'>(isUniversityScope ? 'tree' : 'table');
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<OrgUnit | null>(null);
   const [detailTarget, setDetailTarget] = useState<OrgUnit | null>(null);
   const [toggleTarget, setToggleTarget] = useState<OrgUnit | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [treeStatus, setTreeStatus] = useState<'all' | 'active' | 'inactive'>('all');
 
   const [formState, setFormState] = useState({
     code: '',
     name: '',
-    type: (unitType === 'all' ? 'college' : unitType) as OrgUnit['type'],
+    type: defaultCreateType as OrgUnit['type'],
     parentId: '',
     headName: '',
     staffCount: 25,
   });
 
+  const allUnits = store?.orgUnits ?? [];
+
   useEffect(() => {
-    setFormState((prev) => ({ ...prev, type: unitType === 'all' ? 'college' : unitType }));
-  }, [unitType]);
+    setViewMode(isUniversityScope ? 'tree' : 'table');
+    setSearchQuery('');
+    setTreeStatus('all');
+    setCreateOpen(false);
+    setEditTarget(null);
+    setDetailTarget(null);
+    setToggleTarget(null);
+    setFormState((prev) => ({
+      ...prev,
+      type: isTypeLocked ? (unitType as OrgUnit['type']) : 'college',
+      parentId: '',
+    }));
+  }, [unitType, isUniversityScope, isTypeLocked]);
 
   useEffect(() => {
     if (editTarget) {
@@ -1118,16 +1214,37 @@ export const OrgStructureWorkspace: React.FC<{
     }
   }, [editTarget]);
 
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, OrgUnit[]>();
+    allUnits.forEach((unit) => {
+      const key = unit.parentId || '__root__';
+      const list = map.get(key) || [];
+      list.push(unit);
+      map.set(key, list);
+    });
+    return map;
+  }, [allUnits]);
+
+  const parentOptions = useMemo(() => {
+    const blocked = editTarget ? collectOrgDescendantIds(allUnits, editTarget.id) : new Set<string>();
+    return allUnits.filter(
+      (unit) =>
+        VALID_ORG_PARENT_TYPES[formState.type].includes(unit.type) &&
+        unit.id !== editTarget?.id &&
+        !blocked.has(unit.id)
+    );
+  }, [allUnits, formState.type, editTarget]);
+
   if (isLoading || !store) return <DashboardSkeleton />;
 
+  const query = searchQuery.trim().toLowerCase();
   const units = store.orgUnits.filter((u) => {
     if (unitType !== 'all' && u.type !== unitType) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
+    if (query) {
       return (
-        u.name.toLowerCase().includes(q) ||
-        u.code.toLowerCase().includes(q) ||
-        u.headName.toLowerCase().includes(q)
+        u.name.toLowerCase().includes(query) ||
+        u.code.toLowerCase().includes(query) ||
+        (u.headName || '').toLowerCase().includes(query)
       );
     }
     return true;
@@ -1135,13 +1252,39 @@ export const OrgStructureWorkspace: React.FC<{
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
 
+  const defaultParentFor = (type: OrgUnit['type']): string => {
+    const allowed = VALID_ORG_PARENT_TYPES[type];
+    if (!allowed.length) return '';
+    for (const parentType of allowed) {
+      const match = allUnits.find((u) => u.type === parentType && u.status === 'active');
+      if (match) return match.id;
+    }
+    return '';
+  };
+
+  const handleFormTypeChange = (nextType: OrgUnit['type']) => {
+    setFormState((prev) => {
+      const currentParent = allUnits.find((u) => u.id === prev.parentId);
+      const parentStillValid =
+        currentParent && VALID_ORG_PARENT_TYPES[nextType].includes(currentParent.type);
+      return {
+        ...prev,
+        type: nextType,
+        parentId: parentStillValid ? prev.parentId : defaultParentFor(nextType),
+      };
+    });
+  };
+
   const openCreateModal = () => {
-    const defaultParent = store.orgUnits.find((o) => o.type === 'university')?.id || '';
+    const createType: OrgUnit['type'] =
+      isUniversityScope && !allUnits.some((u) => u.type === 'university')
+        ? 'university'
+        : defaultCreateType;
     setFormState({
       code: '',
       name: '',
-      type: unitType === 'all' ? 'college' : unitType,
-      parentId: defaultParent,
+      type: createType,
+      parentId: defaultParentFor(createType),
       headName: '',
       staffCount: 20,
     });
@@ -1150,20 +1293,37 @@ export const OrgStructureWorkspace: React.FC<{
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      await spmsService.createOrgUnit({
+    const validationError = validateOrgUnitPlacement(
+      {
         code: formState.code,
         name: formState.name,
         type: formState.type,
         parentId: formState.parentId || null,
-        headName: formState.headName || 'TBD',
+      },
+      store.orgUnits
+    );
+    if (validationError) {
+      notify({ type: 'error', title: 'Creation Blocked', message: validationError });
+      return;
+    }
+    try {
+      await spmsService.createOrgUnit({
+        code: formState.code.trim(),
+        name: formState.name.trim(),
+        type: formState.type,
+        parentId: formState.parentId || null,
+        headName: formState.headName.trim() || 'Unassigned',
         staffCount: formState.staffCount,
         status: 'active',
         performanceScore: 85,
         activePlansCount: 0,
       });
       await invalidate();
-      notify({ type: 'success', title: 'Organizational Unit Created', message: formState.name });
+      notify({
+        type: 'success',
+        title: 'Organizational Unit Created',
+        message: `${formState.name.trim()} was added to the hierarchy.`,
+      });
       setCreateOpen(false);
     } catch (err) {
       notify({
@@ -1177,17 +1337,31 @@ export const OrgStructureWorkspace: React.FC<{
   const handleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
-    try {
-      await spmsService.updateOrgUnit(editTarget.id, {
+    const validationError = validateOrgUnitPlacement(
+      {
         code: formState.code,
         name: formState.name,
         type: formState.type,
         parentId: formState.parentId || null,
-        headName: formState.headName,
+      },
+      store.orgUnits,
+      editTarget.id
+    );
+    if (validationError) {
+      notify({ type: 'error', title: 'Update Blocked', message: validationError });
+      return;
+    }
+    try {
+      await spmsService.updateOrgUnit(editTarget.id, {
+        code: formState.code.trim(),
+        name: formState.name.trim(),
+        type: formState.type,
+        parentId: formState.parentId || null,
+        headName: formState.headName.trim(),
         staffCount: formState.staffCount,
       });
       await invalidate();
-      notify({ type: 'success', title: 'Unit Updated', message: `Saved changes for ${formState.name}.` });
+      notify({ type: 'success', title: 'Unit Updated', message: `Saved changes for ${formState.name.trim()}.` });
       setEditTarget(null);
     } catch (err) {
       notify({
@@ -1198,59 +1372,115 @@ export const OrgStructureWorkspace: React.FC<{
     }
   };
 
+  const handleToggleStatus = async () => {
+    if (!toggleTarget) return;
+    const next = toggleTarget.status === 'active' ? 'inactive' : 'active';
+    try {
+      await spmsService.updateOrgUnit(toggleTarget.id, { status: next });
+      await invalidate();
+      notify({
+        type: 'success',
+        title: 'Unit Updated',
+        message: `${toggleTarget.name} is now ${next}. Historical records remain linked to this unit.`,
+      });
+      setToggleTarget(null);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Status Change Blocked',
+        message: err instanceof Error ? err.message : 'Unable to change unit status.',
+      });
+    }
+  };
+
   const unitById = new Map(store.orgUnits.map((u) => [u.id, u]));
 
-  const renderTree = (parentId: string | null, depth = 0): React.ReactNode => {
-    const children = store.orgUnits.filter((u) => (u.parentId || null) === parentId);
-    if (!children.length) return null;
+  const hierarchyPath = (unit: OrgUnit): string => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    let cursor: OrgUnit | undefined = unit;
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      names.unshift(cursor.name);
+      cursor = cursor.parentId ? unitById.get(cursor.parentId) : undefined;
+    }
+    return names.join(' → ');
+  };
+
+  const matchesTreeFilters = (node: OrgUnit): boolean => {
+    if (treeStatus !== 'all' && node.status !== treeStatus) return false;
+    if (!query) return true;
     return (
-      <div className={depth > 0 ? 'ml-6 border-l border-slate-200 pl-4 space-y-2 mt-2' : 'space-y-3'}>
-        {children.map((node) => {
-          const matchesSearch =
-            !searchQuery ||
-            node.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            node.code.toLowerCase().includes(searchQuery.toLowerCase());
+      node.name.toLowerCase().includes(query) ||
+      node.code.toLowerCase().includes(query) ||
+      (node.headName || '').toLowerCase().includes(query)
+    );
+  };
+
+  const subtreeHasMatch = (node: OrgUnit): boolean => {
+    if (matchesTreeFilters(node)) return true;
+    return (childrenByParent.get(node.id) || []).some((child) => subtreeHasMatch(child));
+  };
+
+  const treeRoots =
+    unitType === 'all'
+      ? store.orgUnits.filter((u) => !u.parentId)
+      : store.orgUnits.filter((u) => u.type === unitType);
+
+  const renderTree = (roots: OrgUnit[], depth = 0): React.ReactNode => {
+    if (!roots.length) return null;
+    return (
+      <div className={depth > 0 ? 'ml-5 mt-2 space-y-2 border-l border-slate-200 pl-4' : 'space-y-3'}>
+        {roots.map((node) => {
+          if (!subtreeHasMatch(node)) return null;
+          const isDirectMatch = matchesTreeFilters(node);
+          const childNodes = childrenByParent.get(node.id) || [];
           return (
             <div key={node.id}>
-              {matchesSearch && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-xs">
-                  <div className="flex items-center gap-2.5">
-                    <GitBranch className="h-4 w-4 text-[#1166A5]" />
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-[#12324D]">
-                          {node.code}
-                        </span>
-                        <span className="text-sm font-bold text-[#12324D]">{node.name}</span>
-                        <StatusBadge status={node.type} />
-                        <StatusBadge status={node.status} />
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-[#64748B]">
-                        Head: {node.headName || 'Unassigned'} · {node.staffCount} staff
-                      </p>
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-xs ${
+                  isDirectMatch ? '' : 'opacity-60'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <GitBranch className="h-4 w-4 text-[#1166A5]" />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-[#12324D]">
+                        {node.code}
+                      </span>
+                      <span className="text-sm font-bold text-[#12324D]">{node.name}</span>
+                      <StatusBadge status={node.type} />
+                      <StatusBadge status={node.status} />
                     </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setDetailTarget(node)}
-                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
-                    >
-                      Details
-                    </button>
-                    {canUpdate('org_units') && (
-                      <button
-                        type="button"
-                        onClick={() => setEditTarget(node)}
-                        className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
-                      >
-                        Edit / Move
-                      </button>
-                    )}
+                    <p className="mt-0.5 text-[11px] text-[#64748B]">
+                      Head: {node.headName || 'Unassigned'} · {node.staffCount} staff
+                      {childNodes.length > 0
+                        ? ` · ${childNodes.length} direct sub-unit${childNodes.length === 1 ? '' : 's'}`
+                        : ''}
+                    </p>
                   </div>
                 </div>
-              )}
-              {renderTree(node.id, depth + 1)}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDetailTarget(node)}
+                    className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    Details
+                  </button>
+                  {canUpdate('org_units') && (
+                    <button
+                      type="button"
+                      onClick={() => setEditTarget(node)}
+                      className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
+                    >
+                      Edit / Move
+                    </button>
+                  )}
+                </div>
+              </div>
+              {renderTree(childNodes, depth + 1)}
             </div>
           );
         })}
@@ -1325,10 +1555,13 @@ export const OrgStructureWorkspace: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[#12324D]">
-            Organizational Hierarchy — {unitType === 'all' ? 'University Structure' : `${unitType.toUpperCase()}S`}
+            Organizational Hierarchy —{' '}
+            {isUniversityScope ? 'University Structure' : ORG_UNIT_LABELS[unitType as OrgUnit['type']].plural}
           </h2>
           <p className="text-xs text-[#64748B]">
-            University, Colleges, Directorates, Departments & Administrative Offices with parent-child validation.
+            {isUniversityScope
+              ? 'Complete university hierarchy — University, Colleges, Directorates, Departments & Offices with parent-child validation.'
+              : `Manage ${ORG_UNIT_LABELS[unitType as OrgUnit['type']].plural.toLowerCase()} only. Parent units and subordinate units are shown inside the hierarchy tree for context.`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1363,16 +1596,38 @@ export const OrgStructureWorkspace: React.FC<{
 
       {viewMode === 'tree' ? (
         <div className="space-y-4 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-5">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter organizational tree by name, code, or unit head..."
               className="w-full max-w-md rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs"
             />
-            <span className="text-xs font-semibold text-[#64748B]">{store.orgUnits.length} total units</span>
+            <div className="flex items-center gap-2">
+              <select
+                value={treeStatus}
+                onChange={(e) => setTreeStatus(e.target.value as 'all' | 'active' | 'inactive')}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D]"
+                aria-label="Filter tree by status"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active Only</option>
+                <option value="inactive">Inactive Only</option>
+              </select>
+              <span className="text-xs font-semibold text-[#64748B]">
+                {isUniversityScope
+                  ? `${store.orgUnits.length} total units`
+                  : `${units.length} ${ORG_UNIT_LABELS[unitType as OrgUnit['type']].plural.toLowerCase()}`}
+              </span>
+            </div>
           </div>
-          {renderTree(null)}
+          {treeRoots.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-[#64748B]">
+              No {isUniversityScope ? 'organizational units' : ORG_UNIT_LABELS[unitType as OrgUnit['type']].plural.toLowerCase()} have been configured yet. Use “Add Organizational Unit” to create the first one.
+            </div>
+          ) : (
+            renderTree(treeRoots)
+          )}
         </div>
       ) : (
         <DataTable
@@ -1421,15 +1676,25 @@ export const OrgStructureWorkspace: React.FC<{
               <label className="mb-1 block text-xs font-semibold">Unit Type *</label>
               <select
                 value={formState.type}
-                onChange={(e) => setFormState({ ...formState, type: e.target.value as OrgUnit['type'] })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                disabled={isTypeLocked || Boolean(editTarget)}
+                onChange={(e) => handleFormTypeChange(e.target.value as OrgUnit['type'])}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
               >
-                <option value="university">University</option>
+                <option value="university" disabled={store.orgUnits.some((u) => u.type === 'university')}>
+                  University
+                </option>
                 <option value="college">College</option>
                 <option value="directorate">Directorate</option>
                 <option value="department">Department</option>
                 <option value="office">Office</option>
               </select>
+              <p className="mt-1 text-[10px] text-[#64748B]">
+                {isTypeLocked
+                  ? `Creating ${ORG_UNIT_LABELS[formState.type].plural.toLowerCase()} from this submenu.`
+                  : editTarget
+                    ? 'Unit type is fixed after creation to protect reporting history.'
+                    : 'Choose the level of the new unit.'}
+              </p>
             </div>
           </div>
           <div>
@@ -1443,31 +1708,57 @@ export const OrgStructureWorkspace: React.FC<{
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Parent Organizational Unit</label>
+            <label className="mb-1 block text-xs font-semibold">
+              Parent Organizational Unit {formState.type !== 'university' ? '*' : ''}
+            </label>
             <select
               value={formState.parentId}
+              required={formState.type !== 'university'}
               onChange={(e) => setFormState({ ...formState, parentId: e.target.value })}
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
             >
-              <option value="">None (Root Level)</option>
-              {store.orgUnits
-                .filter((u) => u.id !== editTarget?.id)
-                .map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.code} — {u.name}
-                  </option>
-                ))}
+              {formState.type === 'university' ? (
+                <option value="">None (University root)</option>
+              ) : (
+                <>
+                  {!formState.parentId && <option value="">Select a valid parent unit...</option>}
+                  {parentOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      [{ORG_UNIT_LABELS[u.type].singular}] {u.code} — {u.name}
+                      {u.status === 'inactive' ? ' (inactive)' : ''}
+                    </option>
+                  ))}
+                </>
+              )}
             </select>
+            <p className="mt-1 text-[10px] text-[#64748B]">
+              {formState.type === 'university'
+                ? 'The university is the root unit and cannot have a parent.'
+                : `Allowed parent type: ${VALID_ORG_PARENT_TYPES[formState.type]
+                    .map((t) => ORG_UNIT_LABELS[t].singular)
+                    .join(' or ')}. A unit cannot be moved under itself or one of its own descendants.`}
+            </p>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Assigned Unit Head</label>
               <input
+                list="org-unit-head-options"
                 value={formState.headName}
                 onChange={(e) => setFormState({ ...formState, headName: e.target.value })}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 placeholder="Dr. / Ato Name"
               />
+              <datalist id="org-unit-head-options">
+                {store.users.map((u) => (
+                  <option key={u.id} value={u.fullName}>
+                    {u.title || ACTOR_ROLES[u.role].label} · {u.email}
+                  </option>
+                ))}
+              </datalist>
+              <p className="mt-1 text-[10px] text-[#64748B]">
+                Choose an existing account or type the name of the responsible head.
+              </p>
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Staff Count</label>
@@ -1508,6 +1799,16 @@ export const OrgStructureWorkspace: React.FC<{
         {detailTarget && (
           <div className="space-y-4 text-xs">
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
+              <div className="col-span-2">
+                <span className="text-[#64748B]">Hierarchy Path</span>
+                <p className="mt-0.5 font-semibold text-[#12324D]">{hierarchyPath(detailTarget)}</p>
+              </div>
+              <div>
+                <span className="text-[#64748B]">Unit Type</span>
+                <div className="mt-0.5">
+                  <StatusBadge status={detailTarget.type} />
+                </div>
+              </div>
               <div>
                 <span className="text-[#64748B]">Parent Unit</span>
                 <p className="font-semibold text-[#12324D]">
@@ -1530,7 +1831,7 @@ export const OrgStructureWorkspace: React.FC<{
               </div>
             </div>
             <div>
-              <h4 className="mb-2 font-bold text-[#12324D]">Subordinate Units</h4>
+              <h4 className="mb-2 font-bold text-[#12324D]">Direct Subordinate Units</h4>
               {store.orgUnits.filter((u) => u.parentId === detailTarget.id).length === 0 ? (
                 <p className="text-[#64748B]">No child units assigned.</p>
               ) : (
@@ -1540,9 +1841,15 @@ export const OrgStructureWorkspace: React.FC<{
                     .map((c) => (
                       <div key={c.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2">
                         <span className="font-semibold text-[#12324D]">
-                          {c.code} — {c.name}
+                          <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-[#64748B]">
+                            {c.code}
+                          </span>
+                          {c.name}
                         </span>
-                        <StatusBadge status={c.status} />
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge status={c.type} />
+                          <StatusBadge status={c.status} />
+                        </div>
                       </div>
                     ))}
                 </div>
@@ -1567,6 +1874,37 @@ export const OrgStructureWorkspace: React.FC<{
                 </div>
               )}
             </div>
+            {canUpdate('org_units') && (
+              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+                {detailTarget.type !== 'university' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailTarget(null);
+                      setToggleTarget(detailTarget);
+                    }}
+                    className={`rounded-xl px-3.5 py-2 text-xs font-semibold ${
+                      detailTarget.status === 'active'
+                        ? 'bg-rose-50 text-[#DC4652] hover:bg-rose-100'
+                        : 'bg-emerald-50 text-[#16A36A] hover:bg-emerald-100'
+                    }`}
+                  >
+                    {detailTarget.status === 'active' ? 'Deactivate Unit' : 'Activate Unit'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailTarget(null);
+                    setEditTarget(detailTarget);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  Edit / Move Unit
+                </button>
+              </div>
+            )}
           </div>
         )}
       </Modal>
@@ -1575,16 +1913,9 @@ export const OrgStructureWorkspace: React.FC<{
         open={Boolean(toggleTarget)}
         onClose={() => setToggleTarget(null)}
         title={toggleTarget?.status === 'active' ? 'Deactivate Organizational Unit' : 'Activate Organizational Unit'}
-        message={`Confirm ${toggleTarget?.status === 'active' ? 'deactivating' : 'activating'} ${toggleTarget?.name}? Historical reports remain preserved.`}
+        message={`Confirm ${toggleTarget?.status === 'active' ? 'deactivating' : 'activating'} ${toggleTarget?.name}? The unit and its historical reporting references are preserved.`}
         variant={toggleTarget?.status === 'active' ? 'danger' : 'primary'}
-        onConfirm={async () => {
-          if (!toggleTarget) return;
-          const next = toggleTarget.status === 'active' ? 'inactive' : 'active';
-          await spmsService.updateOrgUnit(toggleTarget.id, { status: next });
-          await invalidate();
-          notify({ type: 'success', title: 'Unit Updated', message: `${toggleTarget.name} is now ${next}.` });
-          setToggleTarget(null);
-        }}
+        onConfirm={handleToggleStatus}
       />
     </div>
   );
