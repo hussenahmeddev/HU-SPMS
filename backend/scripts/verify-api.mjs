@@ -19,7 +19,7 @@ async function waitForServer(maxWaitMs = 20000) {
 }
 
 async function run() {
-  const proc = spawn('node', ['-r', './register-paths.cjs', 'dist/main'], {
+  const proc = spawn('node', ['-r', './register-paths.cjs', 'dist-server/main'], {
     env: { ...process.env, PORT: String(PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

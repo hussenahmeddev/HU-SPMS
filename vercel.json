@@ -14,9 +14,7 @@
     "backend": {
       "root": "backend",
       "framework": "nestjs",
-      "buildCommand": "npm run build",
-      "outputDirectory": "dist",
-      "entrypoint": "src/index.ts"
+      "entrypoint": "src/main.ts"
     }
   },
   "rewrites": [
