@@ -59,11 +59,16 @@ export const DonorProjectsWorkspace: React.FC<{
   const { data: store, isLoading, error, refetch } = useSpmsData();
   const { user, canCreate, canUpdate } = useAuth();
   const { notify } = useToast();
+  const queryClient = useQueryClient();
 
   const [projectModal, setProjectModal] = useState(mode === 'register');
   const [donorModal, setDonorModal] = useState(mode === 'add-donor');
   const [expModalProject, setExpModalProject] = useState<DonorProject | null>(null);
   const [physModalProject, setPhysModalProject] = useState<DonorProject | null>(null);
+  const [projectSaving, setProjectSaving] = useState(false);
+  const [donorSaving, setDonorSaving] = useState(false);
+  const [expSaving, setExpSaving] = useState(false);
+  const [physSaving, setPhysSaving] = useState(false);
 
   // Project form state
   const [pCode, setPCode] = useState('DP-2026-05');
@@ -95,8 +100,8 @@ export const DonorProjectsWorkspace: React.FC<{
   const [physPct, setPhysPct] = useState(75);
   const [physMilestones, setPhysMilestones] = useState(8);
 
-  if (isLoading || !store) return <DashboardSkeleton />;
   if (error) return <ErrorState message="Failed to load donor projects." onRetry={() => refetch()} />;
+  if (isLoading || !store) return <DashboardSkeleton />;
 
   const projects = store.donorProjects.filter((p) => {
     if (mode === 'risks') {
@@ -250,31 +255,44 @@ export const DonorProjectsWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            const donor = store.donors.find((d) => d.id === pDonorId);
-            const unit = store.orgUnits.find((u) => u.id === pUnitId);
-            await spmsService.createDonorProject({
-              code: pCode,
-              title: pTitle,
-              donorId: pDonorId,
-              donorName: donor?.name || 'Donor Partner',
-              orgUnitId: pUnitId,
-              orgUnitName: unit?.name || 'Haramaya University',
-              coordinatorName: user?.fullName || 'Donor Coordinator',
-              status: 'active',
-              approvedBudgetEtb: pBudget,
-              allocatedBudgetEtb: pBudget,
-              expenditureEtb: 0,
-              physicalTargetPercent: 25,
-              physicalActualPercent: 0,
-              startDate: '2026-12-01',
-              endDate: '2028-12-01',
-              milestonesCompleted: 0,
-              totalMilestones: 8,
-              deliverablesSummary: 'Newly registered donor project awaiting Q3 milestone baseline.',
-            });
-            notify({ type: 'success', title: 'Project Registered', message: pTitle });
-            setPTitle('');
-            setProjectModal(false);
+            if (projectSaving) return;
+            setProjectSaving(true);
+            try {
+              const donor = store.donors.find((d) => d.id === pDonorId);
+              const unit = store.orgUnits.find((u) => u.id === pUnitId);
+              await spmsService.createDonorProject({
+                code: pCode.trim(),
+                title: pTitle.trim(),
+                donorId: pDonorId,
+                donorName: donor?.name || 'Donor Partner',
+                orgUnitId: pUnitId,
+                orgUnitName: unit?.name || 'Haramaya University',
+                coordinatorName: user?.fullName || 'Donor Coordinator',
+                status: 'active',
+                approvedBudgetEtb: Math.max(0, Number(pBudget) || 0),
+                allocatedBudgetEtb: Math.max(0, Number(pBudget) || 0),
+                expenditureEtb: 0,
+                physicalTargetPercent: 25,
+                physicalActualPercent: 0,
+                startDate: '2026-12-01',
+                endDate: '2028-12-01',
+                milestonesCompleted: 0,
+                totalMilestones: 8,
+                deliverablesSummary: 'Newly registered donor project awaiting Q3 milestone baseline.',
+              });
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Project Registered', message: pTitle });
+              setPTitle('');
+              setProjectModal(false);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Register Project',
+                message: err instanceof Error ? err.message : 'Check the project details and try again.',
+              });
+            } finally {
+              setProjectSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -308,7 +326,9 @@ export const DonorProjectsWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setProjectModal(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Register Project</button>
+            <button type="submit" disabled={projectSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {projectSaving ? 'Registering...' : 'Register Project'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -318,19 +338,33 @@ export const DonorProjectsWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await spmsService.createDonor({
-              name: dName,
-              code: dCode,
-              country: dCountry || 'International',
-              contactPerson: dContact || 'Program Officer',
-              email: dEmail || 'grants@partner.org',
-              focusArea: 'Research & Academic Capacity Building',
-              totalCommittedEtb: 20000000,
-              activeProjectsCount: 0,
-            });
-            notify({ type: 'success', title: 'Donor Partner Added', message: dName });
-            setDName('');
-            setDonorModal(false);
+            if (donorSaving) return;
+            setDonorSaving(true);
+            try {
+              await spmsService.createDonor({
+                name: dName.trim(),
+                code: dCode.trim(),
+                country: dCountry.trim() || 'International',
+                contactPerson: dContact.trim() || 'Program Officer',
+                email: dEmail.trim() || 'grants@partner.org',
+                focusArea: 'Research & Academic Capacity Building',
+                totalCommittedEtb: 20000000,
+                activeProjectsCount: 0,
+              });
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Donor Partner Added', message: dName });
+              setDName('');
+              setDCode('');
+              setDonorModal(false);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Add Donor',
+                message: err instanceof Error ? err.message : 'Check the donor details and try again.',
+              });
+            } finally {
+              setDonorSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -358,7 +392,9 @@ export const DonorProjectsWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setDonorModal(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Donor</button>
+            <button type="submit" disabled={donorSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {donorSaving ? 'Saving...' : 'Save Donor'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -368,19 +404,36 @@ export const DonorProjectsWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!expModalProject) return;
-            await spmsService.recordDonorExpenditure({
-              projectId: expModalProject.id,
-              periodLabel: 'FY 2026/27 Q2',
-              category: expCategory,
-              amountEtb: Number(expAmount),
-              description: expDesc,
-              recordedBy: user?.fullName || 'Coordinator',
-            });
-            notify({ type: 'success', title: 'Expenditure Logged' });
-            setExpAmount('');
-            setExpDesc('');
-            setExpModalProject(null);
+            if (!expModalProject || expSaving) return;
+            const amount = Number(expAmount);
+            if (!Number.isFinite(amount) || amount <= 0) {
+              notify({ type: 'error', title: 'Invalid Amount', message: 'Enter an expenditure amount greater than zero.' });
+              return;
+            }
+            setExpSaving(true);
+            try {
+              await spmsService.recordDonorExpenditure({
+                projectId: expModalProject.id,
+                periodLabel: 'FY 2026/27 Q2',
+                category: expCategory.trim() || 'General',
+                amountEtb: amount,
+                description: expDesc.trim(),
+                recordedBy: user?.fullName || 'Coordinator',
+              });
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Expenditure Logged' });
+              setExpAmount('');
+              setExpDesc('');
+              setExpModalProject(null);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Log Expenditure',
+                message: err instanceof Error ? err.message : 'Check the amount and try again.',
+              });
+            } finally {
+              setExpSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -398,7 +451,9 @@ export const DonorProjectsWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setExpModalProject(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Expenditure</button>
+            <button type="submit" disabled={expSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {expSaving ? 'Saving...' : 'Save Expenditure'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -408,10 +463,27 @@ export const DonorProjectsWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!physModalProject) return;
-            await spmsService.updateProjectPhysicalProgress(physModalProject.id, physPct, physMilestones);
-            notify({ type: 'success', title: 'Physical Progress Updated' });
-            setPhysModalProject(null);
+            if (!physModalProject || physSaving) return;
+            const pct = Math.min(100, Math.max(0, Number(physPct) || 0));
+            const milestones = Math.min(
+              physModalProject.totalMilestones,
+              Math.max(0, Math.round(Number(physMilestones) || 0))
+            );
+            setPhysSaving(true);
+            try {
+              await spmsService.updateProjectPhysicalProgress(physModalProject.id, pct, milestones);
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Physical Progress Updated' });
+              setPhysModalProject(null);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Update Progress',
+                message: err instanceof Error ? err.message : 'Check the progress values and try again.',
+              });
+            } finally {
+              setPhysSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -425,7 +497,9 @@ export const DonorProjectsWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setPhysModalProject(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#16A36A] px-4 py-2 text-xs font-semibold text-white">Update Physical %</button>
+            <button type="submit" disabled={physSaving} className="rounded-xl bg-[#16A36A] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {physSaving ? 'Updating...' : 'Update Physical %'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -451,10 +525,14 @@ export const AuditWorkspace: React.FC<{
     | 'logins'
     | 'security';
 }> = ({ mode = 'findings' }) => {
-  const { data: store, isLoading, refetch } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
   const { user, canCreate, canApprove } = useAuth();
   const { notify } = useToast();
+  const queryClient = useQueryClient();
   const [findingModal, setFindingModal] = useState(mode === 'create-finding');
+  const [findingSaving, setFindingSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [verifyBusyId, setVerifyBusyId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [orgUnitId, setOrgUnitId] = useState('');
   const [severity, setSeverity] = useState<AuditFinding['severity']>('high');
@@ -476,12 +554,30 @@ export const AuditWorkspace: React.FC<{
   const [inspectedLog, setInspectedLog] = useState<AuditTrailEntry | null>(null);
   const [inspectedSecurity, setInspectedSecurity] = useState<SecurityEventEntry | null>(null);
 
-  const { data: securityEvents = [], refetch: refetchSecurity } = useQuery({
+  const {
+    data: securityEvents = [],
+    refetch: refetchSecurity,
+    isLoading: securityLoading,
+    isError: securityError,
+  } = useQuery({
     queryKey: ['admin-security-events'],
     queryFn: () => spmsService.getSecurityEvents(),
     enabled: mode === 'security' || mode === 'logs' || mode === 'trail',
   });
 
+  const refreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([refetch(), refetchSecurity()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  if (error) {
+    return <ErrorState message="Unable to load audit and evaluation records." onRetry={() => refetch()} />;
+  }
   if (isLoading || !store) return <DashboardSkeleton />;
 
   if (mode === 'trail' || mode === 'logs') {
@@ -547,11 +643,12 @@ export const AuditWorkspace: React.FC<{
           </div>
           <button
             type="button"
-            onClick={() => refetch()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+            disabled={refreshing}
+            onClick={() => refreshAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50 disabled:opacity-60"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Refresh Logs
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Refreshing...' : 'Refresh Logs'}
           </button>
         </div>
 
@@ -726,21 +823,33 @@ export const AuditWorkspace: React.FC<{
             </select>
             <button
               type="button"
-              onClick={() => refetchSecurity()}
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#12324D]"
+              disabled={refreshing}
+              onClick={() => refreshAll()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#12324D] disabled:opacity-60"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              {refreshing ? 'Refreshing...' : 'Refresh'}
             </button>
           </div>
         </div>
-        <DataTable
-          data={filteredSec}
-          columns={secCols}
-          rowKey={(r) => `${r.source}-${r.id}`}
-          exportFilename="hu-security-events"
-          onRowClick={(r) => setInspectedSecurity(r)}
-        />
+        {securityError ? (
+          <ErrorState
+            message="Unable to load security events and policy alerts."
+            onRetry={() => refetchSecurity()}
+          />
+        ) : securityLoading ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-[#64748B]">
+            Loading security events...
+          </div>
+        ) : (
+          <DataTable
+            data={filteredSec}
+            columns={secCols}
+            rowKey={(r) => `${r.source}-${r.id}`}
+            exportFilename="hu-security-events"
+            onRowClick={(r) => setInspectedSecurity(r)}
+          />
+        )}
         <Modal
           open={Boolean(inspectedSecurity)}
           onClose={() => setInspectedSecurity(null)}
@@ -786,13 +895,27 @@ export const AuditWorkspace: React.FC<{
           canApprove('corrective_actions') && r.status !== 'verified' ? (
             <button
               type="button"
+              disabled={Boolean(verifyBusyId)}
               onClick={async () => {
-                await spmsService.updateCorrectiveActionStatus(r.id, 'verified', 'Verified by Internal Audit');
-                notify({ type: 'success', title: 'Corrective Action Verified & Closed' });
+                if (verifyBusyId) return;
+                setVerifyBusyId(r.id);
+                try {
+                  await spmsService.updateCorrectiveActionStatus(r.id, 'verified', 'Verified by Internal Audit');
+                  await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                  notify({ type: 'success', title: 'Corrective Action Verified & Closed', message: r.title });
+                } catch (err) {
+                  notify({
+                    type: 'error',
+                    title: 'Verification Failed',
+                    message: err instanceof Error ? err.message : 'Unable to verify corrective action.',
+                  });
+                } finally {
+                  setVerifyBusyId(null);
+                }
               }}
-              className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-[#16A36A]"
+              className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-[#16A36A] disabled:opacity-50"
             >
-              Verify & Close
+              {verifyBusyId === r.id ? 'Verifying...' : 'Verify & Close'}
             </button>
           ) : null,
       },
@@ -842,23 +965,36 @@ export const AuditWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            const unit = store.orgUnits.find((u) => u.id === orgUnitId);
-            await spmsService.createAuditFinding({
-              title,
-              orgUnitId,
-              orgUnitName: unit?.name || 'Haramaya University',
-              severity,
-              status: 'open',
-              findingType: 'compliance',
-              description,
-              recommendation,
-              auditorName: user?.fullName || 'Internal Auditor',
-            });
-            notify({ type: 'success', title: 'Audit Finding Recorded', message: title });
-            setTitle('');
-            setDescription('');
-            setRecommendation('');
-            setFindingModal(false);
+            if (findingSaving) return;
+            setFindingSaving(true);
+            try {
+              const unit = store.orgUnits.find((u) => u.id === orgUnitId);
+              await spmsService.createAuditFinding({
+                title,
+                orgUnitId,
+                orgUnitName: unit?.name || 'Haramaya University',
+                severity,
+                status: 'open',
+                findingType: 'compliance',
+                description,
+                recommendation,
+                auditorName: user?.fullName || 'Internal Auditor',
+              });
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Audit Finding Recorded', message: title });
+              setTitle('');
+              setDescription('');
+              setRecommendation('');
+              setFindingModal(false);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Log Finding',
+                message: err instanceof Error ? err.message : 'Check the finding details and try again.',
+              });
+            } finally {
+              setFindingSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -893,7 +1029,9 @@ export const AuditWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setFindingModal(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#DC4652] px-4 py-2 text-xs font-semibold text-white">Log Finding</button>
+            <button type="submit" disabled={findingSaving} className="rounded-xl bg-[#DC4652] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {findingSaving ? 'Logging...' : 'Log Finding'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -907,12 +1045,15 @@ export const AuditWorkspace: React.FC<{
 export const DecisionSupportWorkspace: React.FC<{
   mode?: 'insights' | 'trends' | 'ai-summaries' | 'history';
 }> = ({ mode = 'insights' }) => {
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
   const { user, canApprove } = useAuth();
   const { notify } = useToast();
+  const queryClient = useQueryClient();
   const [selectedDecision, setSelectedDecision] = useState<DecisionItem | null>(null);
   const [decisionNote, setDecisionNote] = useState('');
+  const [decisionSaving, setDecisionSaving] = useState(false);
 
+  if (error) return <ErrorState message="Unable to load executive decision support data." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
 
   const items = store.decisions.filter((d) => {
@@ -930,8 +1071,13 @@ export const DecisionSupportWorkspace: React.FC<{
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {items.map((item) => (
+      {items.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-xs text-[#64748B]">
+          No decision briefs match this view.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {items.map((item) => (
           <div key={item.id} className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -979,21 +1125,39 @@ export const DecisionSupportWorkspace: React.FC<{
             )}
           </div>
         ))}
-      </div>
+        </div>
+      )}
 
       <Modal open={Boolean(selectedDecision)} onClose={() => setSelectedDecision(null)} title="Record Management Decision" subtitle={selectedDecision?.title} size="md">
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!selectedDecision) return;
-            await spmsService.recordExecutiveDecision(
-              selectedDecision.id,
-              'decided',
-              decisionNote,
-              user?.fullName || 'University President'
-            );
-            notify({ type: 'success', title: 'Executive Decision Recorded', message: `Assigned to ${selectedDecision.assignedUnitName}` });
-            setSelectedDecision(null);
+            if (!selectedDecision || decisionSaving) return;
+            if (!decisionNote.trim()) {
+              notify({ type: 'error', title: 'Directive Required', message: 'Enter the executive decision directive before saving.' });
+              return;
+            }
+            setDecisionSaving(true);
+            try {
+              await spmsService.recordExecutiveDecision(
+                selectedDecision.id,
+                'decided',
+                decisionNote.trim(),
+                user?.fullName || 'University President'
+              );
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Executive Decision Recorded', message: `Assigned to ${selectedDecision.assignedUnitName}` });
+              setDecisionNote('');
+              setSelectedDecision(null);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Record Decision',
+                message: err instanceof Error ? err.message : 'Please try again.',
+              });
+            } finally {
+              setDecisionSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -1003,7 +1167,9 @@ export const DecisionSupportWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setSelectedDecision(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Decision</button>
+            <button type="submit" disabled={decisionSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {decisionSaving ? 'Saving...' : 'Save Decision'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -1017,15 +1183,85 @@ export const DecisionSupportWorkspace: React.FC<{
 export const IntegrationsWorkspace: React.FC<{
   mode?: 'overview' | 'systems' | 'api' | 'import' | 'export' | 'history' | 'logs' | 'failed';
 }> = ({ mode = 'overview' }) => {
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
+  const { canUpdate } = useAuth();
   const { notify } = useToast();
+  const queryClient = useQueryClient();
   const [configSystem, setConfigSystem] = useState<IntegrationSystem | null>(null);
   const [endpointUrl, setEndpointUrl] = useState('');
   const [notes, setNotes] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const canEdit = canUpdate('integrations');
 
+  if (error) {
+    return <ErrorState message="Unable to load institutional system integrations." onRetry={() => refetch()} />;
+  }
   if (isLoading || !store) return <DashboardSkeleton />;
 
-  const logs = store.integrationLogs.filter((l) => (mode === 'failed' ? l.status === 'failed' : true));
+  const allLogs = [...store.integrationLogs].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const failedCount = allLogs.filter((l) => l.status === 'failed').length;
+  const configuredCount = store.integrations.filter((s) => Boolean(s.endpointUrl)).length;
+  const pausedCount = store.integrations.filter((s) => s.status === 'paused').length;
+
+  const logs: IntegrationSyncLog[] =
+    mode === 'import'
+      ? allLogs.filter((l) => l.direction === 'import')
+      : mode === 'export'
+        ? allLogs.filter((l) => l.direction === 'export')
+        : mode === 'failed'
+          ? allLogs.filter((l) => l.status === 'failed')
+          : mode === 'overview'
+            ? allLogs.slice(0, 5)
+            : allLogs;
+
+  const showSystems = mode === 'overview' || mode === 'systems' || mode === 'api';
+  const showLogs = mode !== 'systems' && mode !== 'api';
+  const meta: Record<string, { title: string; subtitle: string; tableTitle: string }> = {
+    overview: {
+      title: 'Institutional System Integration Overview',
+      subtitle:
+        'Configurable adapter interfaces for HRIS, Student Information System (SIS), Financial Management (IFMIS), and LMS. Live sync requires backend API attachment (`VITE_API_BASE_URL`).',
+      tableTitle: 'Recent Synchronization Activity',
+    },
+    systems: {
+      title: 'Connected Institutional Systems & Adapters',
+      subtitle: 'Registered external systems, adapter keys, and synchronization status.',
+      tableTitle: 'Synchronization Logs',
+    },
+    api: {
+      title: 'API & Adapter Endpoint Configuration',
+      subtitle: 'Review and update backend adapter endpoint URLs for each institutional system.',
+      tableTitle: 'Synchronization Logs',
+    },
+    import: {
+      title: 'Data Import History',
+      subtitle: 'Synchronization runs that imported records from external systems into the SPMS.',
+      tableTitle: 'Import Synchronization Runs',
+    },
+    export: {
+      title: 'Data Export History',
+      subtitle: 'Synchronization runs that exported SPMS records to external systems.',
+      tableTitle: 'Export Synchronization Runs',
+    },
+    history: {
+      title: 'Integration Synchronization History',
+      subtitle: 'Complete chronological record of adapter synchronization runs.',
+      tableTitle: 'All Synchronization Runs',
+    },
+    logs: {
+      title: 'Integration Synchronization Logs',
+      subtitle: 'Detailed adapter execution logs including processed record counts and errors.',
+      tableTitle: 'Synchronization Logs',
+    },
+    failed: {
+      title: 'Failed Synchronization Attempts',
+      subtitle: 'Runs that failed due to missing endpoints, connectivity issues, or adapter errors.',
+      tableTitle: 'Failed Synchronization Runs',
+    },
+  };
+  const currentMeta = meta[mode] || meta.overview;
+
   const logCols: TableColumn<IntegrationSyncLog>[] = [
     { key: 'timestamp', header: 'Timestamp', accessor: (r) => r.timestamp.slice(0, 19).replace('T', ' ') },
     { key: 'systemName', header: 'System', accessor: (r) => r.systemName },
@@ -1034,84 +1270,183 @@ export const IntegrationsWorkspace: React.FC<{
     { key: 'errorMessage', header: 'Details / Error', accessor: (r) => r.errorMessage || `${r.recordsProcessed} records` },
   ];
 
+  const stats = [
+    { label: 'Configured Adapters', value: `${configuredCount}/${store.integrations.length}`, tone: 'text-[#1166A5]' },
+    { label: 'Paused Adapters', value: String(pausedCount), tone: 'text-[#E99A21]' },
+    { label: 'Total Sync Runs', value: String(allLogs.length), tone: 'text-[#12324D]' },
+    { label: 'Failed Sync Runs', value: String(failedCount), tone: failedCount > 0 ? 'text-[#DC4652]' : 'text-[#16A36A]' },
+  ];
+
+  const handleSync = async (sys: IntegrationSystem) => {
+    if (syncingId) return;
+    setSyncingId(sys.id);
+    try {
+      await spmsService.attemptIntegrationSync(sys.id);
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+      notify({ type: 'success', title: 'Sync Triggered', message: `${sys.name} synchronization completed.` });
+    } catch (err) {
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+      notify({
+        type: 'error',
+        title: 'Synchronization Deferred',
+        message: err instanceof Error ? err.message : 'Backend endpoint unavailable.',
+      });
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-bold text-[#12324D]">Institutional System Integration Adapters ({mode.toUpperCase()})</h2>
-        <p className="text-xs text-[#64748B]">
-          Configurable adapter interfaces for HRIS, Student Information System (SIS), Financial Management (IFMIS), and LMS. Live sync requires backend API attachment (`VITE_API_BASE_URL`).
-        </p>
+        <h2 className="text-lg font-bold text-[#12324D]">{currentMeta.title}</h2>
+        <p className="text-xs text-[#64748B]">{currentMeta.subtitle}</p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {store.integrations.map((sys) => (
-          <div key={sys.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-[#1166A5]">
-                  <Plug className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#12324D]">{sys.name}</h3>
-                  <p className="text-[11px] text-[#64748B]">Adapter: {sys.adapterKey} · Type: {sys.systemType}</p>
-                </div>
-              </div>
-              <StatusBadge status={sys.status} />
-            </div>
+      {!canEdit && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-[#9A5B00]">
+          Read-only: your role does not include permission to modify integration adapters.
+        </div>
+      )}
 
-            <p className="mt-3 text-xs text-[#64748B]">{sys.notes}</p>
-            <p className="mt-2 truncate rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-[#12324D]">
-              Endpoint: {sys.endpointUrl || 'Not configured'}
-            </p>
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setConfigSystem(sys);
-                  setEndpointUrl(sys.endpointUrl);
-                  setNotes(sys.notes);
-                }}
-                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
-              >
-                Configure API
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await spmsService.attemptIntegrationSync(sys.id);
-                    notify({ type: 'success', title: 'Sync Triggered' });
-                  } catch (err) {
-                    notify({
-                      type: 'error',
-                      title: 'Synchronization Deferred',
-                      message: err instanceof Error ? err.message : 'Backend endpoint unavailable.',
-                    });
-                  }
-                }}
-                className="inline-flex items-center gap-1 rounded-xl bg-[#1166A5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07518C]"
-              >
-                <RefreshCw className="h-3.5 w-3.5" /> Test / Retry Sync
-              </button>
+      {(mode === 'overview' || mode === 'systems' || mode === 'api' || mode === 'failed') && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {stats.map((stat) => (
+            <div key={stat.label} className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">{stat.label}</p>
+              <p className={`mt-1.5 text-2xl font-bold ${stat.tone}`}>{stat.value}</p>
             </div>
+          ))}
+        </div>
+      )}
+
+      {showSystems && (
+        <div className="space-y-3">
+          <h3 className="text-sm font-bold text-[#12324D]">
+            {mode === 'api' ? 'Adapter Endpoint Registry' : 'Institutional Systems & Adapters'}
+          </h3>
+          {store.integrations.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-[#64748B]">
+              No external systems registered.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {store.integrations.map((sys) => (
+                <div key={sys.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-[#1166A5]">
+                        <Plug className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-bold text-[#12324D]">{sys.name}</h3>
+                        <p className="text-[11px] text-[#64748B]">Adapter: {sys.adapterKey} · Type: {sys.systemType}</p>
+                      </div>
+                    </div>
+                    <StatusBadge status={sys.status} />
+                  </div>
+
+                  <p className="mt-3 text-xs text-[#64748B]">{sys.notes || 'No integration notes recorded.'}</p>
+                  <p className="mt-2 truncate rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-[#12324D]">
+                    Endpoint: {sys.endpointUrl || 'Not configured'}
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#64748B]">
+                    Last sync: {sys.lastSyncAt ? new Date(sys.lastSyncAt).toLocaleString() : 'Never'} ·{' '}
+                    {sys.recordsSynced} records synced
+                  </p>
+
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={!canEdit || savingConfig}
+                      onClick={() => {
+                        setConfigSystem(sys);
+                        setEndpointUrl(sys.endpointUrl);
+                        setNotes(sys.notes);
+                      }}
+                      className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#12324D] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Configure API
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canEdit || Boolean(syncingId)}
+                      onClick={() => handleSync(sys)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#1166A5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07518C] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${syncingId === sys.id ? 'animate-spin' : ''}`} />
+                      {syncingId === sys.id ? 'Syncing...' : 'Test / Retry Sync'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showLogs && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#12324D]">{currentMeta.tableTitle}</h3>
+            <span className="text-[11px] text-[#64748B]">
+              Showing {logs.length} of {allLogs.length} sync runs
+              {mode === 'failed' && failedCount > 0 ? ` · ${failedCount} failed` : ''}
+            </span>
           </div>
-        ))}
-      </div>
-
-      <DataTable data={logs} columns={logCols} rowKey={(r) => r.id} exportFilename="hu-integration-logs" />
+          {logs.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-[#64748B]">
+              {mode === 'import'
+                ? 'No import synchronization runs recorded yet.'
+                : mode === 'export'
+                  ? 'No export synchronization runs recorded yet.'
+                  : mode === 'failed'
+                    ? 'No failed synchronization attempts recorded. All adapters are healthy.'
+                    : 'No synchronization logs recorded yet.'}
+            </div>
+          ) : (
+            <DataTable
+              data={logs}
+              columns={logCols}
+              rowKey={(r) => r.id}
+              exportFilename={`hu-integration-${mode}-logs`}
+            />
+          )}
+        </div>
+      )}
 
       <Modal open={Boolean(configSystem)} onClose={() => setConfigSystem(null)} title={`Configure Adapter — ${configSystem?.systemType}`} size="md">
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!configSystem) return;
-            await spmsService.updateIntegrationEndpoint(configSystem.id, endpointUrl, notes);
-            notify({ type: 'success', title: 'Adapter Configuration Saved' });
-            setConfigSystem(null);
+            if (!configSystem || savingConfig) return;
+            setSavingConfig(true);
+            try {
+              await spmsService.updateIntegrationEndpoint(configSystem.id, endpointUrl.trim(), notes.trim());
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({
+                type: 'success',
+                title: 'Adapter Configuration Saved',
+                message: `${configSystem.name} endpoint ${endpointUrl.trim() ? 'registered' : 'cleared'}.`,
+              });
+              setConfigSystem(null);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Save Failed',
+                message: err instanceof Error ? err.message : 'Unable to save adapter configuration.',
+              });
+            } finally {
+              setSavingConfig(false);
+            }
           }}
           className="space-y-4"
         >
+          {configSystem && (
+            <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs text-[#12324D]">
+              <strong>{configSystem.name}</strong> · Adapter key: <span className="font-mono">{configSystem.adapterKey}</span>
+            </p>
+          )}
           <div>
             <label className="mb-1 block text-xs font-semibold">Backend Adapter Endpoint URL</label>
             <input
@@ -1121,6 +1456,9 @@ export const IntegrationsWorkspace: React.FC<{
               placeholder="https://api.haramaya.edu.et/adapters/hris"
               className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
             />
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              Leave blank to mark the adapter as not configured. Saving an endpoint moves the adapter to Paused until synced.
+            </p>
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold">Integration Notes</label>
@@ -1128,7 +1466,9 @@ export const IntegrationsWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setConfigSystem(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Adapter</button>
+            <button type="submit" disabled={savingConfig} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {savingConfig ? 'Saving...' : 'Save Adapter'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -1142,9 +1482,10 @@ export const IntegrationsWorkspace: React.FC<{
 export const StudentEngagementWorkspace: React.FC<{
   mode: 'surveys' | 'survey-results' | 'suggestions' | 'submit-suggestion' | 'consultations' | 'announcements';
 }> = ({ mode }) => {
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
   const { user, canCreate, canReview } = useAuth();
   const { notify } = useToast();
+  const queryClient = useQueryClient();
 
   const [sugTitle, setSugTitle] = useState('');
   const [sugCategory, setSugCategory] = useState<StudentSuggestion['category']>('Academic Quality');
@@ -1154,7 +1495,12 @@ export const StudentEngagementWorkspace: React.FC<{
   const [annOpen, setAnnOpen] = useState(false);
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
+  const [surveyBusyId, setSurveyBusyId] = useState<string | null>(null);
+  const [sugSaving, setSugSaving] = useState(false);
+  const [responseSaving, setResponseSaving] = useState(false);
+  const [annSaving, setAnnSaving] = useState(false);
 
+  if (error) return <ErrorState message="Unable to load student engagement records." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
 
   if (mode === 'surveys' || mode === 'survey-results') {
@@ -1185,13 +1531,27 @@ export const StudentEngagementWorkspace: React.FC<{
                 {user?.role === 'STUDENT' && !srv.userResponded && (
                   <button
                     type="button"
+                    disabled={Boolean(surveyBusyId)}
                     onClick={async () => {
-                      await spmsService.submitSurveyResponse(srv.id);
-                      notify({ type: 'success', title: 'Survey Response Submitted', message: 'Thank you for participating!' });
+                      if (surveyBusyId) return;
+                      setSurveyBusyId(srv.id);
+                      try {
+                        await spmsService.submitSurveyResponse(srv.id);
+                        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                        notify({ type: 'success', title: 'Survey Response Submitted', message: 'Thank you for participating!' });
+                      } catch (err) {
+                        notify({
+                          type: 'error',
+                          title: 'Unable to Submit Response',
+                          message: err instanceof Error ? err.message : 'Please try again.',
+                        });
+                      } finally {
+                        setSurveyBusyId(null);
+                      }
                     }}
-                    className="rounded-xl bg-[#1166A5] px-3.5 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-xl bg-[#1166A5] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
                   >
-                    Submit Feedback
+                    {surveyBusyId === srv.id ? 'Submitting...' : 'Submit Feedback'}
                   </button>
                 )}
               </div>
@@ -1237,18 +1597,31 @@ export const StudentEngagementWorkspace: React.FC<{
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await spmsService.createAnnouncement({
-                title: annTitle,
-                audience: 'all',
-                category: 'Strategic Update',
-                content: annContent,
-                publishedBy: user?.fullName || 'University Leadership',
-                isPinned: true,
-              });
-              notify({ type: 'success', title: 'Announcement Published' });
-              setAnnTitle('');
-              setAnnContent('');
-              setAnnOpen(false);
+              if (annSaving) return;
+              setAnnSaving(true);
+              try {
+                await spmsService.createAnnouncement({
+                  title: annTitle.trim(),
+                  audience: 'all',
+                  category: 'Strategic Update',
+                  content: annContent.trim(),
+                  publishedBy: user?.fullName || 'University Leadership',
+                  isPinned: true,
+                });
+                await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                notify({ type: 'success', title: 'Announcement Published' });
+                setAnnTitle('');
+                setAnnContent('');
+                setAnnOpen(false);
+              } catch (err) {
+                notify({
+                  type: 'error',
+                  title: 'Unable to Publish Announcement',
+                  message: err instanceof Error ? err.message : 'Please try again.',
+                });
+              } finally {
+                setAnnSaving(false);
+              }
             }}
             className="space-y-4"
           >
@@ -1262,7 +1635,9 @@ export const StudentEngagementWorkspace: React.FC<{
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setAnnOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-              <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Publish</button>
+              <button type="submit" disabled={annSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+                {annSaving ? 'Publishing...' : 'Publish'}
+              </button>
             </div>
           </form>
         </Modal>
@@ -1281,15 +1656,28 @@ export const StudentEngagementWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await spmsService.createSuggestion({
-              title: sugTitle,
-              category: sugCategory,
-              description: sugDesc,
-              submittedBy: user?.fullName || 'Student',
-            });
-            notify({ type: 'success', title: 'Suggestion Submitted', message: sugTitle });
-            setSugTitle('');
-            setSugDesc('');
+            if (sugSaving) return;
+            setSugSaving(true);
+            try {
+              await spmsService.createSuggestion({
+                title: sugTitle.trim(),
+                category: sugCategory,
+                description: sugDesc.trim(),
+                submittedBy: user?.fullName || 'Student',
+              });
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Suggestion Submitted', message: sugTitle });
+              setSugTitle('');
+              setSugDesc('');
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Submit Suggestion',
+                message: err instanceof Error ? err.message : 'Please try again.',
+              });
+            } finally {
+              setSugSaving(false);
+            }
           }}
           className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card"
         >
@@ -1322,8 +1710,8 @@ export const StudentEngagementWorkspace: React.FC<{
             placeholder="Describe your suggestion..."
             className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
           />
-          <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
-            <MessageSquarePlus className="h-4 w-4" /> Submit Suggestion
+          <button type="submit" disabled={sugSaving} className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+            <MessageSquarePlus className="h-4 w-4" /> {sugSaving ? 'Submitting...' : 'Submit Suggestion'}
           </button>
         </form>
       )}
@@ -1359,11 +1747,23 @@ export const StudentEngagementWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!respondTarget) return;
-            await spmsService.respondToSuggestion(respondTarget.id, responseNote, user?.fullName || 'SPDO');
-            notify({ type: 'success', title: 'Response Recorded' });
-            setResponseNote('');
-            setRespondTarget(null);
+            if (!respondTarget || responseSaving) return;
+            setResponseSaving(true);
+            try {
+              await spmsService.respondToSuggestion(respondTarget.id, responseNote.trim(), user?.fullName || 'SPDO');
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({ type: 'success', title: 'Response Recorded' });
+              setResponseNote('');
+              setRespondTarget(null);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Unable to Record Response',
+                message: err instanceof Error ? err.message : 'Please try again.',
+              });
+            } finally {
+              setResponseSaving(false);
+            }
           }}
           className="space-y-4"
         >
@@ -1371,7 +1771,9 @@ export const StudentEngagementWorkspace: React.FC<{
           <textarea required rows={3} value={responseNote} onChange={(e) => setResponseNote(e.target.value)} placeholder="Enter official institutional response..." className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setRespondTarget(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Send Response</button>
+            <button type="submit" disabled={responseSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {responseSaving ? 'Sending...' : 'Send Response'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -1386,11 +1788,19 @@ export const NotificationsWorkspace: React.FC = () => {
   const { user } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
   const [tab, setTab] = useState<'all' | 'unread' | 'preferences'>('all');
   const [selectedNotif, setSelectedNotif] = useState<AppNotification | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState(false);
 
-  const { data: prefs } = useQuery({
+  const {
+    data: prefs,
+    isLoading: prefsLoading,
+    isError: prefsError,
+    refetch: refetchPrefs,
+  } = useQuery({
     queryKey: ['notification-preferences'],
     queryFn: () => spmsService.getNotificationPreferences(),
   });
@@ -1406,11 +1816,49 @@ export const NotificationsWorkspace: React.FC = () => {
     if (prefs) setPrefState(prefs);
   }, [prefs]);
 
+  if (error) {
+    return <ErrorState message="Unable to load notifications." onRetry={() => refetch()} />;
+  }
   if (isLoading || !store || !user) return <DashboardSkeleton />;
 
   const myNotifs = store.notifications.filter((n) => n.targetRoles.includes(user.role));
   const unreadNotifs = myNotifs.filter((n) => !n.isRead);
   const visibleNotifs = tab === 'unread' ? unreadNotifs : myNotifs;
+
+  const handleMarkAllRead = async () => {
+    if (markingAll || unreadNotifs.length === 0) return;
+    setMarkingAll(true);
+    try {
+      await spmsService.markAllNotificationsRead(user.role);
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+      notify({ type: 'success', title: 'All Notifications Marked Read' });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Unable to Mark Notifications Read',
+        message: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const handleMarkRead = async (notification: AppNotification) => {
+    if (notification.isRead || markingId) return;
+    setMarkingId(notification.id);
+    try {
+      await spmsService.markNotificationRead(notification.id);
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Unable to Mark Notification Read',
+        message: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setMarkingId(null);
+    }
+  };
 
   return (
     <div className="max-w-3xl space-y-5">
@@ -1423,14 +1871,11 @@ export const NotificationsWorkspace: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={async () => {
-            await spmsService.markAllNotificationsRead(user.role);
-            await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
-            notify({ type: 'success', title: 'All Notifications Marked Read' });
-          }}
-          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#1166A5] hover:bg-slate-50"
+          disabled={markingAll || unreadNotifs.length === 0}
+          onClick={handleMarkAllRead}
+          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#1166A5] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          Mark All Read
+          {markingAll ? 'Marking...' : 'Mark All Read'}
         </button>
       </div>
 
@@ -1454,16 +1899,38 @@ export const NotificationsWorkspace: React.FC = () => {
       </div>
 
       {tab === 'preferences' ? (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await spmsService.updateNotificationPreferences(prefState);
-            notify({ type: 'success', title: 'Notification Preferences Saved' });
-          }}
-          className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card"
-        >
-          <h3 className="text-sm font-bold text-[#12324D]">Alert Subscription Preferences</h3>
-          {(
+        prefsError ? (
+          <ErrorState
+            message="Unable to load your notification preferences."
+            onRetry={() => refetchPrefs()}
+          />
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (savingPrefs) return;
+              setSavingPrefs(true);
+              try {
+                await spmsService.updateNotificationPreferences(prefState);
+                await queryClient.invalidateQueries({ queryKey: ['notification-preferences'] });
+                notify({ type: 'success', title: 'Notification Preferences Saved' });
+              } catch (err) {
+                notify({
+                  type: 'error',
+                  title: 'Unable to Save Preferences',
+                  message: err instanceof Error ? err.message : 'Please try again.',
+                });
+              } finally {
+                setSavingPrefs(false);
+              }
+            }}
+            className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-[#12324D]">Alert Subscription Preferences</h3>
+              {prefsLoading && <p className="mt-1 text-[11px] text-[#64748B]">Loading saved preferences...</p>}
+            </div>
+            {(
             [
               ['deadlineAlerts', 'Reporting cycle opening & submission deadline reminders'],
               ['reportSubmissions', 'Performance report submissions & approval workflow alerts'],
@@ -1482,11 +1949,16 @@ export const NotificationsWorkspace: React.FC = () => {
             </label>
           ))}
           <div className="flex justify-end pt-2">
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
-              Save Preferences
+            <button
+              type="submit"
+              disabled={savingPrefs || prefsLoading}
+              className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+            >
+              {savingPrefs ? 'Saving...' : 'Save Preferences'}
             </button>
           </div>
-        </form>
+          </form>
+        )
       ) : visibleNotifs.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-[#64748B]">
           No notifications in this view.
@@ -1497,10 +1969,7 @@ export const NotificationsWorkspace: React.FC = () => {
             <div
               key={n.id}
               onClick={async () => {
-                if (!n.isRead) {
-                  await spmsService.markNotificationRead(n.id);
-                  await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
-                }
+                await handleMarkRead(n);
                 setSelectedNotif(n);
               }}
               className={`cursor-pointer rounded-2xl border p-4 shadow-card transition ${
@@ -1550,7 +2019,6 @@ export const ProfileWorkspace: React.FC = () => {
   const [phone, setPhone] = useState(user?.phone || '');
   const [title, setTitle] = useState(user?.title || '');
   const [profileImage, setProfileImage] = useState(user?.profileImage || '');
-  const [employeeOrStudentId, setEmployeeOrStudentId] = useState(user?.employeeOrStudentId || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -1564,11 +2032,15 @@ export const ProfileWorkspace: React.FC = () => {
       setPhone(user.phone || '');
       setTitle(user.title || '');
       setProfileImage(user.profileImage || '');
-      setEmployeeOrStudentId(user.employeeOrStudentId || '');
     }
   }, [user]);
 
-  const { data: recentActivity = [], refetch: refetchActivity } = useQuery({
+  const {
+    data: recentActivity = [],
+    isLoading: activityLoading,
+    isError: activityError,
+    refetch: refetchActivity,
+  } = useQuery({
     queryKey: ['my-account-activity', user?.id],
     queryFn: () => spmsService.getMyActivity(),
     enabled: Boolean(user),
@@ -1613,14 +2085,18 @@ export const ProfileWorkspace: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (savingProfile) return;
+            if (fullName.trim().length < 2) {
+              notify({ type: 'error', title: 'Invalid Name', message: 'Full name must be at least 2 characters.' });
+              return;
+            }
             setSavingProfile(true);
             try {
               await spmsService.updateProfile({
-                fullName,
-                phone,
-                title,
-                profileImage,
-                employeeOrStudentId,
+                fullName: fullName.trim(),
+                phone: phone.trim(),
+                title: title.trim(),
+                profileImage: profileImage.trim(),
               });
               await refreshUser();
               await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
@@ -1656,7 +2132,14 @@ export const ProfileWorkspace: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold">Employee / Student ID</label>
-                <input value={employeeOrStudentId} onChange={(e) => setEmployeeOrStudentId(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+                <input
+                  value={user.employeeOrStudentId || ''}
+                  readOnly
+                  placeholder="Not assigned"
+                  title="Employee / Student ID is managed by the system administrator"
+                  className="w-full cursor-not-allowed rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-[#64748B]"
+                />
+                <p className="mt-1 text-[10px] text-[#64748B]">Administrator-managed identifier (read-only).</p>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">Avatar / Photo URL</label>
@@ -1674,6 +2157,11 @@ export const ProfileWorkspace: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (changingPassword) return;
+            if (newPassword.length < 8) {
+              notify({ type: 'error', title: 'Password Too Short', message: 'New password must be at least 8 characters.' });
+              return;
+            }
             if (newPassword !== confirmPassword) {
               notify({ type: 'error', title: 'Password Mismatch', message: 'New password and confirmation do not match.' });
               return;
@@ -1729,7 +2217,14 @@ export const ProfileWorkspace: React.FC = () => {
           </div>
           <span className="text-[11px] text-[#64748B]">Assigned Unit: {user.orgUnitName}</span>
         </div>
-        {recentActivity.length === 0 ? (
+        {activityError ? (
+          <ErrorState
+            message="Unable to load recent account activity."
+            onRetry={() => refetchActivity()}
+          />
+        ) : activityLoading ? (
+          <p className="text-xs text-[#64748B]">Loading recent account activity...</p>
+        ) : recentActivity.length === 0 ? (
           <p className="text-xs text-[#64748B]">No recent activity recorded for this account.</p>
         ) : (
           <div className="divide-y divide-slate-100 text-xs">

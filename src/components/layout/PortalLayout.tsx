@@ -114,23 +114,23 @@ export const PortalLayout: React.FC<{
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [bellBusy, setBellBusy] = useState(false);
 
-  if (!user) return null;
-
-  const navItems: NavItem[] = ROLE_NAVIGATION[user.role] || [];
-  const roleInfo = ACTOR_ROLES[user.role];
+  const navItems: NavItem[] = user ? ROLE_NAVIGATION[user.role] || [] : [];
+  const roleInfo = user ? ACTOR_ROLES[user.role] : null;
 
   const roleNotifications = useMemo(
-    () => (store?.notifications || []).filter((n) => n.targetRoles.includes(user.role)),
-    [store?.notifications, user.role]
+    () => (store?.notifications || []).filter((n) => Boolean(user && n.targetRoles.includes(user.role))),
+    [store?.notifications, user]
   );
   const unreadCount = roleNotifications.filter((n) => !n.isRead).length;
 
   // Derive page title & breadcrumbs from active route
   const activeRouteMeta = useMemo(() => {
+    const sectionLabel = roleInfo?.label || 'Workspace';
     for (const item of navItems) {
       if (item.path === location.pathname && !item.children) {
-        return { title: item.label, section: roleInfo.label };
+        return { title: item.label, section: sectionLabel };
       }
       if (item.children) {
         const child = item.children.find((c) => c.path === location.pathname);
@@ -139,11 +139,11 @@ export const PortalLayout: React.FC<{
         }
       }
       if (item.path === location.pathname) {
-        return { title: item.label, section: roleInfo.label };
+        return { title: item.label, section: sectionLabel };
       }
     }
-    return { title: 'Dashboard', section: roleInfo.label };
-  }, [location.pathname, navItems, roleInfo.label]);
+    return { title: 'Dashboard', section: sectionLabel };
+  }, [location.pathname, navItems, roleInfo?.label]);
 
   // Quick global search results across navigation items & institutional entities
   const searchResults = useMemo(() => {
@@ -162,6 +162,38 @@ export const PortalLayout: React.FC<{
     });
     return matches.slice(0, 7);
   }, [globalSearch, navItems]);
+
+  if (!user || !roleInfo) return null;
+
+  const handleBellMarkAll = async () => {
+    if (bellBusy) return;
+    setBellBusy(true);
+    try {
+      await spmsService.markAllNotificationsRead(user.role);
+    } catch {
+      // Notification state will be reconciled on next data refresh.
+    } finally {
+      setBellBusy(false);
+    }
+  };
+
+  const handleBellOpenNotification = async (notificationId: string, linkPath: string) => {
+    setNotifOpen(false);
+    if (!linkPath) return;
+    if (bellBusy) {
+      navigate(linkPath);
+      return;
+    }
+    setBellBusy(true);
+    try {
+      await spmsService.markNotificationRead(notificationId);
+    } catch {
+      // Navigation still proceeds even if the read receipt fails.
+    } finally {
+      setBellBusy(false);
+      navigate(linkPath);
+    }
+  };
 
   const toggleGroup = (id: string) => {
     setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -241,6 +273,7 @@ export const PortalLayout: React.FC<{
                   <NavLink
                     key={sub.path}
                     to={sub.path}
+                    end
                     onClick={() => isMobile && setMobileOpen(false)}
                     className={({ isActive }) =>
                       cn(
@@ -435,10 +468,11 @@ export const PortalLayout: React.FC<{
                     </span>
                     <button
                       type="button"
-                      onClick={() => spmsService.markAllNotificationsRead(user.role)}
-                      className="text-[11px] font-semibold text-[#1166A5] hover:underline"
+                      disabled={bellBusy || unreadCount === 0}
+                      onClick={handleBellMarkAll}
+                      className="text-[11px] font-semibold text-[#1166A5] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      Mark all read
+                      {bellBusy ? 'Marking...' : 'Mark all read'}
                     </button>
                   </div>
                   <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
@@ -449,13 +483,10 @@ export const PortalLayout: React.FC<{
                         <button
                           key={n.id}
                           type="button"
-                          onClick={() => {
-                            spmsService.markNotificationRead(n.id);
-                            setNotifOpen(false);
-                            navigate(n.linkPath);
-                          }}
+                          disabled={bellBusy}
+                          onClick={() => handleBellOpenNotification(n.id, n.linkPath)}
                           className={cn(
-                            'w-full rounded-xl p-2.5 text-left transition hover:bg-slate-50',
+                            'w-full rounded-xl p-2.5 text-left transition hover:bg-slate-50 disabled:opacity-60',
                             !n.isRead && 'bg-sky-50/70'
                           )}
                         >

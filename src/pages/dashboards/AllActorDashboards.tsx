@@ -104,11 +104,11 @@ export const AdminDashboard: React.FC = () => {
   const { notify } = useToast();
   const { store, filters, setFilters, isLoading, error, refetch } = useFilteredDashboardData();
 
-  const { data: adminMetrics, refetch: refetchMetrics } = useQuery({
+  const { data: adminMetrics, isError: adminMetricsError, refetch: refetchMetrics } = useQuery({
     queryKey: ['admin-dashboard-metrics'],
     queryFn: () => spmsService.getAdminDashboardMetrics(),
   });
-  const { data: healthMetrics, refetch: refetchHealth } = useQuery({
+  const { data: healthMetrics, isError: healthMetricsError, refetch: refetchHealth } = useQuery({
     queryKey: ['admin-system-health'],
     queryFn: () => spmsService.getSystemMonitoring(),
   });
@@ -152,8 +152,8 @@ export const AdminDashboard: React.FC = () => {
       .map(([date, count]) => ({ date, count }));
   }, [adminMetrics, store]);
 
-  if (isLoading || !store) return <DashboardSkeleton />;
   if (error) return <ErrorState message="Failed to load system administration metrics." onRetry={() => refetch()} />;
+  if (isLoading || !store) return <DashboardSkeleton />;
 
   const activeUsers = orgFilteredUsers.filter((u) => u.status === 'active').length;
   const pendingUsers = orgFilteredUsers.filter((u) => u.status === 'pending').length;
@@ -261,6 +261,24 @@ export const AdminDashboard: React.FC = () => {
           { label: 'SYSTEM HEALTH', value: dbStatusLabel, delta: `${securityEvents} security alerts logged`, icon: Activity },
         ]}
       />
+
+      {(adminMetricsError || healthMetricsError) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-[#9A5B00]">
+          <span>
+            Some live dashboard metrics could not be refreshed. Fallback values derived from loaded institutional data are shown.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              refetchMetrics();
+              refetchHealth();
+            }}
+            className="font-semibold underline"
+          >
+            Retry Metrics
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard

@@ -179,17 +179,140 @@ function normalizeReportingCycle(raw: Record<string, unknown>): ReportingCycle {
   };
 }
 
-function currentActorInfo(): { id: string; name: string; role: ActorRole } {
+function mergeSystemSettings(base: SystemSettings, raw: Record<string, unknown>): SystemSettings {
+  const text = (key: keyof SystemSettings, fallback: string | undefined): string | undefined => {
+    const value = raw[key as string];
+    if (value === undefined || value === null) return fallback;
+    return String(value);
+  };
+  const bool = (key: keyof SystemSettings, fallback: boolean): boolean => {
+    const value = raw[key as string];
+    if (value === undefined || value === null) return fallback;
+    if (typeof value === 'boolean') return value;
+    return String(value).toLowerCase() === 'true' || String(value) === '1';
+  };
+  const num = (key: keyof SystemSettings, fallback: number): number => {
+    const value = Number(raw[key as string]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  const digest = String(raw.digestFrequency || base.digestFrequency || 'daily');
+  return {
+    universityName: text('universityName', base.universityName) || base.universityName,
+    shortName: text('shortName', base.shortName) || base.shortName,
+    motto: text('motto', base.motto) || base.motto,
+    universityCode: text('universityCode', base.universityCode),
+    address: text('address', base.address),
+    website: text('website', base.website),
+    contactEmail: text('contactEmail', base.contactEmail),
+    contactPhone: text('contactPhone', base.contactPhone),
+    logoUrl: text('logoUrl', base.logoUrl),
+    accentColor: text('accentColor', base.accentColor),
+    footerText: text('footerText', base.footerText),
+    currentAcademicYear: text('currentAcademicYear', base.currentAcademicYear) || base.currentAcademicYear,
+    currentQuarter: (['Q1', 'Q2', 'Q3', 'Q4'].includes(String(raw.currentQuarter))
+      ? String(raw.currentQuarter)
+      : base.currentQuarter) as SystemSettings['currentQuarter'],
+    primaryColor: text('primaryColor', base.primaryColor) || base.primaryColor,
+    emailNotificationsEnabled: bool('emailNotificationsEnabled', base.emailNotificationsEnabled),
+    autoLockAfterDeadline: bool('autoLockAfterDeadline', base.autoLockAfterDeadline),
+    sessionTimeoutMinutes: num('sessionTimeoutMinutes', base.sessionTimeoutMinutes),
+    requireEvidenceOnSubmit: bool('requireEvidenceOnSubmit', base.requireEvidenceOnSubmit),
+    passwordMinLength: num('passwordMinLength', base.passwordMinLength ?? 8),
+    maxFailedLoginAttempts: num('maxFailedLoginAttempts', base.maxFailedLoginAttempts ?? 5),
+    requireMfaForAdmins: bool('requireMfaForAdmins', base.requireMfaForAdmins ?? false),
+    auditRetentionDays: num('auditRetentionDays', base.auditRetentionDays ?? 365),
+    deadlineReminderDays: num('deadlineReminderDays', base.deadlineReminderDays ?? 7),
+    digestFrequency: (['immediate', 'daily', 'weekly'].includes(digest)
+      ? digest
+      : 'daily') as SystemSettings['digestFrequency'],
+  };
+}
+
+const ALLOWED_SETTING_KEYS: Array<keyof SystemSettings> = [
+  'universityName',
+  'shortName',
+  'motto',
+  'universityCode',
+  'address',
+  'website',
+  'contactEmail',
+  'contactPhone',
+  'logoUrl',
+  'accentColor',
+  'footerText',
+  'currentAcademicYear',
+  'currentQuarter',
+  'primaryColor',
+  'emailNotificationsEnabled',
+  'autoLockAfterDeadline',
+  'sessionTimeoutMinutes',
+  'requireEvidenceOnSubmit',
+  'passwordMinLength',
+  'maxFailedLoginAttempts',
+  'requireMfaForAdmins',
+  'auditRetentionDays',
+  'deadlineReminderDays',
+  'digestFrequency',
+];
+
+function sanitizeSettingsPatch(patch: Partial<SystemSettings>): Record<string, string | number | boolean> {
+  const payload: Record<string, string | number | boolean> = {};
+  for (const key of ALLOWED_SETTING_KEYS) {
+    const value = patch[key];
+    if (value === undefined || value === null) continue;
+    payload[key] = value as string | number | boolean;
+  }
+  return payload;
+}
+
+async function resolveLiveAcademicYearId(label?: string): Promise<string | undefined> {
+  try {
+    const years = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/academic-years');
+    if (!Array.isArray(years) || years.length === 0) return undefined;
+    if (label && label.trim()) {
+      const wanted = label.trim().toLowerCase();
+      const match = years.find(
+        (y) => String(y.label || '').trim().toLowerCase() === wanted || String(y.id) === label
+      );
+      if (match) return String(match.id);
+    }
+    const current = years.find((y) => y.isCurrent === true || y.isCurrent === 'true');
+    return String((current || years[0]).id);
+  } catch {
+    return undefined;
+  }
+}
+
+function applyAcademicYearLabels(
+  cycles: ReportingCycle[],
+  academicYears: Array<Record<string, unknown>>
+): void {
+  const labelEntries: Array<[string, string]> = academicYears
+    .map((a): [string, string] => [String(a.id), String(a.label || '').trim()])
+    .filter(([, label]) => Boolean(label));
+  const labelById = new Map<string, string>(labelEntries);
+  cycles.forEach((cycle) => {
+    const label = labelById.get(cycle.academicYear);
+    if (label) cycle.academicYear = label;
+  });
+}
+
+function currentActorInfo(): { id: string; name: string; role: ActorRole; email: string } {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as UserAccount;
-      return { id: parsed.id, name: parsed.fullName, role: parsed.role };
+      return { id: parsed.id, name: parsed.fullName, role: parsed.role, email: parsed.email || '' };
     }
   } catch {
     // ignore
   }
-  return { id: 'usr-admin', name: 'System Administrator', role: 'SYSTEM_ADMIN' };
+  return {
+    id: 'usr-admin',
+    name: 'System Administrator',
+    role: 'SYSTEM_ADMIN',
+    email: 'admin@haramaya.edu.et',
+  };
 }
 
 const liveMutationListeners = new Set<() => void>();
@@ -725,7 +848,15 @@ export const spmsService = {
           apiClient.get<Record<string, string[]>>('/api/v1/roles/permissions-map'),
         ]);
         if (uRes.status === 'fulfilled') users = uRes.value.map(normalizeUser);
-        if (ayRes.status === 'fulfilled') academicYears = ayRes.value;
+        if (ayRes.status === 'fulfilled') {
+          academicYears = ayRes.value.map((a) => ({
+            ...a,
+            startDate: String(a.startDate || '').slice(0, 10),
+            endDate: String(a.endDate || '').slice(0, 10),
+            isCurrent: a.isCurrent === true || String(a.isCurrent) === 'true',
+          }));
+          applyAcademicYearLabels(reportingCycles, ayRes.value as unknown as Array<Record<string, unknown>>);
+        }
         if (spRes.status === 'fulfilled') {
           strategicPeriods = spRes.value.map((s) => ({
             id: String(s.id),
@@ -736,29 +867,7 @@ export const spmsService = {
           }));
         }
         if (setRes.status === 'fulfilled') {
-          const s = setRes.value;
-          settings = {
-            ...base.settings,
-            ...s,
-            emailNotificationsEnabled:
-              s.emailNotificationsEnabled === undefined
-                ? base.settings.emailNotificationsEnabled
-                : s.emailNotificationsEnabled === 'true',
-            autoLockAfterDeadline:
-              s.autoLockAfterDeadline === undefined
-                ? base.settings.autoLockAfterDeadline
-                : s.autoLockAfterDeadline === 'true',
-            requireEvidenceOnSubmit:
-              s.requireEvidenceOnSubmit === undefined
-                ? base.settings.requireEvidenceOnSubmit
-                : s.requireEvidenceOnSubmit === 'true',
-            requireMfaForAdmins: s.requireMfaForAdmins === 'true',
-            sessionTimeoutMinutes: Number(s.sessionTimeoutMinutes || base.settings.sessionTimeoutMinutes),
-            passwordMinLength: Number(s.passwordMinLength || base.settings.passwordMinLength || 8),
-            maxFailedLoginAttempts: Number(s.maxFailedLoginAttempts || base.settings.maxFailedLoginAttempts || 5),
-            auditRetentionDays: Number(s.auditRetentionDays || base.settings.auditRetentionDays || 365),
-            deadlineReminderDays: Number(s.deadlineReminderDays || base.settings.deadlineReminderDays || 7),
-          };
+          settings = mergeSystemSettings(base.settings, setRes.value as unknown as Record<string, unknown>);
         }
         if (logRes.status === 'fulfilled') {
           auditTrail = logRes.value.map((l) => ({
@@ -797,9 +906,15 @@ export const spmsService = {
           rolePermissions = nextMap;
         }
       } else {
-        const setRes = await Promise.allSettled([apiClient.get<Record<string, string>>('/api/v1/settings')]);
-        if (setRes[0].status === 'fulfilled') {
-          settings = { ...base.settings, ...setRes[0].value };
+        const [setRes, ayRes] = await Promise.allSettled([
+          apiClient.get<Record<string, string>>('/api/v1/settings'),
+          apiClient.get<Array<Record<string, unknown>>>('/api/v1/academic-years'),
+        ]);
+        if (setRes.status === 'fulfilled') {
+          settings = mergeSystemSettings(base.settings, setRes.value as unknown as Record<string, unknown>);
+        }
+        if (ayRes.status === 'fulfilled' && Array.isArray(ayRes.value)) {
+          applyAcademicYearLabels(reportingCycles, ayRes.value);
         }
         if (actor.role === 'AUDITOR') {
           const logRes = await Promise.allSettled([
@@ -1259,17 +1374,25 @@ export const spmsService = {
   },
 
   async createAcademicYear(input: Omit<AcademicYear, 'id'>) {
+    if (!input.label.trim()) {
+      throw new Error('Academic year label is required.');
+    }
     if (input.endDate <= input.startDate) {
       throw new Error('End date must be after start date.');
     }
     if (!ENV.USE_MOCK_API) {
-      return apiClient.post<AcademicYear>('/api/v1/academic-years', input);
+      return apiClient.post<AcademicYear>('/api/v1/academic-years', {
+        label: input.label.trim(),
+        startDate: input.startDate,
+        endDate: input.endDate,
+        isCurrent: input.isCurrent,
+      });
     }
     const existing = mockDb.getState().academicYears;
     if (existing.some((a) => input.startDate < a.endDate && input.endDate > a.startDate)) {
       throw new Error('Academic year overlaps an existing configured year.');
     }
-    const created: AcademicYear = { ...input, id: `ay-${Date.now()}` };
+    const created: AcademicYear = { ...input, label: input.label.trim(), id: `ay-${Date.now()}` };
     mockDb.update((draft) => {
       if (created.isCurrent) {
         draft.academicYears.forEach((a) => {
@@ -1282,17 +1405,28 @@ export const spmsService = {
   },
 
   async updateAcademicYear(id: string, patch: Partial<Omit<AcademicYear, 'id'>>) {
+    if (patch.label !== undefined && !patch.label.trim()) {
+      throw new Error('Academic year label is required.');
+    }
+    if (patch.startDate && patch.endDate && patch.endDate <= patch.startDate) {
+      throw new Error('End date must be after start date.');
+    }
+    const payload: Partial<Omit<AcademicYear, 'id'>> = {};
+    if (patch.label !== undefined) payload.label = patch.label.trim();
+    if (patch.startDate !== undefined) payload.startDate = patch.startDate;
+    if (patch.endDate !== undefined) payload.endDate = patch.endDate;
+    if (patch.isCurrent !== undefined) payload.isCurrent = patch.isCurrent;
     if (!ENV.USE_MOCK_API) {
-      return apiClient.patch<AcademicYear>(`/api/v1/academic-years/${id}`, patch);
+      return apiClient.patch<AcademicYear>(`/api/v1/academic-years/${id}`, payload);
     }
     mockDb.update((draft) => {
-      if (patch.isCurrent) {
+      if (payload.isCurrent) {
         draft.academicYears.forEach((a) => {
           a.isCurrent = false;
         });
       }
       const target = draft.academicYears.find((a) => a.id === id);
-      if (target) Object.assign(target, patch);
+      if (target) Object.assign(target, payload);
     });
   },
 
@@ -1300,22 +1434,33 @@ export const spmsService = {
     if (!ENV.USE_MOCK_API) {
       return apiClient.delete(`/api/v1/academic-years/${id}`);
     }
+    const state = mockDb.getState();
+    const year = state.academicYears.find((a) => a.id === id);
+    if (!year) throw new Error('Academic year not found.');
+    if (state.reportingCycles.some((c) => c.academicYear === year.label)) {
+      throw new Error('Cannot delete an academic year that has reporting periods.');
+    }
     mockDb.update((draft) => {
       draft.academicYears = draft.academicYears.filter((a) => a.id !== id);
     });
   },
 
   async createStrategicPeriod(input: Omit<StrategicPeriod, 'id'>) {
+    if (!input.name.trim()) {
+      throw new Error('Strategic period name is required.');
+    }
     if (input.endYear <= input.startYear) {
       throw new Error('End year must be greater than start year.');
     }
     if (!ENV.USE_MOCK_API) {
       return apiClient.post<StrategicPeriod>('/api/v1/strategic-periods', {
-        ...input,
+        name: input.name.trim(),
+        startYear: input.startYear,
+        endYear: input.endYear,
         status: input.status.toUpperCase(),
       });
     }
-    const created: StrategicPeriod = { ...input, id: `sp-${Date.now()}` };
+    const created: StrategicPeriod = { ...input, name: input.name.trim(), id: `sp-${Date.now()}` };
     mockDb.update((draft) => {
       draft.strategicPeriods.unshift(created);
     });
@@ -1323,14 +1468,26 @@ export const spmsService = {
   },
 
   async updateStrategicPeriod(id: string, patch: Partial<Omit<StrategicPeriod, 'id'>>) {
+    if (patch.name !== undefined && !patch.name.trim()) {
+      throw new Error('Strategic period name is required.');
+    }
+    if (patch.startYear !== undefined && patch.endYear !== undefined && patch.endYear <= patch.startYear) {
+      throw new Error('End year must be greater than start year.');
+    }
+    const payload: Partial<Omit<StrategicPeriod, 'id'>> = {};
+    if (patch.name !== undefined) payload.name = patch.name.trim();
+    if (patch.startYear !== undefined) payload.startYear = patch.startYear;
+    if (patch.endYear !== undefined) payload.endYear = patch.endYear;
+    if (patch.status !== undefined) payload.status = patch.status;
     if (!ENV.USE_MOCK_API) {
-      const payload: Record<string, unknown> = { ...patch };
-      if (patch.status) payload.status = patch.status.toUpperCase();
-      return apiClient.patch(`/api/v1/strategic-periods/${id}`, payload);
+      return apiClient.patch(`/api/v1/strategic-periods/${id}`, {
+        ...payload,
+        ...(payload.status ? { status: payload.status.toUpperCase() } : {}),
+      });
     }
     mockDb.update((draft) => {
       const target = draft.strategicPeriods.find((s) => s.id === id);
-      if (target) Object.assign(target, patch);
+      if (target) Object.assign(target, payload);
     });
   },
 
@@ -1338,12 +1495,31 @@ export const spmsService = {
     if (!ENV.USE_MOCK_API) {
       return apiClient.delete(`/api/v1/strategic-periods/${id}`);
     }
+    const linked = mockDb.getState().reportingCycles.length;
+    if (linked > 0) {
+      let archivedPeriod: StrategicPeriod | undefined;
+      mockDb.update((draft) => {
+        const target = draft.strategicPeriods.find((s) => s.id === id);
+        if (target) {
+          target.status = 'closed';
+          archivedPeriod = { ...target };
+        }
+      });
+      return archivedPeriod ? { archived: true, period: archivedPeriod } : undefined;
+    }
     mockDb.update((draft) => {
       draft.strategicPeriods = draft.strategicPeriods.filter((s) => s.id !== id);
     });
+    return { deleted: true, id };
   },
 
   async createReportingCycle(input: Omit<ReportingCycle, 'id'>) {
+    if (!input.name.trim()) {
+      throw new Error('Reporting cycle name is required.');
+    }
+    if (!input.startDate || !input.endDate || !input.submissionDeadline) {
+      throw new Error('Reporting period start date, end date and submission deadline are required.');
+    }
     if (input.endDate <= input.startDate) {
       throw new Error('Reporting period end date must be after start date.');
     }
@@ -1351,15 +1527,20 @@ export const spmsService = {
       throw new Error('Submission deadline cannot precede period start date.');
     }
     if (!ENV.USE_MOCK_API) {
-      const raw = await apiClient.post<Record<string, unknown>>('/api/v1/reporting-cycles', {
-        name: input.name,
+      const academicYearId = await resolveLiveAcademicYearId(input.academicYear);
+      const payload: Record<string, unknown> = {
+        name: input.name.trim(),
         periodType: input.periodType.toUpperCase(),
         startDate: input.startDate,
         endDate: input.endDate,
         submissionDeadline: input.submissionDeadline,
         status: input.status.toUpperCase(),
-      });
-      return normalizeReportingCycle(raw);
+      };
+      if (academicYearId) payload.academicYearId = academicYearId;
+      const raw = await apiClient.post<Record<string, unknown>>('/api/v1/reporting-cycles', payload);
+      const created = normalizeReportingCycle(raw);
+      created.academicYear = input.academicYear;
+      return created;
     }
     const dup = mockDb
       .getState()
@@ -1400,15 +1581,41 @@ export const spmsService = {
   },
 
   async updateReportingCycle(cycleId: string, patch: Partial<Omit<ReportingCycle, 'id'>>) {
+    if (patch.name !== undefined && !patch.name.trim()) {
+      throw new Error('Reporting cycle name is required.');
+    }
+    if (patch.startDate && patch.endDate && patch.endDate <= patch.startDate) {
+      throw new Error('Reporting period end date must be after start date.');
+    }
+    if (patch.startDate && patch.submissionDeadline && patch.submissionDeadline < patch.startDate) {
+      throw new Error('Submission deadline cannot precede period start date.');
+    }
+    const payload: Partial<Omit<ReportingCycle, 'id'>> = {};
+    if (patch.academicYear !== undefined) payload.academicYear = patch.academicYear;
+    if (patch.name !== undefined) payload.name = patch.name.trim();
+    if (patch.periodType !== undefined) payload.periodType = patch.periodType;
+    if (patch.startDate !== undefined) payload.startDate = patch.startDate;
+    if (patch.endDate !== undefined) payload.endDate = patch.endDate;
+    if (patch.submissionDeadline !== undefined) payload.submissionDeadline = patch.submissionDeadline;
+    if (patch.status !== undefined) payload.status = patch.status;
+
     if (!ENV.USE_MOCK_API) {
-      const payload: Record<string, unknown> = { ...patch };
-      if (patch.periodType) payload.periodType = patch.periodType.toUpperCase();
-      if (patch.status) payload.status = patch.status.toUpperCase();
-      return apiClient.patch(`/api/v1/reporting-cycles/${cycleId}`, payload);
+      const apiPayload: Record<string, unknown> = {};
+      if (payload.name !== undefined) apiPayload.name = payload.name;
+      if (payload.periodType !== undefined) apiPayload.periodType = payload.periodType.toUpperCase();
+      if (payload.startDate !== undefined) apiPayload.startDate = payload.startDate;
+      if (payload.endDate !== undefined) apiPayload.endDate = payload.endDate;
+      if (payload.submissionDeadline !== undefined) apiPayload.submissionDeadline = payload.submissionDeadline;
+      if (payload.status !== undefined) apiPayload.status = payload.status.toUpperCase();
+      if (payload.academicYear !== undefined) {
+        const academicYearId = await resolveLiveAcademicYearId(payload.academicYear);
+        if (academicYearId) apiPayload.academicYearId = academicYearId;
+      }
+      return apiClient.patch(`/api/v1/reporting-cycles/${cycleId}`, apiPayload);
     }
     mockDb.update((draft) => {
       const cycle = draft.reportingCycles.find((c) => c.id === cycleId);
-      if (cycle) Object.assign(cycle, patch);
+      if (cycle) Object.assign(cycle, payload);
     });
   },
 
@@ -1416,8 +1623,10 @@ export const spmsService = {
     if (!ENV.USE_MOCK_API) {
       return apiClient.delete(`/api/v1/reporting-cycles/${cycleId}`);
     }
+    // Mirror live backend semantics: reporting periods are archived (closed), never hard-deleted.
     mockDb.update((draft) => {
-      draft.reportingCycles = draft.reportingCycles.filter((c) => c.id !== cycleId);
+      const cycle = draft.reportingCycles.find((c) => c.id === cycleId);
+      if (cycle) cycle.status = 'closed';
     });
   },
 
@@ -1426,12 +1635,20 @@ export const spmsService = {
   },
 
   async updateSystemSettings(patch: Partial<SystemSettings>) {
+    const payload = sanitizeSettingsPatch(patch);
+    if (Object.keys(payload).length === 0) {
+      throw new Error('No configurable settings were provided.');
+    }
     if (!ENV.USE_MOCK_API) {
-      return apiClient.patch('/api/v1/settings', patch);
+      return apiClient.patch('/api/v1/settings', payload);
     }
     const actor = currentActorInfo();
     mockDb.update((draft) => {
-      draft.settings = { ...draft.settings, ...patch };
+      const next = { ...draft.settings } as unknown as Record<string, unknown>;
+      Object.entries(payload).forEach(([key, value]) => {
+        next[key] = value;
+      });
+      draft.settings = next as unknown as SystemSettings;
     });
     mockDb.addAuditLog({
       actorName: actor.name,
@@ -1439,7 +1656,7 @@ export const spmsService = {
       action: 'SYSTEM_SETTINGS_UPDATED',
       entityType: 'SystemSettings',
       entityId: 'global',
-      summary: `Updated institutional settings: ${Object.keys(patch).join(', ')}.`,
+      summary: `Updated institutional settings: ${Object.keys(payload).join(', ')}.`,
       ipAddress: '127.0.0.1',
       severity: 'warning',
     });
@@ -1543,10 +1760,17 @@ export const spmsService = {
     phone?: string;
     title?: string;
     profileImage?: string;
-    employeeOrStudentId?: string;
   }) {
     if (!ENV.USE_MOCK_API) {
-      const updated = await apiClient.post<Record<string, unknown>>('/api/v1/auth/profile', patch);
+      // The live self-service endpoint only accepts these whitelisted fields.
+      // employeeOrStudentId is an administrator-managed identifier and is never sent here.
+      const payload = {
+        fullName: (patch.fullName ?? '').trim(),
+        title: (patch.title ?? '').trim(),
+        phone: (patch.phone ?? '').trim(),
+        ...(patch.profileImage !== undefined ? { profileImage: patch.profileImage.trim() } : {}),
+      };
+      const updated = await apiClient.post<Record<string, unknown>>('/api/v1/auth/profile', payload);
       const user = normalizeUser(updated);
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
       return user;
@@ -1607,25 +1831,68 @@ export const spmsService = {
   },
 
   async getMyActivity(): Promise<AuditTrailEntry[]> {
+    const actor = currentActorInfo();
     if (!ENV.USE_MOCK_API) {
       const rows = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/auth/activity');
-      return rows.map((l) => ({
-        id: String(l.id),
-        timestamp: String(l.createdAt || ''),
-        actorName: String(l.actorName || ''),
-        actorRole: currentActorInfo().role,
-        action: String(l.action || ''),
-        entityType: String(l.resourceType || ''),
-        entityId: String(l.resourceId || ''),
-        summary: String(l.summary || ''),
-        ipAddress: String(l.ipAddress || 'Internal'),
-        severity: 'info',
-      }));
+      return rows.map((l) => {
+        const isAuditEntry = Boolean(l.action);
+        const success = l.success === true || String(l.success).toLowerCase() === 'true';
+        const ipAddress = String(l.ipAddress || 'Internal');
+        if (isAuditEntry) {
+          return {
+            id: String(l.id),
+            timestamp: String(l.createdAt || ''),
+            actorName: String(l.actorName || actor.name),
+            actorRole: actor.role,
+            action: String(l.action || ''),
+            entityType: String(l.resourceType || ''),
+            entityId: String(l.resourceId || ''),
+            summary: String(l.summary || ''),
+            ipAddress,
+            severity:
+              l.severity === 'CRITICAL'
+                ? 'security'
+                : l.severity === 'WARNING'
+                  ? 'warning'
+                  : 'info',
+          };
+        }
+        return {
+          id: String(l.id),
+          timestamp: String(l.createdAt || ''),
+          actorName: String(l.email || actor.name),
+          actorRole: actor.role,
+          action: success ? 'LOGIN_SUCCESS' : 'LOGIN_FAILED',
+          entityType: 'AuthSession',
+          entityId: String(l.userId || actor.id),
+          summary: success
+            ? `Successful sign-in from ${ipAddress}`
+            : String(l.failureReason || `Failed sign-in attempt from ${ipAddress}`),
+          ipAddress,
+          severity: success ? 'info' : 'security',
+        };
+      });
     }
-    const actor = currentActorInfo();
-    return mockDb
-      .getState()
-      .auditTrail.filter((a) => a.actorName === actor.name || a.entityId === actor.id)
+    const state = mockDb.getState();
+    const audits = state.auditTrail.filter((a) => a.actorName === actor.name || a.entityId === actor.id);
+    const logins: AuditTrailEntry[] = state.loginHistory
+      .filter((l) => l.userId === actor.id || (actor.email && l.email === actor.email))
+      .map((l) => ({
+        id: l.id,
+        timestamp: l.createdAt,
+        actorName: l.email,
+        actorRole: actor.role,
+        action: l.success ? 'LOGIN_SUCCESS' : 'LOGIN_FAILED',
+        entityType: 'AuthSession',
+        entityId: l.userId || actor.id,
+        summary: l.success
+          ? `Successful sign-in from ${l.ipAddress || 'unknown IP'}`
+          : l.failureReason || `Failed sign-in attempt from ${l.ipAddress || 'unknown IP'}`,
+        ipAddress: l.ipAddress || 'Internal',
+        severity: l.success ? 'info' : 'security',
+      }));
+    return [...audits, ...logins]
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
       .slice(0, 20);
   },
 
@@ -2314,7 +2581,9 @@ export const spmsService = {
 
   async markNotificationRead(notificationId: string) {
     if (!ENV.USE_MOCK_API) {
-      return apiClient.patch(`/api/v1/notifications/${notificationId}/read`);
+      const res = await apiClient.patch(`/api/v1/notifications/${notificationId}/read`);
+      notifyLiveMutation();
+      return res;
     }
     mockDb.update((draft) => {
       const n = draft.notifications.find((item) => item.id === notificationId);
@@ -2324,7 +2593,9 @@ export const spmsService = {
 
   async markAllNotificationsRead(role: ActorRole) {
     if (!ENV.USE_MOCK_API) {
-      return apiClient.post('/api/v1/notifications/read-all');
+      const res = await apiClient.post('/api/v1/notifications/read-all');
+      notifyLiveMutation();
+      return res;
     }
     mockDb.update((draft) => {
       draft.notifications.forEach((n) => {

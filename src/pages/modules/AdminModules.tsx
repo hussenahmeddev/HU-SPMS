@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Archive,
   Building2,
   Calendar,
   Check,
@@ -66,7 +68,10 @@ const userCreateSchema = z.object({
   fullName: z.string().min(3, 'Full name must be at least 3 characters'),
   email: z.string().email('Valid institutional email is required'),
   employeeOrStudentId: z.string().optional(),
-  password: z.string().optional(),
+  password: z
+    .string()
+    .optional()
+    .refine((value) => !value || value.length >= 8, 'Password must be at least 8 characters'),
   role: ROLE_ENUM,
   orgUnitId: z.string().min(1, 'Organizational unit is required'),
   title: z.string().min(2, 'Job title is required'),
@@ -136,7 +141,7 @@ export const UsersWorkspace: React.FC<{
   }, [store?.orgUnits, setValue]);
 
   useEffect(() => {
-    if (filterMode === 'add') setCreateOpen(true);
+    setCreateOpen(filterMode === 'add');
   }, [filterMode]);
 
   useEffect(() => {
@@ -153,8 +158,8 @@ export const UsersWorkspace: React.FC<{
     }
   }, [editTarget, store?.orgUnits]);
 
-  if (isLoading || !store) return <DashboardSkeleton />;
   if (error) return <ErrorState message="Unable to load user directory." onRetry={() => refetch()} />;
+  if (isLoading || !store) return <DashboardSkeleton />;
 
   const users = store.users.filter((u) => {
     if (filterMode === 'pending') return u.status === 'pending';
@@ -178,7 +183,11 @@ export const UsersWorkspace: React.FC<{
         title: 'User Account Created',
         message: `${values.fullName} registered as ${ACTOR_ROLES[values.role].label}.`,
       });
-      reset();
+      reset({
+        role: 'DEPARTMENT_HEAD',
+        orgUnitId: store.orgUnits[0]?.id || '',
+        status: 'active',
+      });
       setCreateOpen(false);
     } catch (err) {
       notify({
@@ -860,31 +869,73 @@ const MATRIX_ACTIONS: PermissionAction[] = [
   'export',
 ];
 
+const ACTION_INITIALS: Record<PermissionAction, string> = {
+  view: 'V',
+  create: 'C',
+  update: 'U',
+  delete: 'D',
+  submit: 'S',
+  review: 'R',
+  approve: 'A',
+  export: 'E',
+};
+
+function formatResourceLabel(resource: string): string {
+  return resource.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export const RolesPermissionsWorkspace: React.FC<{
   mode?: 'roles' | 'permissions' | 'matrix';
 }> = ({ mode = 'matrix' }) => {
-  const { data: store, isLoading, refetch } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
+  const { canUpdate } = useAuth();
   const { notify } = useToast();
+  const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
-  const [selectedRole, setSelectedRole] = useState<ActorRole>('SPDO');
+  const initialRole = (location.state as { role?: ActorRole } | null)?.role;
+  const [selectedRole, setSelectedRole] = useState<ActorRole>(initialRole || 'SPDO');
   const [resourceFilter, setResourceFilter] = useState('');
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const canEdit = canUpdate('roles');
 
-  const { data: roleHistory = [], refetch: refetchHistory } = useQuery({
+  const {
+    data: roleHistory = [],
+    isLoading: historyLoading,
+    isError: historyError,
+    refetch: refetchHistory,
+  } = useQuery({
     queryKey: ['role-change-history'],
     queryFn: () => spmsService.getRoleChangeHistory(),
   });
 
+  useEffect(() => {
+    if (initialRole) setSelectedRole(initialRole);
+  }, [initialRole]);
+
+  if (error) {
+    return <ErrorState message="Unable to load role & permission policy." onRetry={() => refetch()} />;
+  }
   if (isLoading || !store) return <DashboardSkeleton />;
 
+  const resourceQuery = resourceFilter.trim().toLowerCase();
   const filteredResources = MATRIX_RESOURCES.filter((r) =>
-    resourceFilter ? r.toLowerCase().includes(resourceFilter.toLowerCase()) : true
+    resourceQuery ? formatResourceLabel(r).toLowerCase().includes(resourceQuery) : true
   );
+  const roleMeta = ACTOR_ROLES[selectedRole];
+  const selectedPerms = store.rolePermissions[selectedRole] || {};
+  const selectedPermTotal = Object.values(selectedPerms).reduce((sum, list) => sum + list.length, 0);
+  const selectedRoleUsers = store.users.filter((u) => u.role === selectedRole).length;
 
   const handleToggle = async (role: ActorRole, res: ResourceType, action: PermissionAction) => {
+    const key = `${role}:${res}:${action}`;
+    if (!canEdit || busyKey) return;
+    setBusyKey(key);
     try {
       await spmsService.toggleRolePermission(role, res, action);
       await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
-      refetchHistory();
+      await refetchHistory();
       notify({
         type: 'success',
         title: 'Permission Updated',
@@ -896,180 +947,364 @@ export const RolesPermissionsWorkspace: React.FC<{
         title: 'Security Guardrail Enforced',
         message: err instanceof Error ? err.message : 'Cannot modify protected administrative permission.',
       });
+    } finally {
+      setBusyKey(null);
     }
   };
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([refetch(), refetchHistory()]);
+      notify({ type: 'info', title: 'Policy Refreshed', message: 'Reloaded role permissions and change history.' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const heading =
+    mode === 'roles'
+      ? 'Eight Core Institutional Roles'
+      : mode === 'permissions'
+        ? 'Role Permission Assignment'
+        : 'RBAC Permission Matrix';
+  const subtitle =
+    mode === 'roles'
+      ? 'Inspect the eight core institutional roles, their membership, permission coverage, and recent role changes.'
+      : mode === 'permissions'
+        ? `Toggle resource/action rights for ${roleMeta.label}. Core System Administrator recovery permissions are locked against self-revocation.`
+        : 'Read-only cross-role overview of every resource/action permission granted across the eight institutional roles.';
+
+  const historySection = (
+    <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <History className="h-4 w-4 text-[#1166A5]" />
+          <h3 className="text-sm font-bold text-[#12324D]">Role & Permission Change History</h3>
+        </div>
+        <button
+          type="button"
+          onClick={() => refetchHistory()}
+          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-[#12324D] hover:bg-slate-50"
+        >
+          Reload History
+        </button>
+      </div>
+      {historyError ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-50 px-3 py-2 text-xs text-[#DC4652]">
+          <span>Unable to load role change history.</span>
+          <button type="button" onClick={() => refetchHistory()} className="font-semibold underline">
+            Retry
+          </button>
+        </div>
+      ) : historyLoading ? (
+        <p className="text-xs text-[#64748B]">Loading role change history...</p>
+      ) : roleHistory.length === 0 ? (
+        <p className="text-xs text-[#64748B]">No role or permission modifications recorded yet.</p>
+      ) : (
+        <div className="divide-y divide-slate-100 text-xs">
+          {roleHistory.slice(0, 12).map((item) => (
+            <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+              <div>
+                <span className="font-semibold text-[#12324D]">{item.actorName}</span>{' '}
+                <span className="text-[#64748B]">— {item.summary}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <StatusBadge status={item.action} />
+                <span className="text-[11px] text-slate-400">
+                  {item.timestamp ? item.timestamp.slice(0, 16).replace('T', ' ') : ''}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-[#12324D]">
-            {mode === 'roles'
-              ? 'Eight Core Institutional Roles'
-              : mode === 'permissions'
-                ? 'Role Permission Assignment'
-                : 'RBAC Permission Matrix'}
-          </h2>
-          <p className="text-xs text-[#64748B]">
-            Exactly eight core actor roles enforced across frontend and NestJS RBAC guards. Core admin self-lockout protection is active.
-          </p>
+          <h2 className="text-lg font-bold text-[#12324D]">{heading}</h2>
+          <p className="text-xs text-[#64748B]">{subtitle}</p>
         </div>
         <button
           type="button"
-          onClick={() => {
-            refetch();
-            refetchHistory();
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+          disabled={refreshing}
+          onClick={handleRefresh}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50 disabled:opacity-60"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           Refresh Policy
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {ROLE_LIST.map((r) => {
-          const userCount = store.users.filter((u) => u.role === r.role).length;
-          const permCount = Object.values(store.rolePermissions[r.role] || {}).reduce(
-            (sum, list) => sum + list.length,
-            0
-          );
-          return (
-            <div
-              key={r.role}
-              onClick={() => setSelectedRole(r.role)}
-              className={`cursor-pointer rounded-2xl border bg-white p-4 shadow-card transition ${
-                selectedRole === r.role ? 'border-[#1166A5] ring-2 ring-[#1166A5]/15' : 'border-slate-200/80'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <ShieldCheck className="h-5 w-5 text-[#1166A5]" />
-                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-[#64748B]">
-                  {userCount} users · {permCount} perms
-                </span>
-              </div>
-              <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{r.label}</h3>
-              <p className="mt-1 text-xs text-[#64748B]">{r.description}</p>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-[#12324D]">
-              Permissions for: <span className="text-[#1166A5]">{ACTOR_ROLES[selectedRole].label}</span>
-            </h3>
-            <p className="text-xs text-[#64748B]">
-              Toggle resource/action rights below. Core System Administrator recovery permissions are locked against self-revocation.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              value={resourceFilter}
-              onChange={(e) => setResourceFilter(e.target.value)}
-              placeholder="Filter resources..."
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-            />
-            <select
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value as ActorRole)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-[#12324D]"
-            >
-              {ROLE_LIST.map((r) => (
-                <option key={r.role} value={r.role}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-100 bg-slate-50 text-[11px] uppercase text-[#64748B]">
-                <th className="px-3 py-2.5">Resource</th>
-                {MATRIX_ACTIONS.map((a) => (
-                  <th key={a} className="px-3 py-2.5 text-center">
-                    {a}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredResources.map((res) => {
-                const perms = store.rolePermissions[selectedRole]?.[res] || [];
-                return (
-                  <tr key={res} className="hover:bg-slate-50">
-                    <td className="px-3 py-2.5 font-semibold text-[#12324D]">
-                      {res.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
-                    </td>
+      {mode === 'roles' && (
+        <>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {ROLE_LIST.map((r) => {
+              const userCount = store.users.filter((u) => u.role === r.role).length;
+              const rolePerms = store.rolePermissions[r.role] || {};
+              const permCount = Object.values(rolePerms).reduce((sum, list) => sum + list.length, 0);
+              return (
+                <div key={r.role} className="flex flex-col rounded-2xl border border-slate-200/80 bg-white p-4 shadow-card">
+                  <div className="flex items-center justify-between">
+                    <ShieldCheck className="h-5 w-5 text-[#1166A5]" />
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-[#64748B]">
+                      {userCount} users · {permCount} perms
+                    </span>
+                  </div>
+                  <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{r.label}</h3>
+                  <p className="mt-1 flex-1 text-xs text-[#64748B]">{r.description}</p>
+                  <div className="mt-3 flex flex-wrap gap-1">
                     {MATRIX_ACTIONS.map((action) => {
-                      const active = perms.includes(action);
-                      const isProtected =
-                        selectedRole === 'SYSTEM_ADMIN' &&
-                        active &&
-                        ['users:view', 'users:update', 'roles:view', 'roles:update'].includes(`${res}:${action}`);
+                      const count = Object.values(rolePerms).filter((list) => list.includes(action)).length;
+                      if (!count) return null;
                       return (
-                        <td key={action} className="px-3 py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleToggle(selectedRole, res, action)}
-                            aria-label={`${selectedRole} ${res} ${action}`}
-                            title={
-                              isProtected
-                                ? 'Protected core admin permission'
-                                : `Toggle ${res}:${action}`
-                            }
-                            className={`inline-flex h-6 w-6 items-center justify-center rounded-md border transition ${
-                              active
-                                ? isProtected
-                                  ? 'border-[#07518C] bg-[#07518C] text-white'
-                                  : 'border-[#1166A5] bg-[#1166A5] text-white'
-                                : 'border-slate-200 bg-white text-transparent hover:border-slate-300'
-                            }`}
-                          >
-                            {isProtected ? <Lock className="h-3 w-3" /> : <Check className="h-3.5 w-3.5" />}
-                          </button>
+                        <span
+                          key={action}
+                          title={`${count} resources with ${action} permission`}
+                          className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#64748B]"
+                        >
+                          {ACTION_INITIALS[action]} {count}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/admin/roles/permissions', { state: { role: r.role } })}
+                    className="mt-4 rounded-xl bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
+                  >
+                    {canEdit ? 'Manage Permissions' : 'View Permissions'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {historySection}
+        </>
+      )}
+
+      {mode === 'permissions' && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-card">
+            <div>
+              <p className="text-sm font-bold text-[#12324D]">{roleMeta.label}</p>
+              <p className="text-xs text-[#64748B]">{roleMeta.description}</p>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] font-semibold text-[#64748B]">
+              <span className="rounded-lg bg-slate-100 px-2.5 py-1">{selectedRoleUsers} users</span>
+              <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[#1166A5]">{selectedPermTotal} permissions</span>
+            </div>
+          </div>
+          {!canEdit && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-[#9A5B00]">
+              Read-only: your role does not include permission to modify role policies.
+            </div>
+          )}
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#12324D]">
+                  Permissions for: <span className="text-[#1166A5]">{roleMeta.label}</span>
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  Toggle resource/action rights below. Core System Administrator recovery permissions are locked against self-revocation.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={resourceFilter}
+                  onChange={(e) => setResourceFilter(e.target.value)}
+                  placeholder="Filter resources..."
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+                <select
+                  value={selectedRole}
+                  onChange={(e) => setSelectedRole(e.target.value as ActorRole)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-[#12324D]"
+                >
+                  {ROLE_LIST.map((r) => (
+                    <option key={r.role} value={r.role}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 bg-slate-50 text-[11px] uppercase text-[#64748B]">
+                    <th className="px-3 py-2.5">Resource</th>
+                    {MATRIX_ACTIONS.map((a) => (
+                      <th key={a} className="px-3 py-2.5 text-center">
+                        {a}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredResources.length === 0 && (
+                    <tr>
+                      <td colSpan={MATRIX_ACTIONS.length + 1} className="px-3 py-6 text-center text-xs text-[#64748B]">
+                        No resources match "{resourceFilter}".
+                      </td>
+                    </tr>
+                  )}
+                  {filteredResources.map((res) => {
+                    const perms = store.rolePermissions[selectedRole]?.[res] || [];
+                    return (
+                      <tr key={res} className="hover:bg-slate-50">
+                        <td className="px-3 py-2.5 font-semibold text-[#12324D]">{formatResourceLabel(res)}</td>
+                        {MATRIX_ACTIONS.map((action) => {
+                          const active = perms.includes(action);
+                          const cellKey = `${selectedRole}:${res}:${action}`;
+                          const cellBusy = busyKey === cellKey;
+                          const isProtected =
+                            selectedRole === 'SYSTEM_ADMIN' &&
+                            active &&
+                            ['users:view', 'users:update', 'roles:view', 'roles:update'].includes(`${res}:${action}`);
+                          return (
+                            <td key={action} className="px-3 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleToggle(selectedRole, res, action)}
+                                disabled={!canEdit || Boolean(busyKey)}
+                                aria-label={`${selectedRole} ${res} ${action}`}
+                                title={
+                                  isProtected
+                                    ? 'Protected core admin permission'
+                                    : `Toggle ${res}:${action}`
+                                }
+                                className={`inline-flex h-6 w-6 items-center justify-center rounded-md border transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                  active
+                                    ? isProtected
+                                      ? 'border-[#07518C] bg-[#07518C] text-white'
+                                      : 'border-[#1166A5] bg-[#1166A5] text-white'
+                                    : 'border-slate-200 bg-white text-transparent hover:border-slate-300'
+                                }`}
+                              >
+                                {cellBusy ? (
+                                  <RefreshCw className="h-3 w-3 animate-spin text-white" />
+                                ) : isProtected ? (
+                                  <Lock className="h-3 w-3" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {mode === 'matrix' && (
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#12324D]">Institutional RBAC Permission Matrix</h3>
+              <p className="text-xs text-[#64748B]">
+                Read-only cross-role view. Select a role to edit its permissions in Role Permissions.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={resourceFilter}
+                onChange={(e) => setResourceFilter(e.target.value)}
+                placeholder="Filter resources..."
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+              <select
+                value={selectedRole}
+                onChange={(e) => setSelectedRole(e.target.value as ActorRole)}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-[#12324D]"
+              >
+                {ROLE_LIST.map((r) => (
+                  <option key={r.role} value={r.role}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => navigate('/admin/roles/permissions', { state: { role: selectedRole } })}
+                className="rounded-xl bg-[#1166A5] px-3 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+              >
+                {canEdit ? 'Edit' : 'View'} {roleMeta.shortLabel} Permissions
+              </button>
+            </div>
+          </div>
+          <div className="mb-3 flex flex-wrap gap-2 text-[10px] font-semibold text-[#64748B]">
+            {MATRIX_ACTIONS.map((a) => (
+              <span key={a} className="rounded bg-slate-100 px-2 py-1">
+                {ACTION_INITIALS[a]} = {a}
+              </span>
+            ))}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-100 bg-slate-50 text-[11px] uppercase text-[#64748B]">
+                  <th className="px-3 py-2.5">Resource</th>
+                  {ROLE_LIST.map((r) => (
+                    <th key={r.role} className="px-3 py-2.5 text-center" title={r.label}>
+                      {r.shortLabel}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredResources.length === 0 && (
+                  <tr>
+                    <td colSpan={ROLE_LIST.length + 1} className="px-3 py-6 text-center text-xs text-[#64748B]">
+                      No resources match "{resourceFilter}".
+                    </td>
+                  </tr>
+                )}
+                {filteredResources.map((res) => (
+                  <tr key={res} className="hover:bg-slate-50">
+                    <td className="px-3 py-2.5 font-semibold text-[#12324D]">{formatResourceLabel(res)}</td>
+                    {ROLE_LIST.map((r) => {
+                      const perms = store.rolePermissions[r.role]?.[res] || [];
+                      return (
+                        <td key={r.role} className="px-3 py-2.5 text-center">
+                          {perms.length === 0 ? (
+                            <span className="text-slate-300">—</span>
+                          ) : (
+                            <div className="flex flex-wrap justify-center gap-1">
+                              {perms.map((p) => (
+                                <span
+                                  key={p}
+                                  title={`${r.label}: ${res}:${p}`}
+                                  className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-[#1166A5]"
+                                >
+                                  {ACTION_INITIALS[p] || p.slice(0, 1).toUpperCase()}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
                       );
                     })}
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
-        <div className="mb-3 flex items-center gap-2">
-          <History className="h-4 w-4 text-[#1166A5]" />
-          <h3 className="text-sm font-bold text-[#12324D]">Role & Permission Change History</h3>
-        </div>
-        {roleHistory.length === 0 ? (
-          <p className="text-xs text-[#64748B]">No role or permission modifications recorded yet.</p>
-        ) : (
-          <div className="divide-y divide-slate-100 text-xs">
-            {roleHistory.slice(0, 12).map((item) => (
-              <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <div>
-                  <span className="font-semibold text-[#12324D]">{item.actorName}</span>{' '}
-                  <span className="text-[#64748B]">— {item.summary}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <StatusBadge status={item.action} />
-                  <span className="text-[11px] text-slate-400">
-                    {item.timestamp ? item.timestamp.slice(0, 16).replace('T', ' ') : ''}
-                  </span>
-                </div>
-              </div>
-            ))}
+                ))}
+              </tbody>
+            </table>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1158,7 +1393,7 @@ function validateOrgUnitPlacement(
 export const OrgStructureWorkspace: React.FC<{
   unitType?: OrgUnit['type'] | 'all';
 }> = ({ unitType = 'all' }) => {
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
   const { canCreate, canUpdate } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
@@ -1235,6 +1470,7 @@ export const OrgStructureWorkspace: React.FC<{
     );
   }, [allUnits, formState.type, editTarget]);
 
+  if (error) return <ErrorState message="Unable to load organizational structure." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
 
   const query = searchQuery.trim().toLowerCase();
@@ -1931,7 +2167,7 @@ export const ReportingCyclesWorkspace: React.FC<{
   const inferredTab: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines' =
     viewMode || (filterType === 'strategic' ? 'strategic_periods' : 'cycles');
 
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
   const { canCreate, canUpdate } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
@@ -1944,16 +2180,19 @@ export const ReportingCyclesWorkspace: React.FC<{
   // Academic Year modal state
   const [ayOpen, setAyOpen] = useState(false);
   const [ayEdit, setAyEdit] = useState<AcademicYear | null>(null);
+  const [aySaving, setAySaving] = useState(false);
   const [ayForm, setAyForm] = useState({ label: '', startDate: '2027-07-01', endDate: '2028-06-30', isCurrent: false });
 
   // Strategic Period modal state
   const [spOpen, setSpOpen] = useState(false);
   const [spEdit, setSpEdit] = useState<StrategicPeriod | null>(null);
+  const [spSaving, setSpSaving] = useState(false);
   const [spForm, setSpForm] = useState({ name: '', startYear: 2025, endYear: 2030, status: 'open' as StrategicPeriod['status'] });
 
   // Reporting Cycle modal state
   const [cycleOpen, setCycleOpen] = useState(false);
   const [cycleEdit, setCycleEdit] = useState<ReportingCycle | null>(null);
+  const [cycleSaving, setCycleSaving] = useState(false);
   const [cycleForm, setCycleForm] = useState({
     name: '',
     academicYear: '2026/27 (2019 E.C.)',
@@ -1964,10 +2203,84 @@ export const ReportingCyclesWorkspace: React.FC<{
     status: 'open' as ReportingCycle['status'],
   });
 
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    { kind: 'academic' | 'strategic' | 'cycle'; id: string; name: string } | null
+  >(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  if (error) {
+    return <ErrorState message="Unable to load academic and reporting configuration." onRetry={() => refetch()} />;
+  }
   if (isLoading || !store) return <DashboardSkeleton />;
+
   const invalidate = () => queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
 
   const cycles = store.reportingCycles.filter((c) => (filterType === 'all' ? true : c.periodType === filterType));
+  const displayedCycles =
+    activeTab === 'deadlines'
+      ? [...cycles].sort((a, b) => a.submissionDeadline.localeCompare(b.submissionDeadline))
+      : cycles;
+  const academicYearLabels = store.academicYears.map((a) => a.label).filter(Boolean);
+  const cycleAcademicOptions = Array.from(new Set([...academicYearLabels, cycleForm.academicYear])).filter(Boolean);
+
+  const runRowAction = async (key: string, action: () => Promise<void>) => {
+    if (busyKey) return;
+    setBusyKey(key);
+    try {
+      await action();
+      await invalidate();
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Action Failed',
+        message: err instanceof Error ? err.message : 'Unable to complete the requested change.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      if (deleteTarget.kind === 'academic') {
+        await spmsService.deleteAcademicYear(deleteTarget.id);
+        notify({ type: 'info', title: 'Academic Year Removed', message: deleteTarget.name });
+      } else if (deleteTarget.kind === 'strategic') {
+        const result = (await spmsService.deleteStrategicPeriod(deleteTarget.id)) as
+          | { archived?: boolean }
+          | undefined;
+        if (result?.archived) {
+          notify({
+            type: 'info',
+            title: 'Strategic Period Archived',
+            message: `${deleteTarget.name} is referenced by reporting periods and was closed instead of deleted.`,
+          });
+        } else {
+          notify({ type: 'info', title: 'Strategic Period Removed', message: deleteTarget.name });
+        }
+      } else {
+        await spmsService.deleteReportingCycle(deleteTarget.id);
+        notify({
+          type: 'info',
+          title: 'Reporting Period Closed & Archived',
+          message: `${deleteTarget.name} has been closed and preserved for reporting history.`,
+        });
+      }
+      await invalidate();
+      setDeleteTarget(null);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Cannot Delete',
+        message: err instanceof Error ? err.message : 'Unable to complete deletion.',
+      });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -1994,7 +2307,10 @@ export const ReportingCyclesWorkspace: React.FC<{
                 setCycleEdit(null);
                 setCycleForm({
                   name: '',
-                  academicYear: store.settings.currentAcademicYear,
+                  academicYear:
+                    store.academicYears.find((a) => a.isCurrent)?.label ||
+                    store.academicYears[0]?.label ||
+                    store.settings.currentAcademicYear,
                   periodType: filterType === 'all' ? 'quarterly' : filterType,
                   startDate: '2027-01-01',
                   endDate: '2027-03-31',
@@ -2063,18 +2379,21 @@ export const ReportingCyclesWorkspace: React.FC<{
                     {!r.isCurrent && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await spmsService.updateAcademicYear(r.id, { isCurrent: true });
-                          await invalidate();
-                          notify({ type: 'success', title: 'Academic Year Activated', message: r.label });
-                        }}
-                        className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A]"
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          runRowAction(`ay-current-${r.id}`, async () => {
+                            await spmsService.updateAcademicYear(r.id, { isCurrent: true });
+                            notify({ type: 'success', title: 'Academic Year Activated', message: r.label });
+                          })
+                        }
+                        className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A] disabled:opacity-50"
                       >
-                        Set Current
+                        {busyKey === `ay-current-${r.id}` ? 'Activating...' : 'Set Current'}
                       </button>
                     )}
                     <button
                       type="button"
+                      title="Edit Academic Year"
                       onClick={() => {
                         setAyEdit(r);
                         setAyForm({ label: r.label, startDate: r.startDate, endDate: r.endDate, isCurrent: r.isCurrent });
@@ -2087,16 +2406,10 @@ export const ReportingCyclesWorkspace: React.FC<{
                     {!r.isCurrent && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            await spmsService.deleteAcademicYear(r.id);
-                            await invalidate();
-                            notify({ type: 'info', title: 'Academic Year Removed', message: r.label });
-                          } catch (err) {
-                            notify({ type: 'error', title: 'Cannot Delete', message: err instanceof Error ? err.message : 'In use' });
-                          }
-                        }}
-                        className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652]"
+                        title="Delete Unused Academic Year"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => setDeleteTarget({ kind: 'academic', id: r.id, name: r.label })}
+                        className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652] disabled:opacity-50"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -2127,6 +2440,7 @@ export const ReportingCyclesWorkspace: React.FC<{
                   <div className="flex gap-1.5">
                     <button
                       type="button"
+                      title="Edit Strategic Period"
                       onClick={() => {
                         setSpEdit(r);
                         setSpForm({ name: r.name, startYear: r.startYear, endYear: r.endYear, status: r.status });
@@ -2138,24 +2452,24 @@ export const ReportingCyclesWorkspace: React.FC<{
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const next = r.status === 'open' ? 'closed' : 'open';
-                        await spmsService.updateStrategicPeriod(r.id, { status: next });
-                        await invalidate();
-                        notify({ type: 'success', title: 'Period Updated', message: `${r.name} is now ${next}.` });
-                      }}
-                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#12324D]"
+                      disabled={Boolean(busyKey)}
+                      onClick={() =>
+                        runRowAction(`sp-toggle-${r.id}`, async () => {
+                          const next = r.status === 'open' ? 'closed' : 'open';
+                          await spmsService.updateStrategicPeriod(r.id, { status: next });
+                          notify({ type: 'success', title: 'Period Updated', message: `${r.name} is now ${next}.` });
+                        })
+                      }
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#12324D] disabled:opacity-50"
                     >
-                      {r.status === 'open' ? 'Close' : 'Open'}
+                      {busyKey === `sp-toggle-${r.id}` ? 'Updating...' : r.status === 'open' ? 'Close' : 'Open'}
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await spmsService.deleteStrategicPeriod(r.id);
-                        await invalidate();
-                        notify({ type: 'info', title: 'Strategic Period Updated' });
-                      }}
-                      className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652]"
+                      title="Delete or Archive Strategic Period"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => setDeleteTarget({ kind: 'strategic', id: r.id, name: r.name })}
+                      className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652] disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -2168,7 +2482,7 @@ export const ReportingCyclesWorkspace: React.FC<{
 
       {(activeTab === 'cycles' || activeTab === 'deadlines') && (
         <DataTable<ReportingCycle>
-          data={cycles}
+          data={displayedCycles}
           rowKey={(r) => r.id}
           exportFilename={`hu-reporting-${activeTab}`}
           columns={[
@@ -2218,15 +2532,26 @@ export const ReportingCyclesWorkspace: React.FC<{
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const next = r.status === 'open' ? 'closed' : 'open';
-                        await spmsService.updateCycleStatus(r.id, next);
-                        await invalidate();
-                        notify({ type: 'success', title: 'Cycle Updated', message: `${r.name} is now ${next}.` });
-                      }}
-                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#12324D]"
+                      disabled={Boolean(busyKey)}
+                      onClick={() =>
+                        runRowAction(`cycle-toggle-${r.id}`, async () => {
+                          const next = r.status === 'open' ? 'closed' : 'open';
+                          await spmsService.updateCycleStatus(r.id, next);
+                          notify({ type: 'success', title: 'Cycle Updated', message: `${r.name} is now ${next}.` });
+                        })
+                      }
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#12324D] disabled:opacity-50"
                     >
-                      {r.status === 'open' ? 'Close' : 'Open'}
+                      {busyKey === `cycle-toggle-${r.id}` ? 'Updating...' : r.status === 'open' ? 'Close' : 'Open'}
+                    </button>
+                    <button
+                      type="button"
+                      title="Archive / Close Reporting Period"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => setDeleteTarget({ kind: 'cycle', id: r.id, name: r.name })}
+                      className="rounded-lg bg-rose-50 p-1.5 text-[#DC4652] disabled:opacity-50"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ) : null,
@@ -2244,6 +2569,8 @@ export const ReportingCyclesWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (aySaving) return;
+            setAySaving(true);
             try {
               if (ayEdit) {
                 await spmsService.updateAcademicYear(ayEdit.id, ayForm);
@@ -2255,6 +2582,8 @@ export const ReportingCyclesWorkspace: React.FC<{
               setAyOpen(false);
             } catch (err) {
               notify({ type: 'error', title: 'Validation Failed', message: err instanceof Error ? err.message : 'Check dates' });
+            } finally {
+              setAySaving(false);
             }
           }}
           className="space-y-4"
@@ -2279,7 +2608,9 @@ export const ReportingCyclesWorkspace: React.FC<{
           </label>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setAyOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Academic Year</button>
+            <button type="submit" disabled={aySaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {aySaving ? 'Saving...' : 'Save Academic Year'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -2293,6 +2624,8 @@ export const ReportingCyclesWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (spSaving) return;
+            setSpSaving(true);
             try {
               if (spEdit) {
                 await spmsService.updateStrategicPeriod(spEdit.id, spForm);
@@ -2304,6 +2637,8 @@ export const ReportingCyclesWorkspace: React.FC<{
               setSpOpen(false);
             } catch (err) {
               notify({ type: 'error', title: 'Validation Failed', message: err instanceof Error ? err.message : 'Check years' });
+            } finally {
+              setSpSaving(false);
             }
           }}
           className="space-y-4"
@@ -2332,7 +2667,9 @@ export const ReportingCyclesWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setSpOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Strategic Period</button>
+            <button type="submit" disabled={spSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {spSaving ? 'Saving...' : 'Save Strategic Period'}
+            </button>
           </div>
         </form>
       </Modal>
@@ -2346,6 +2683,8 @@ export const ReportingCyclesWorkspace: React.FC<{
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (cycleSaving) return;
+            setCycleSaving(true);
             try {
               if (cycleEdit) {
                 await spmsService.updateReportingCycle(cycleEdit.id, cycleForm);
@@ -2357,6 +2696,8 @@ export const ReportingCyclesWorkspace: React.FC<{
               setCycleOpen(false);
             } catch (err) {
               notify({ type: 'error', title: 'Cycle Validation Failed', message: err instanceof Error ? err.message : 'Check period dates' });
+            } finally {
+              setCycleSaving(false);
             }
           }}
           className="space-y-4"
@@ -2368,7 +2709,17 @@ export const ReportingCyclesWorkspace: React.FC<{
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-semibold">Academic Year</label>
-              <input value={cycleForm.academicYear} onChange={(e) => setCycleForm({ ...cycleForm, academicYear: e.target.value })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              <select
+                value={cycleForm.academicYear}
+                onChange={(e) => setCycleForm({ ...cycleForm, academicYear: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              >
+                {cycleAcademicOptions.map((label) => (
+                  <option key={label} value={label}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Period Type</label>
@@ -2404,10 +2755,39 @@ export const ReportingCyclesWorkspace: React.FC<{
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setCycleOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">Save Cycle</button>
+            <button type="submit" disabled={cycleSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {cycleSaving ? 'Saving...' : 'Save Cycle'}
+            </button>
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleteBusy) setDeleteTarget(null);
+        }}
+        title={
+          deleteTarget?.kind === 'academic'
+            ? 'Delete Academic Year'
+            : deleteTarget?.kind === 'strategic'
+              ? 'Delete or Archive Strategic Period'
+              : 'Close & Archive Reporting Period'
+        }
+        message={
+          deleteTarget?.kind === 'academic'
+            ? `Delete academic year "${deleteTarget.name}"? This is only allowed when no reporting periods reference it.`
+            : deleteTarget?.kind === 'strategic'
+              ? `Delete strategic period "${deleteTarget.name}"? If any reporting period references it, the period is closed/archived instead of deleted to preserve reporting history.`
+              : `Close and archive reporting period "${deleteTarget?.name}"? The period is marked Closed and retained for audit and reporting history.`
+        }
+        confirmLabel={
+          deleteTarget?.kind === 'cycle' ? 'Close & Archive' : deleteTarget?.kind === 'strategic' ? 'Delete / Archive' : 'Delete'
+        }
+        variant="danger"
+        busy={deleteBusy}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 };
@@ -2415,28 +2795,69 @@ export const ReportingCyclesWorkspace: React.FC<{
 // =========================================================================
 // 5. SYSTEM CONFIGURATION WORKSPACE (SECTION-SPECIFIC)
 // =========================================================================
+const SETTINGS_SECTION_KEYS: Record<
+  'general' | 'profile' | 'branding' | 'notifications' | 'security',
+  Array<keyof SystemSettings>
+> = {
+  general: [
+    'shortName',
+    'currentAcademicYear',
+    'currentQuarter',
+    'requireEvidenceOnSubmit',
+    'autoLockAfterDeadline',
+  ],
+  profile: ['universityName', 'universityCode', 'motto', 'address', 'website', 'contactEmail', 'contactPhone'],
+  branding: ['logoUrl', 'primaryColor', 'accentColor', 'footerText'],
+  notifications: ['emailNotificationsEnabled', 'deadlineReminderDays', 'digestFrequency'],
+  security: [
+    'sessionTimeoutMinutes',
+    'passwordMinLength',
+    'maxFailedLoginAttempts',
+    'auditRetentionDays',
+    'requireMfaForAdmins',
+  ],
+};
+
 export const SystemConfigWorkspace: React.FC<{
   section?: 'general' | 'profile' | 'branding' | 'notifications' | 'security';
 }> = ({ section = 'general' }) => {
-  const { data: store, isLoading } = useSpmsData();
+  const { data: store, isLoading, error, refetch } = useSpmsData();
+  const { canUpdate } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const [formState, setFormState] = useState<SystemSettings | undefined>(store?.settings);
   const [saving, setSaving] = useState(false);
+  const canEdit = canUpdate('system_config');
 
   useEffect(() => {
     if (store?.settings) {
       setFormState(store.settings);
     }
-  }, [store?.settings]);
+  }, [store?.settings, section]);
 
+  if (error) {
+    return <ErrorState message="Unable to load system configuration." onRetry={() => refetch()} />;
+  }
   if (isLoading || !store || !formState) return <DashboardSkeleton />;
+
+  const academicYearOptions = Array.from(
+    new Set(
+      [...store.academicYears.map((a) => a.label), formState.currentAcademicYear].filter(
+        (label): label is string => Boolean(label && label.trim())
+      )
+    )
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit || saving) return;
     setSaving(true);
     try {
-      await spmsService.updateSystemSettings(formState);
+      const patch: Partial<SystemSettings> = {};
+      for (const key of SETTINGS_SECTION_KEYS[section]) {
+        (patch as Record<string, unknown>)[key] = formState[key];
+      }
+      await spmsService.updateSystemSettings(patch);
       await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
       notify({
         type: 'success',
@@ -2474,7 +2895,14 @@ export const SystemConfigWorkspace: React.FC<{
         </p>
       </div>
 
+      {!canEdit && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-[#9A5B00]">
+          Read-only: your role does not include permission to modify system configuration.
+        </div>
+      )}
+
       <form onSubmit={handleSave} className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+        <fieldset disabled={!canEdit || saving} className="space-y-4 disabled:opacity-80">
         {section === 'general' && (
           <>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -2489,12 +2917,18 @@ export const SystemConfigWorkspace: React.FC<{
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">Current Academic Year</label>
-                <input
+                <select
                   required
                   value={formState.currentAcademicYear}
                   onChange={(e) => setFormState({ ...formState, currentAcademicYear: e.target.value })}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
+                >
+                  {academicYearOptions.map((label) => (
+                    <option key={label} value={label}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">Active Reporting Quarter</label>
@@ -2586,6 +3020,14 @@ export const SystemConfigWorkspace: React.FC<{
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
             </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">SPDO Contact Phone</label>
+              <input
+                value={formState.contactPhone || ''}
+                onChange={(e) => setFormState({ ...formState, contactPhone: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
           </div>
         )}
 
@@ -2626,6 +3068,25 @@ export const SystemConfigWorkspace: React.FC<{
                   <input
                     value={formState.primaryColor}
                     onChange={(e) => setFormState({ ...formState, primaryColor: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold flex items-center gap-1.5">
+                  <Palette className="h-3.5 w-3.5 text-[#1166A5]" />
+                  Accent Brand Color
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={formState.accentColor || '#E99A21'}
+                    onChange={(e) => setFormState({ ...formState, accentColor: e.target.value })}
+                    className="h-9 w-12 rounded-lg border border-slate-200"
+                  />
+                  <input
+                    value={formState.accentColor || '#E99A21'}
+                    onChange={(e) => setFormState({ ...formState, accentColor: e.target.value })}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                   />
                 </div>
@@ -2756,18 +3217,21 @@ export const SystemConfigWorkspace: React.FC<{
           </div>
         )}
 
+        </fieldset>
+
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
+            disabled={!canEdit || saving}
             onClick={() => setFormState(store.settings)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-[#12324D]"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-[#12324D] disabled:opacity-50"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={!canEdit || saving}
             className="rounded-xl bg-[#1166A5] px-5 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60"
           >
             {saving ? 'Saving...' : 'Save Configuration'}

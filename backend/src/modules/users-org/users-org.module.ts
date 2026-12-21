@@ -921,10 +921,56 @@ export class UsersOrgService {
     return rp;
   }
 
+  private static readonly PUBLIC_SETTING_KEYS = new Set([
+    'universityName',
+    'shortName',
+    'motto',
+    'universityCode',
+    'address',
+    'website',
+    'contactEmail',
+    'contactPhone',
+    'logoUrl',
+    'accentColor',
+    'footerText',
+    'currentAcademicYear',
+    'currentQuarter',
+    'primaryColor',
+    'emailNotificationsEnabled',
+    'autoLockAfterDeadline',
+    'sessionTimeoutMinutes',
+    'requireEvidenceOnSubmit',
+    'passwordMinLength',
+    'maxFailedLoginAttempts',
+    'requireMfaForAdmins',
+    'auditRetentionDays',
+    'deadlineReminderDays',
+    'digestFrequency',
+  ]);
+
+  // Internal rows such as per-user notification preferences or integration secrets must never leak.
+  private static readonly SENSITIVE_SETTING_PATTERN = /(secret|password|token|private_key|db_|notif_prefs_)/i;
+  private static readonly SAFE_SENSITIVE_KEYS = new Set(['passwordMinLength']);
+  private static readonly NUMERIC_SETTING_BOUNDS: Record<string, [number, number]> = {
+    sessionTimeoutMinutes: [5, 480],
+    passwordMinLength: [8, 64],
+    maxFailedLoginAttempts: [3, 20],
+    auditRetentionDays: [90, 3650],
+    deadlineReminderDays: [1, 30],
+  };
+
+  private static isExposedSettingKey(key: string): boolean {
+    return (
+      UsersOrgService.PUBLIC_SETTING_KEYS.has(key) &&
+      (!UsersOrgService.SENSITIVE_SETTING_PATTERN.test(key) ||
+        UsersOrgService.SAFE_SENSITIVE_KEYS.has(key))
+    );
+  }
+
   async getSettings() {
     const rows = await this.settingRepo.find();
     return rows.reduce<Record<string, string>>((acc, r) => {
-      if (!/(secret|password|token|private_key|db_)/i.test(r.settingKey)) {
+      if (UsersOrgService.isExposedSettingKey(r.settingKey)) {
         acc[r.settingKey] = r.settingValue;
       }
       return acc;
@@ -932,16 +978,56 @@ export class UsersOrgService {
   }
 
   async updateSettings(payload: Record<string, string | boolean | number>, actor: AuthenticatedUser) {
-    const updatedKeys: string[] = [];
-    for (const [k, v] of Object.entries(payload)) {
-      if (/(secret|password|token|private_key|db_)/i.test(k)) {
+    const normalized: Record<string, string> = {};
+    for (const [k, rawValue] of Object.entries(payload || {})) {
+      if (!UsersOrgService.PUBLIC_SETTING_KEYS.has(k)) {
+        throw new BadRequestException(`Setting key ${k} is not a recognized configurable setting.`);
+      }
+      if (
+        UsersOrgService.SENSITIVE_SETTING_PATTERN.test(k) &&
+        !UsersOrgService.SAFE_SENSITIVE_KEYS.has(k)
+      ) {
         throw new BadRequestException(`Setting key ${k} cannot be modified through general settings.`);
       }
+      if (rawValue === undefined || rawValue === null || typeof rawValue === 'object') {
+        throw new BadRequestException(`Setting ${k} must be a string, number, or boolean value.`);
+      }
+      let value = String(rawValue).trim();
+      const bounds = UsersOrgService.NUMERIC_SETTING_BOUNDS[k];
+      if (bounds) {
+        const numeric = Number(value);
+        if (!Number.isInteger(numeric) || numeric < bounds[0] || numeric > bounds[1]) {
+          throw new BadRequestException(
+            `Setting ${k} must be an integer between ${bounds[0]} and ${bounds[1]}.`
+          );
+        }
+        value = String(numeric);
+      }
+      if (['universityName', 'shortName', 'motto', 'currentAcademicYear'].includes(k) && !value) {
+        throw new BadRequestException(`Setting ${k} cannot be empty.`);
+      }
+      if (k === 'currentQuarter' && !/^Q[1-4]$/.test(value)) {
+        throw new BadRequestException('Setting currentQuarter must be one of Q1, Q2, Q3, or Q4.');
+      }
+      if (k === 'digestFrequency' && !['immediate', 'daily', 'weekly'].includes(value)) {
+        throw new BadRequestException('Setting digestFrequency must be immediate, daily, or weekly.');
+      }
+      if ((k === 'primaryColor' || k === 'accentColor') && !/^#[0-9A-Fa-f]{6}$/.test(value)) {
+        throw new BadRequestException(`Setting ${k} must be a valid hex color (#RRGGBB).`);
+      }
+      if (value.length > 1000) {
+        throw new BadRequestException(`Setting ${k} value is too long.`);
+      }
+      normalized[k] = value;
+    }
+
+    const updatedKeys: string[] = [];
+    for (const [k, v] of Object.entries(normalized)) {
       let row = await this.settingRepo.findOne({ where: { settingKey: k } });
       if (!row) {
-        row = this.settingRepo.create({ id: uuid(), settingKey: k, settingValue: String(v) });
+        row = this.settingRepo.create({ id: uuid(), settingKey: k, settingValue: v });
       } else {
-        row.settingValue = String(v);
+        row.settingValue = v;
       }
       await this.settingRepo.save(row);
       updatedKeys.push(k);
@@ -951,7 +1037,7 @@ export class UsersOrgService {
       actorName: actor.fullName,
       action: 'SYSTEM_SETTINGS_UPDATED',
       resourceType: 'SystemSetting',
-      summary: `Updated institutional configuration keys: ${updatedKeys.join(', ')}.`,
+      summary: `Updated institutional configuration keys: ${updatedKeys.join(', ') || 'none'}.`,
     });
     return this.getSettings();
   }
