@@ -20,6 +20,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Upload,
   UserCircle,
   Wallet,
 } from 'lucide-react';
@@ -2020,6 +2021,7 @@ export const ProfileWorkspace: React.FC = () => {
   const [title, setTitle] = useState(user?.title || '');
   const [profileImage, setProfileImage] = useState(user?.profileImage || '');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -2048,6 +2050,58 @@ export const ProfileWorkspace: React.FC = () => {
 
   if (!user) return null;
   const roleInfo = ACTOR_ROLES[user.role];
+
+  const handleProfileImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type.toLowerCase())) {
+      notify({
+        type: 'error',
+        title: 'Unsupported Image',
+        message: 'Upload a PNG, JPEG, WEBP or GIF image file.',
+      });
+      return;
+    }
+    if (file.size > 500 * 1024) {
+      notify({
+        type: 'error',
+        title: 'Image Too Large',
+        message: 'Profile pictures must be 500 KB or smaller.',
+      });
+      return;
+    }
+    setUploadingImage(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!/^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(result)) {
+        notify({
+          type: 'error',
+          title: 'Invalid Image',
+          message: 'Unable to read the selected image file.',
+        });
+      } else {
+        setProfileImage(result);
+        notify({
+          type: 'success',
+          title: 'Picture Ready',
+          message: 'Selected image loaded. Choose "Save Profile" to persist it.',
+        });
+      }
+      setUploadingImage(false);
+    };
+    reader.onerror = () => {
+      setUploadingImage(false);
+      notify({
+        type: 'error',
+        title: 'Image Read Failed',
+        message: 'Unable to read the selected image file.',
+      });
+    };
+    reader.readAsDataURL(file);
+  };
 
   return (
     <div className="max-w-4xl space-y-6">
@@ -2085,10 +2139,27 @@ export const ProfileWorkspace: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (savingProfile) return;
+            if (savingProfile || uploadingImage) return;
             if (fullName.trim().length < 2) {
               notify({ type: 'error', title: 'Invalid Name', message: 'Full name must be at least 2 characters.' });
               return;
+            }
+            const trimmedImage = profileImage.trim();
+            if (trimmedImage) {
+              const isHttpUrl = /^https?:\/\/[^\s]+$/i.test(trimmedImage) && trimmedImage.length <= 2048;
+              const isLocalPath = /^\/[^\s]+$/.test(trimmedImage) && trimmedImage.length <= 512;
+              const isDataUrl =
+                /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmedImage) &&
+                trimmedImage.length <= 700000;
+              if (!isHttpUrl && !isLocalPath && !isDataUrl) {
+                notify({
+                  type: 'error',
+                  title: 'Invalid Profile Picture',
+                  message:
+                    'Enter an http(s) image URL, a /local-image-path, or upload a PNG/JPEG/WEBP/GIF image up to 500 KB.',
+                });
+                return;
+              }
             }
             setSavingProfile(true);
             try {
@@ -2143,12 +2214,39 @@ export const ProfileWorkspace: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">Avatar / Photo URL</label>
-                <input value={profileImage} onChange={(e) => setProfileImage(e.target.value)} placeholder="/hu-logo.jpg or https://..." className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+                <input value={profileImage.startsWith('data:') ? '' : profileImage} onChange={(e) => setProfileImage(e.target.value)} placeholder="/hu-logo.jpg or https://... or upload below" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <label className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#12324D] hover:bg-slate-50 ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}>
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingImage ? 'Reading Image...' : 'Upload Image'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="hidden"
+                      disabled={uploadingImage}
+                      onChange={handleProfileImageUpload}
+                    />
+                  </label>
+                  {profileImage && (
+                    <button
+                      type="button"
+                      onClick={() => setProfileImage('')}
+                      className="rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-[#64748B] hover:bg-slate-50"
+                    >
+                      Remove Picture
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 text-[10px] text-[#64748B]">
+                  {profileImage.startsWith('data:')
+                    ? 'Uploaded image selected. Save Profile to persist it.'
+                    : 'Use an http(s) URL, a /local-path, or upload a PNG/JPEG/WEBP/GIF up to 500 KB.'}
+                </p>
               </div>
             </div>
           </div>
           <div className="flex justify-end">
-            <button type="submit" disabled={savingProfile} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60">
+            <button type="submit" disabled={savingProfile || uploadingImage} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C] disabled:opacity-60">
               {savingProfile ? 'Saving...' : 'Save Profile'}
             </button>
           </div>

@@ -1,12 +1,16 @@
-import { BadRequestException, ExecutionContext } from '@nestjs/common';
+import { BadRequestException, ConflictException, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
+  AccountStatus,
   CoreActorRole,
   KpiDirection,
   KpiMeasurementType,
+  PeriodStatus,
+  ReportingPeriodType,
 } from '../common/enums/domain.enums';
 import { OrgScopeGuard, PermissionsGuard, RolesGuard } from '../common/guards/auth.guards';
 import { calculateKpiAchievement } from '../common/utilities/kpi-calculator';
+import { AuthService } from '../modules/auth/auth.module';
 import { UsersOrgService } from '../modules/users-org/users-org.module';
 
 function mockContext(user: any, params: any = {}, query: any = {}, body: any = {}): ExecutionContext {
@@ -272,5 +276,432 @@ describe('HU-SPMS System Settings Contract', () => {
         summary: expect.stringContaining('universityName'),
       })
     );
+  });
+});
+
+type Row = Record<string, any>;
+
+function createMockRepo<T extends Row>(initial: T[] = []) {
+  const rows: T[] = initial.map((row) => ({ ...row }));
+  const matches = (row: Row, where: Row = {}) =>
+    Object.entries(where).every(([key, value]) => row[key] === value);
+  return {
+    rows,
+    find: jest.fn(async (opts?: { where?: Row }) =>
+      rows.filter((row) => matches(row, opts?.where)).map((row) => ({ ...row }))
+    ),
+    findOne: jest.fn(async (opts?: { where?: Row }) => {
+      const found = rows.find((row) => matches(row, opts?.where));
+      return found ? { ...found } : null;
+    }),
+    count: jest.fn(async (opts?: { where?: Row }) =>
+      rows.filter((row) => matches(row, opts?.where)).length
+    ),
+    create: jest.fn((data: Row) => ({ ...data })),
+    save: jest.fn(async (input: Row | Row[]) => {
+      const list = Array.isArray(input) ? input : [input];
+      const saved = list.map((entity) => {
+        const existing = rows.find((row) => row.id === entity.id);
+        if (existing) {
+          Object.assign(existing, entity);
+          return existing;
+        }
+        const created = { ...entity } as T;
+        rows.push(created);
+        return created;
+      });
+      return Array.isArray(input) ? saved : saved[0];
+    }),
+    remove: jest.fn(async (entity: Row) => {
+      const index = rows.findIndex((row) => row.id === entity.id);
+      if (index >= 0) rows.splice(index, 1);
+      return entity;
+    }),
+    update: jest.fn(async (criteria: Row, patch: Row) => {
+      rows.forEach((row) => {
+        if (matches(row, criteria)) Object.assign(row, patch);
+      });
+    }),
+  };
+}
+
+function buildAdminService(
+  seed: {
+    users?: Row[];
+    academicYears?: Row[];
+    strategicPeriods?: Row[];
+    reportingPeriods?: Row[];
+  } = {}
+) {
+  const repos = {
+    users: createMockRepo(seed.users ?? []),
+    roles: createMockRepo(),
+    perms: createMockRepo(),
+    userRoles: createMockRepo(),
+    rolePerms: createMockRepo(),
+    orgUnits: createMockRepo(),
+    academicYears: createMockRepo(seed.academicYears ?? []),
+    strategicPeriods: createMockRepo(seed.strategicPeriods ?? []),
+    reportingPeriods: createMockRepo(seed.reportingPeriods ?? []),
+    settings: createMockRepo(),
+    auditLogs: createMockRepo(),
+    notifications: createMockRepo(),
+  };
+  const auditTrail = { log: jest.fn(async () => undefined) };
+  const service = new UsersOrgService(
+    repos.users as any,
+    repos.roles as any,
+    repos.perms as any,
+    repos.userRoles as any,
+    repos.rolePerms as any,
+    repos.orgUnits as any,
+    repos.academicYears as any,
+    repos.strategicPeriods as any,
+    repos.reportingPeriods as any,
+    repos.settings as any,
+    repos.auditLogs as any,
+    repos.notifications as any,
+    auditTrail as any
+  );
+  return { service, auditTrail, ...repos };
+}
+
+describe('HU-SPMS Admin Approval Decisions & Academic Reporting Validation', () => {
+  const actor = { userId: 'u-admin', fullName: 'System Administrator' } as any;
+
+  it('approves and rejects only pending registrations with explicit audit actions', async () => {
+    const { service, auditTrail, users } = buildAdminService({
+      users: [
+        { id: 'u-pending-1', email: 'p1@haramaya.edu.et', fullName: 'Pending One', status: AccountStatus.PENDING },
+        { id: 'u-pending-2', email: 'p2@haramaya.edu.et', fullName: 'Pending Two', status: AccountStatus.PENDING },
+        { id: 'u-pending-3', email: 'p3@haramaya.edu.et', fullName: 'Pending Three', status: AccountStatus.PENDING },
+        { id: 'u-active', email: 'a@haramaya.edu.et', fullName: 'Active User', status: AccountStatus.ACTIVE },
+      ],
+    });
+
+    await expect(service.approveUser('u-pending-1', actor)).resolves.toEqual({
+      id: 'u-pending-1',
+      status: AccountStatus.ACTIVE,
+    });
+    expect(users.rows.find((u) => u.id === 'u-pending-1')?.status).toBe(AccountStatus.ACTIVE);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'USER_APPROVED', resourceId: 'u-pending-1' })
+    );
+
+    await expect(service.rejectUser('u-pending-2', actor)).resolves.toEqual({
+      id: 'u-pending-2',
+      status: AccountStatus.INACTIVE,
+    });
+    expect(users.rows.find((u) => u.id === 'u-pending-2')?.status).toBe(AccountStatus.INACTIVE);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'USER_REJECTED', resourceId: 'u-pending-2' })
+    );
+
+    // Generic pending->active status updates route through the explicit approval flow
+    await service.updateUserStatus('u-pending-3', AccountStatus.ACTIVE, actor);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'USER_APPROVED', resourceId: 'u-pending-3' })
+    );
+
+    await expect(service.approveUser('u-active', actor)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.rejectUser('u-active', actor)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.approveUser('missing', actor)).rejects.toThrow('User not found');
+  });
+
+  it('validates academic year linkage, ISO dates, and reporting period overlaps', async () => {
+    const { service, notifications, reportingPeriods } = buildAdminService({
+      academicYears: [
+        { id: 'ay-1', label: '2026/27', startDate: '2026-07-01', endDate: '2027-06-30', isCurrent: true },
+      ],
+      strategicPeriods: [
+        { id: 'sp-1', name: '2025-2030 Plan', startYear: 2025, endYear: 2030, status: PeriodStatus.OPEN },
+        { id: 'sp-2', name: '2027-2030 Plan', startYear: 2027, endYear: 2030, status: PeriodStatus.OPEN },
+      ],
+      reportingPeriods: [
+        {
+          id: 'rp-1',
+          academicYearId: 'ay-1',
+          strategicPeriodId: 'sp-1',
+          name: 'Q2 FY 2026/27',
+          periodType: ReportingPeriodType.QUARTERLY,
+          startDate: '2026-10-01',
+          endDate: '2026-12-31',
+          submissionDeadline: '2027-01-10',
+          status: PeriodStatus.OPEN,
+        },
+      ],
+    });
+    const base = {
+      name: 'New Window',
+      periodType: ReportingPeriodType.QUARTERLY,
+      startDate: '2027-01-01',
+      endDate: '2027-03-31',
+      submissionDeadline: '2027-04-15',
+      academicYearId: 'ay-1',
+      strategicPeriodId: 'sp-1',
+      status: PeriodStatus.OPEN,
+    };
+
+    await expect(
+      service.createReportingPeriod({ ...base, startDate: '2026-02-30' }, actor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createReportingPeriod({ ...base, academicYearId: 'ay-missing' }, actor)
+    ).rejects.toThrow(/academic year does not exist/i);
+    await expect(
+      service.createReportingPeriod({ ...base, strategicPeriodId: 'sp-missing' }, actor)
+    ).rejects.toThrow(/strategic period does not exist/i);
+    await expect(
+      service.createReportingPeriod({ ...base, strategicPeriodId: 'sp-2' }, actor)
+    ).rejects.toThrow(/outside strategic period/i);
+    await expect(
+      service.createReportingPeriod({ ...base, startDate: '2026-12-15', endDate: '2027-01-31' }, actor)
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(reportingPeriods.rows).toHaveLength(1);
+    expect(notifications.save).not.toHaveBeenCalled();
+
+    // Different period types may share calendar dates and OPEN cycles notify participants
+    const midterm = await service.createReportingPeriod(
+      {
+        ...base,
+        name: 'Semester One Midterm',
+        periodType: ReportingPeriodType.MIDTERM,
+        startDate: '2026-10-01',
+        endDate: '2026-12-31',
+        submissionDeadline: '2027-01-05',
+      },
+      actor
+    );
+    expect(midterm.periodType).toBe(ReportingPeriodType.MIDTERM);
+    expect(notifications.save).toHaveBeenCalledTimes(1);
+    expect(notifications.rows).toHaveLength(3);
+    expect(notifications.rows.every((n) => n.type === 'DEADLINE')).toBe(true);
+
+    // Deadline changes on an OPEN cycle notify; closing does not
+    notifications.save.mockClear();
+    await expect(
+      service.updateReportingPeriod('rp-1', { endDate: '2027-13-40' }, actor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await service.updateReportingPeriod('rp-1', { submissionDeadline: '2027-01-20' }, actor);
+    expect(notifications.save).toHaveBeenCalledTimes(1);
+    notifications.save.mockClear();
+    await service.updateReportingPeriod('rp-1', { status: PeriodStatus.CLOSED }, actor);
+    expect(notifications.save).not.toHaveBeenCalled();
+
+    // Duplicate names within the same period type are rejected on update
+    await service.createReportingPeriod({ ...base, name: 'Q3 FY 2026/27' }, actor);
+    await expect(
+      service.updateReportingPeriod('rp-1', { name: 'Q3 FY 2026/27' }, actor)
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('refuses to auto-create academic years when configuring reporting periods', async () => {
+    const { service } = buildAdminService({ academicYears: [] });
+    await expect(
+      service.createReportingPeriod(
+        {
+          name: 'Orphan Cycle',
+          periodType: ReportingPeriodType.ANNUAL,
+          startDate: '2027-07-01',
+          endDate: '2028-06-30',
+          submissionDeadline: '2028-07-15',
+          status: PeriodStatus.UPCOMING,
+        },
+        actor
+      )
+    ).rejects.toThrow(/No academic year is configured/i);
+  });
+
+  it('validates strategic period overlaps/names and archives linked periods with audit trail', async () => {
+    const { service, auditTrail, strategicPeriods } = buildAdminService({
+      academicYears: [
+        { id: 'ay-1', label: '2026/27', startDate: '2026-07-01', endDate: '2027-06-30', isCurrent: true },
+      ],
+      strategicPeriods: [
+        { id: 'sp-1', name: '2025-2030 Plan', startYear: 2025, endYear: 2030, status: PeriodStatus.OPEN },
+        { id: 'sp-3', name: '2031-2035 Plan', startYear: 2031, endYear: 2035, status: PeriodStatus.OPEN },
+      ],
+      reportingPeriods: [
+        {
+          id: 'rp-1',
+          academicYearId: 'ay-1',
+          strategicPeriodId: 'sp-1',
+          name: 'Q2',
+          periodType: ReportingPeriodType.QUARTERLY,
+          startDate: '2026-10-01',
+          endDate: '2026-12-31',
+          submissionDeadline: '2027-01-10',
+          status: PeriodStatus.OPEN,
+        },
+      ],
+    });
+
+    await expect(
+      service.createStrategicPeriod({ name: 'Overlapping Plan', startYear: 2028, endYear: 2032 }, actor)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.createStrategicPeriod({ name: '2025-2030 Plan', startYear: 2040, endYear: 2045 }, actor)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.updateStrategicPeriod('sp-3', { name: '2025-2030 Plan' }, actor)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.updateStrategicPeriod('sp-3', { startYear: 2036, endYear: 2034 }, actor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const archived = await service.deleteStrategicPeriod('sp-1', actor);
+    expect(archived).toMatchObject({ archived: true });
+    expect(strategicPeriods.rows.find((s) => s.id === 'sp-1')?.status).toBe(PeriodStatus.CLOSED);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'STRATEGIC_PERIOD_ARCHIVED', resourceId: 'sp-1' })
+    );
+
+    const removed = await service.deleteStrategicPeriod('sp-3', actor);
+    expect(removed).toMatchObject({ deleted: true, id: 'sp-3' });
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'STRATEGIC_PERIOD_DELETED', resourceId: 'sp-3' })
+    );
+  });
+
+  it('validates academic year ISO dates, duplicates, overlaps and linked period windows', async () => {
+    const { service } = buildAdminService({
+      academicYears: [
+        { id: 'ay-1', label: '2026/27', startDate: '2026-07-01', endDate: '2027-06-30', isCurrent: true },
+        { id: 'ay-2', label: '2027/28', startDate: '2027-07-01', endDate: '2028-06-30', isCurrent: false },
+      ],
+      reportingPeriods: [
+        {
+          id: 'rp-1',
+          academicYearId: 'ay-1',
+          strategicPeriodId: null,
+          name: 'Annual 2026/27',
+          periodType: ReportingPeriodType.ANNUAL,
+          startDate: '2026-07-01',
+          endDate: '2027-06-30',
+          submissionDeadline: '2027-07-15',
+          status: PeriodStatus.UPCOMING,
+        },
+      ],
+    });
+
+    await expect(
+      service.createAcademicYear(
+        { label: '2028/29', startDate: '2028-02-30', endDate: '2029-06-30', isCurrent: false },
+        actor
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createAcademicYear(
+        { label: '2027/28', startDate: '2028-07-01', endDate: '2029-06-30', isCurrent: false },
+        actor
+      )
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.createAcademicYear(
+        { label: '2028/29', startDate: '2028-01-01', endDate: '2028-12-31', isCurrent: false },
+        actor
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateAcademicYear('ay-1', { label: '2027/28' }, actor)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.updateAcademicYear('ay-1', { startDate: '2026-07-15' }, actor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateAcademicYear('ay-1', { endDate: '2027-02-30' }, actor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.deleteAcademicYear('ay-1', actor)).rejects.toBeInstanceOf(BadRequestException);
+
+    const updated = await service.updateAcademicYear('ay-2', { endDate: '2028-07-15' }, actor);
+    expect(updated.endDate).toBe('2028-07-15');
+  });
+});
+
+describe('HU-SPMS Profile Picture Validation', () => {
+  function buildAuthService() {
+    const user: Row = {
+      id: 'u-1',
+      fullName: 'Abebe Kebede',
+      email: 'abebe@haramaya.edu.et',
+      title: 'Coordinator',
+      phone: '+251900000000',
+      profileImage: '/hu-logo.jpg',
+      orgUnitId: 'org-hu',
+      status: 'ACTIVE',
+      lastLoginAt: null,
+      createdAt: new Date(),
+    };
+    const userRepo = createMockRepo([user]);
+    const userRoleRepo = { find: jest.fn(async () => []) };
+    const orgUnitRepo = { findOne: jest.fn(async () => ({ id: 'org-hu', name: 'Haramaya University' })) };
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const service = new AuthService(
+      userRepo as any,
+      userRoleRepo as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      orgUnitRepo as any,
+      {} as any,
+      {} as any,
+      auditTrail as any
+    );
+    return { service, userRepo, auditTrail };
+  }
+
+  it('accepts URL, local path, and uploaded image data URLs, and persists the picture', async () => {
+    const { service, userRepo } = buildAuthService();
+    const updated = await service.updateProfile('u-1', {
+      fullName: 'Abebe Kebede',
+      title: 'Coordinator',
+      phone: '+251900000000',
+      profileImage: '/uploads/avatars/abebe.png',
+    });
+    expect(updated.profileImage).toBe('/uploads/avatars/abebe.png');
+    expect(userRepo.rows[0].profileImage).toBe('/uploads/avatars/abebe.png');
+
+    const withDataUrl = await service.updateProfile('u-1', {
+      fullName: 'Abebe Kebede',
+      title: 'Coordinator',
+      phone: '+251900000000',
+      profileImage:
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    });
+    expect(withDataUrl.profileImage.startsWith('data:image/png;base64,')).toBe(true);
+
+    const cleared = await service.updateProfile('u-1', {
+      fullName: 'Abebe Kebede',
+      title: 'Coordinator',
+      phone: '+251900000000',
+      profileImage: '',
+    });
+    expect(cleared.profileImage).toBe('');
+    expect(userRepo.rows[0].profileImage).toBeNull();
+  });
+
+  it('rejects unsafe or malformed profile image values without persisting', async () => {
+    const { service, userRepo, auditTrail } = buildAuthService();
+    const before = userRepo.rows[0].profileImage;
+    for (const profileImage of [
+      'javascript:alert(1)',
+      'data:text/html;base64,PHNjcmlwdD4=',
+      'https://haramaya.edu.et/avatar image.png',
+      `/uploads/${'a'.repeat(600)}.png`,
+      `data:image/png;base64,${'A'.repeat(700001)}`,
+    ]) {
+      await expect(
+        service.updateProfile('u-1', {
+          fullName: 'Abebe Kebede',
+          title: 'Coordinator',
+          phone: '+251900000000',
+          profileImage,
+        })
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(userRepo.rows[0].profileImage).toBe(before);
+    expect(userRepo.save).not.toHaveBeenCalled();
+    expect(auditTrail.log).not.toHaveBeenCalled();
   });
 });

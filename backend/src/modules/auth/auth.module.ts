@@ -15,7 +15,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
-import { IsEmail, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { Request } from 'express';
 import * as crypto from 'node:crypto';
 import { IsNull, Repository } from 'typeorm';
@@ -64,15 +64,20 @@ export class ResetPasswordDto {
 export class UpdateProfileDto {
   @IsString()
   @MinLength(2)
+  @MaxLength(120)
   fullName: string;
 
   @IsString()
+  @MaxLength(120)
   title: string;
 
   @IsString()
+  @MaxLength(40)
   phone: string;
 
+  @IsOptional()
   @IsString()
+  @MaxLength(700000)
   profileImage?: string;
 }
 
@@ -328,12 +333,29 @@ export class AuthService {
   async updateProfile(userId: string, dto: UpdateProfileDto) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new UnauthorizedException();
-    user.fullName = dto.fullName.trim();
+    const fullName = dto.fullName.trim();
+    if (fullName.length < 2) {
+      throw new BadRequestException('Full name must be at least 2 characters.');
+    }
+    if (dto.profileImage !== undefined) {
+      const image = dto.profileImage.trim();
+      if (image) {
+        const isHttpUrl = /^https?:\/\/[^\s]+$/i.test(image) && image.length <= 2048;
+        const isLocalPath = /^\/[^\s]+$/.test(image) && image.length <= 512;
+        const isImageDataUrl =
+          /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(image) &&
+          image.length <= 700000;
+        if (!isHttpUrl && !isLocalPath && !isImageDataUrl) {
+          throw new BadRequestException(
+            'Profile picture must be an http(s) image URL, a local /path, or an uploaded PNG/JPEG/WEBP/GIF image.'
+          );
+        }
+      }
+      user.profileImage = image || null;
+    }
+    user.fullName = fullName;
     user.title = dto.title.trim();
     user.phone = dto.phone.trim();
-    if (dto.profileImage !== undefined) {
-      user.profileImage = dto.profileImage || null;
-    }
     await this.userRepo.save(user);
     await this.auditTrail.log({
       userId: user.id,

@@ -1870,13 +1870,16 @@ class MockDatabase {
   }
 
   addAuditLog(entry: Omit<AuditTrailEntry, 'id' | 'timestamp'>) {
+    auditSequence += 1;
     this.state.auditTrail.unshift({
       ...entry,
-      id: `at-${Date.now()}`,
+      id: `at-${Date.now()}-${auditSequence}`,
       timestamp: new Date().toISOString(),
     });
     this.persist();
   }
 }
+
+let auditSequence = 0;
 
 export const mockDb = new MockDatabase();

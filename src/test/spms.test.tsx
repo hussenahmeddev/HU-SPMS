@@ -260,4 +260,127 @@ describe('HU-SPMS Core Architecture, RBAC & Navigation', () => {
     });
     monPage.unmount();
   });
+
+  it('enforces pending approval decisions, reporting overlap/date rules, and profile image validation', async () => {
+    await spmsService.loginAsRole('SYSTEM_ADMIN');
+
+    // Pending approvals use dedicated approve/reject decisions with audit trail entries
+    const pendingApprove = await spmsService.createUser({
+      fullName: 'Dr. Selam Tesfaye',
+      email: 'selam.tesfaye@haramaya.edu.et',
+      employeeOrStudentId: 'HU-EMP-9101',
+      role: 'DEAN',
+      orgUnitId: 'org-cs',
+      orgUnitName: 'College of Computing & Informatics',
+      title: 'Dean',
+      phone: '+251 25 553 0101',
+      status: 'pending',
+    });
+    const pendingReject = await spmsService.createUser({
+      fullName: 'Mr. Girma Bekele',
+      email: 'girma.bekele@haramaya.edu.et',
+      employeeOrStudentId: 'HU-EMP-9102',
+      role: 'DEPARTMENT_HEAD',
+      orgUnitId: 'org-se',
+      orgUnitName: 'Department of Software Engineering',
+      title: 'Lecturer',
+      phone: '+251 25 553 0102',
+      status: 'pending',
+    });
+
+    const approved = await spmsService.approveUser(pendingApprove.id);
+    expect(approved.status).toBe('active');
+    expect(mockDb.getState().users.find((u) => u.id === pendingApprove.id)?.status).toBe('active');
+    const rejected = await spmsService.rejectUser(pendingReject.id);
+    expect(rejected.status).toBe('inactive');
+    expect(mockDb.getState().users.find((u) => u.id === pendingReject.id)?.status).toBe('inactive');
+
+    const auditActions = mockDb.getState().auditTrail.map((a) => a.action);
+    expect(auditActions).toContain('USER_APPROVED');
+    expect(auditActions).toContain('USER_REJECTED');
+
+    await expect(spmsService.approveUser(pendingApprove.id)).rejects.toThrow(/Only pending accounts/i);
+    await expect(spmsService.rejectUser(pendingReject.id)).rejects.toThrow(/Only pending accounts/i);
+
+    const history = await spmsService.getRoleChangeHistory();
+    expect(history.some((h) => h.action === 'USER_APPROVED')).toBe(true);
+    expect(history.some((h) => h.action === 'USER_REJECTED')).toBe(true);
+
+    // 2. Reporting cycle ISO date + same-type overlap validation
+    await expect(
+      spmsService.createReportingCycle({
+        name: 'Impossible Date Cycle',
+        academicYear: '2026/27 (2019 E.C.)',
+        periodType: 'quarterly',
+        startDate: '2026-02-30',
+        endDate: '2026-03-31',
+        submissionDeadline: '2026-04-10',
+        status: 'open',
+        completionRate: 0,
+      })
+    ).rejects.toThrow(/not a valid calendar date/i);
+
+    await expect(
+      spmsService.createReportingCycle({
+        name: 'Overlapping Quarter',
+        academicYear: '2026/27 (2019 E.C.)',
+        periodType: 'quarterly',
+        startDate: '2026-12-01',
+        endDate: '2027-01-31',
+        submissionDeadline: '2027-02-10',
+        status: 'open',
+        completionRate: 0,
+      })
+    ).rejects.toThrow(/overlap/i);
+
+    // Different period types may share the same calendar dates
+    const annualWindow = await spmsService.createReportingCycle({
+      name: 'Semester Two Annual Window',
+      academicYear: '2026/27 (2019 E.C.)',
+      periodType: 'annual',
+      startDate: '2032-01-01',
+      endDate: '2032-03-31',
+      submissionDeadline: '2032-04-10',
+      status: 'upcoming',
+      completionRate: 0,
+    });
+    expect(annualWindow.periodType).toBe('annual');
+
+    const strategicWindow = await spmsService.createReportingCycle({
+      name: 'Semester Two Strategic Window',
+      academicYear: '2026/27 (2019 E.C.)',
+      periodType: 'strategic',
+      startDate: '2032-01-01',
+      endDate: '2032-03-31',
+      submissionDeadline: '2032-04-10',
+      status: 'upcoming',
+      completionRate: 0,
+    });
+    expect(strategicWindow.periodType).toBe('strategic');
+
+    // Updating the deadline of an open cycle notifies the reporting audience
+    const beforeNotifications = mockDb.getState().notifications.length;
+    const openQuarter = mockDb
+      .getState()
+      .reportingCycles.find((c) => c.periodType === 'quarterly' && c.status === 'open')!;
+    await spmsService.updateReportingCycle(openQuarter.id, {
+      submissionDeadline: '2027-01-20',
+      status: 'open',
+    });
+    expect(mockDb.getState().notifications.length).toBeGreaterThan(beforeNotifications);
+
+    // 3. Profile image validation mirrors backend rules
+    await expect(
+      spmsService.updateProfile({ profileImage: 'javascript:alert(1)' })
+    ).rejects.toThrow(/Profile picture must be/i);
+    await spmsService.updateProfile({
+      fullName: 'Haramaya Admin',
+      phone: '+251911000000',
+      title: 'System Administrator',
+      profileImage: '/hu-logo.jpg',
+    });
+    const adminRow = mockDb.getState().users.find((u) => u.role === 'SYSTEM_ADMIN');
+    expect(adminRow?.profileImage).toBe('/hu-logo.jpg');
+    expect(adminRow?.fullName).toBe('Haramaya Admin');
+  });
 });

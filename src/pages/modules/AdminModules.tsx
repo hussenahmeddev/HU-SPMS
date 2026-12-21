@@ -104,6 +104,7 @@ export const UsersWorkspace: React.FC<{
     user: UserAccount;
     nextStatus: UserAccount['status'];
     label: string;
+    action: 'approve' | 'reject' | 'status';
   } | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
 
@@ -236,6 +237,7 @@ export const UsersWorkspace: React.FC<{
     setResetBusy(true);
     try {
       await spmsService.resetUserPassword(resetTarget.id, newPassword);
+      await invalidate();
       notify({
         type: 'success',
         title: 'Password Reset',
@@ -330,7 +332,12 @@ export const UsersWorkspace: React.FC<{
                   <button
                     type="button"
                     onClick={() =>
-                      setConfirmStatus({ user: r, nextStatus: 'active', label: 'Approve Account' })
+                      setConfirmStatus({
+                        user: r,
+                        nextStatus: 'active',
+                        label: 'Approve Account',
+                        action: 'approve',
+                      })
                     }
                     className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A] hover:bg-emerald-100"
                   >
@@ -339,7 +346,12 @@ export const UsersWorkspace: React.FC<{
                   <button
                     type="button"
                     onClick={() =>
-                      setConfirmStatus({ user: r, nextStatus: 'inactive', label: 'Reject Request' })
+                      setConfirmStatus({
+                        user: r,
+                        nextStatus: 'inactive',
+                        label: 'Reject Request',
+                        action: 'reject',
+                      })
                     }
                     className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-[#DC4652] hover:bg-rose-100"
                   >
@@ -351,7 +363,12 @@ export const UsersWorkspace: React.FC<{
                 <button
                   type="button"
                   onClick={() =>
-                    setConfirmStatus({ user: r, nextStatus: 'active', label: 'Reactivate Account' })
+                    setConfirmStatus({
+                      user: r,
+                      nextStatus: 'active',
+                      label: 'Reactivate Account',
+                      action: 'status',
+                    })
                   }
                   className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A] hover:bg-emerald-100"
                 >
@@ -363,7 +380,12 @@ export const UsersWorkspace: React.FC<{
                   <button
                     type="button"
                     onClick={() =>
-                      setConfirmStatus({ user: r, nextStatus: 'inactive', label: 'Deactivate Account' })
+                      setConfirmStatus({
+                        user: r,
+                        nextStatus: 'inactive',
+                        label: 'Deactivate Account',
+                        action: 'status',
+                      })
                     }
                     className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
                   >
@@ -372,7 +394,12 @@ export const UsersWorkspace: React.FC<{
                   <button
                     type="button"
                     onClick={() =>
-                      setConfirmStatus({ user: r, nextStatus: 'suspended', label: 'Suspend Account' })
+                      setConfirmStatus({
+                        user: r,
+                        nextStatus: 'suspended',
+                        label: 'Suspend Account',
+                        action: 'status',
+                      })
                     }
                     className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-[#DC4652] hover:bg-rose-100"
                   >
@@ -807,12 +834,29 @@ export const UsersWorkspace: React.FC<{
           if (!confirmStatus) return;
           setStatusBusy(true);
           try {
-            await spmsService.updateUserStatus(confirmStatus.user.id, confirmStatus.nextStatus);
+            if (confirmStatus.action === 'approve') {
+              await spmsService.approveUser(confirmStatus.user.id);
+            } else if (confirmStatus.action === 'reject') {
+              await spmsService.rejectUser(confirmStatus.user.id);
+            } else {
+              await spmsService.updateUserStatus(confirmStatus.user.id, confirmStatus.nextStatus);
+            }
             await invalidate();
+            const outcome =
+              confirmStatus.action === 'approve'
+                ? 'approved and activated'
+                : confirmStatus.action === 'reject'
+                  ? 'rejected'
+                  : `now ${confirmStatus.nextStatus}`;
             notify({
               type: 'success',
-              title: 'Account Status Updated',
-              message: `${confirmStatus.user.fullName} is now ${confirmStatus.nextStatus}.`,
+              title:
+                confirmStatus.action === 'approve'
+                  ? 'Account Approved'
+                  : confirmStatus.action === 'reject'
+                    ? 'Request Rejected'
+                    : 'Account Status Updated',
+              message: `${confirmStatus.user.fullName} was ${outcome}.`,
             });
             setConfirmStatus(null);
           } catch (err) {
@@ -1409,6 +1453,8 @@ export const OrgStructureWorkspace: React.FC<{
   const [toggleTarget, setToggleTarget] = useState<OrgUnit | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [treeStatus, setTreeStatus] = useState<'all' | 'active' | 'inactive'>('all');
+  const [formBusy, setFormBusy] = useState(false);
+  const [toggleBusy, setToggleBusy] = useState(false);
 
   const [formState, setFormState] = useState({
     code: '',
@@ -1529,6 +1575,7 @@ export const OrgStructureWorkspace: React.FC<{
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (formBusy) return;
     const validationError = validateOrgUnitPlacement(
       {
         code: formState.code,
@@ -1542,6 +1589,7 @@ export const OrgStructureWorkspace: React.FC<{
       notify({ type: 'error', title: 'Creation Blocked', message: validationError });
       return;
     }
+    setFormBusy(true);
     try {
       await spmsService.createOrgUnit({
         code: formState.code.trim(),
@@ -1550,9 +1598,6 @@ export const OrgStructureWorkspace: React.FC<{
         parentId: formState.parentId || null,
         headName: formState.headName.trim() || 'Unassigned',
         staffCount: formState.staffCount,
-        status: 'active',
-        performanceScore: 85,
-        activePlansCount: 0,
       });
       await invalidate();
       notify({
@@ -1567,12 +1612,14 @@ export const OrgStructureWorkspace: React.FC<{
         title: 'Creation Blocked',
         message: err instanceof Error ? err.message : 'Unable to create unit.',
       });
+    } finally {
+      setFormBusy(false);
     }
   };
 
   const handleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editTarget) return;
+    if (!editTarget || formBusy) return;
     const validationError = validateOrgUnitPlacement(
       {
         code: formState.code,
@@ -1587,6 +1634,7 @@ export const OrgStructureWorkspace: React.FC<{
       notify({ type: 'error', title: 'Update Blocked', message: validationError });
       return;
     }
+    setFormBusy(true);
     try {
       await spmsService.updateOrgUnit(editTarget.id, {
         code: formState.code.trim(),
@@ -1605,12 +1653,15 @@ export const OrgStructureWorkspace: React.FC<{
         title: 'Update Blocked',
         message: err instanceof Error ? err.message : 'Invalid unit configuration or circular hierarchy.',
       });
+    } finally {
+      setFormBusy(false);
     }
   };
 
   const handleToggleStatus = async () => {
-    if (!toggleTarget) return;
+    if (!toggleTarget || toggleBusy) return;
     const next = toggleTarget.status === 'active' ? 'inactive' : 'active';
+    setToggleBusy(true);
     try {
       await spmsService.updateOrgUnit(toggleTarget.id, { status: next });
       await invalidate();
@@ -1626,6 +1677,8 @@ export const OrgStructureWorkspace: React.FC<{
         title: 'Status Change Blocked',
         message: err instanceof Error ? err.message : 'Unable to change unit status.',
       });
+    } finally {
+      setToggleBusy(false);
     }
   };
 
@@ -2010,16 +2063,21 @@ export const OrgStructureWorkspace: React.FC<{
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={formBusy}
               onClick={() => {
                 setCreateOpen(false);
                 setEditTarget(null);
               }}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold disabled:opacity-50"
             >
               Cancel
             </button>
-            <button type="submit" className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
-              {editTarget ? 'Save Changes' : 'Save Unit'}
+            <button
+              type="submit"
+              disabled={formBusy}
+              className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+            >
+              {formBusy ? 'Saving...' : editTarget ? 'Save Changes' : 'Save Unit'}
             </button>
           </div>
         </form>
@@ -2151,6 +2209,7 @@ export const OrgStructureWorkspace: React.FC<{
         title={toggleTarget?.status === 'active' ? 'Deactivate Organizational Unit' : 'Activate Organizational Unit'}
         message={`Confirm ${toggleTarget?.status === 'active' ? 'deactivating' : 'activating'} ${toggleTarget?.name}? The unit and its historical reporting references are preserved.`}
         variant={toggleTarget?.status === 'active' ? 'danger' : 'primary'}
+        busy={toggleBusy}
         onConfirm={handleToggleStatus}
       />
     </div>
@@ -2187,7 +2246,7 @@ export const ReportingCyclesWorkspace: React.FC<{
   const [spOpen, setSpOpen] = useState(false);
   const [spEdit, setSpEdit] = useState<StrategicPeriod | null>(null);
   const [spSaving, setSpSaving] = useState(false);
-  const [spForm, setSpForm] = useState({ name: '', startYear: 2025, endYear: 2030, status: 'open' as StrategicPeriod['status'] });
+  const [spForm, setSpForm] = useState({ name: '', startYear: 2031, endYear: 2035, status: 'open' as StrategicPeriod['status'] });
 
   // Reporting Cycle modal state
   const [cycleOpen, setCycleOpen] = useState(false);
@@ -2301,7 +2360,7 @@ export const ReportingCyclesWorkspace: React.FC<{
                 setAyOpen(true);
               } else if (activeTab === 'strategic_periods') {
                 setSpEdit(null);
-                setSpForm({ name: '', startYear: 2025, endYear: 2030, status: 'open' });
+                setSpForm({ name: '', startYear: 2031, endYear: 2035, status: 'open' });
                 setSpOpen(true);
               } else {
                 setCycleEdit(null);
@@ -2650,11 +2709,11 @@ export const ReportingCyclesWorkspace: React.FC<{
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="mb-1 block text-xs font-semibold">Start Year *</label>
-              <input type="number" required value={spForm.startYear} onChange={(e) => setSpForm({ ...spForm, startYear: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              <input type="number" required min={1900} max={2200} step={1} value={spForm.startYear} onChange={(e) => setSpForm({ ...spForm, startYear: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">End Year *</label>
-              <input type="number" required value={spForm.endYear} onChange={(e) => setSpForm({ ...spForm, endYear: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              <input type="number" required min={1900} max={2200} step={1} value={spForm.endYear} onChange={(e) => setSpForm({ ...spForm, endYear: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Status</label>
@@ -3120,8 +3179,10 @@ export const SystemConfigWorkspace: React.FC<{
                 <label className="mb-1 block text-xs font-semibold">Deadline Reminder Lead Days</label>
                 <input
                   type="number"
+                  required
                   min={1}
                   max={30}
+                  step={1}
                   value={formState.deadlineReminderDays ?? 7}
                   onChange={(e) =>
                     setFormState({ ...formState, deadlineReminderDays: Number(e.target.value) })
@@ -3157,8 +3218,10 @@ export const SystemConfigWorkspace: React.FC<{
                 <label className="mb-1 block text-xs font-semibold">Session Timeout (Minutes)</label>
                 <input
                   type="number"
+                  required
                   min={5}
                   max={480}
+                  step={1}
                   value={formState.sessionTimeoutMinutes}
                   onChange={(e) =>
                     setFormState({ ...formState, sessionTimeoutMinutes: Number(e.target.value) })
@@ -3170,8 +3233,10 @@ export const SystemConfigWorkspace: React.FC<{
                 <label className="mb-1 block text-xs font-semibold">Minimum Password Length</label>
                 <input
                   type="number"
+                  required
                   min={8}
                   max={64}
+                  step={1}
                   value={formState.passwordMinLength ?? 8}
                   onChange={(e) =>
                     setFormState({ ...formState, passwordMinLength: Number(e.target.value) })
@@ -3183,8 +3248,10 @@ export const SystemConfigWorkspace: React.FC<{
                 <label className="mb-1 block text-xs font-semibold">Max Failed Login Attempts</label>
                 <input
                   type="number"
+                  required
                   min={3}
                   max={20}
+                  step={1}
                   value={formState.maxFailedLoginAttempts ?? 5}
                   onChange={(e) =>
                     setFormState({ ...formState, maxFailedLoginAttempts: Number(e.target.value) })
@@ -3196,8 +3263,10 @@ export const SystemConfigWorkspace: React.FC<{
                 <label className="mb-1 block text-xs font-semibold">Audit Log Retention (Days)</label>
                 <input
                   type="number"
+                  required
                   min={90}
                   max={3650}
+                  step={1}
                   value={formState.auditRetentionDays ?? 365}
                   onChange={(e) =>
                     setFormState({ ...formState, auditRetentionDays: Number(e.target.value) })

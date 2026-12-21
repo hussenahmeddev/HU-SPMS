@@ -392,6 +392,9 @@ export class UsersOrgService {
     if (id === actor.userId && status !== AccountStatus.ACTIVE) {
       throw new ForbiddenException('Administrators cannot suspend or deactivate their own account.');
     }
+    if (user.status === AccountStatus.PENDING && status === AccountStatus.ACTIVE) {
+      return this.approveUser(id, actor);
+    }
     const previousStatus = user.status;
     user.status = status;
     await this.userRepo.save(user);
@@ -402,6 +405,48 @@ export class UsersOrgService {
       resourceType: 'User',
       resourceId: user.id,
       summary: `Changed user ${user.email} status from ${previousStatus} to ${status}.`,
+    });
+    return { id: user.id, status: user.status };
+  }
+
+  async approveUser(id: string, actor: AuthenticatedUser) {
+    const user = await this.userRepo.findOne({ where: { id } });
+    if (!user) throw new NotFoundException('User not found');
+    if (user.status !== AccountStatus.PENDING) {
+      throw new BadRequestException(
+        `Only pending accounts can be approved (current status: ${user.status}).`
+      );
+    }
+    user.status = AccountStatus.ACTIVE;
+    await this.userRepo.save(user);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'USER_APPROVED',
+      resourceType: 'User',
+      resourceId: user.id,
+      summary: `Approved account registration for ${user.fullName} (${user.email}).`,
+    });
+    return { id: user.id, status: user.status };
+  }
+
+  async rejectUser(id: string, actor: AuthenticatedUser) {
+    const user = await this.userRepo.findOne({ where: { id } });
+    if (!user) throw new NotFoundException('User not found');
+    if (user.status !== AccountStatus.PENDING) {
+      throw new BadRequestException(
+        `Only pending accounts can be rejected (current status: ${user.status}).`
+      );
+    }
+    user.status = AccountStatus.INACTIVE;
+    await this.userRepo.save(user);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'USER_REJECTED',
+      resourceType: 'User',
+      resourceId: user.id,
+      summary: `Rejected account registration for ${user.fullName} (${user.email}).`,
     });
     return { id: user.id, status: user.status };
   }
@@ -445,7 +490,13 @@ export class UsersOrgService {
     const perm = await this.permRepo.findOne({ where: { resource, action } });
     if (!role || !perm) throw new NotFoundException('Role or Permission not found');
 
-    const protectedAdminPerms = new Set(['users:view', 'users:update', 'roles:view', 'roles:update']);
+    const protectedAdminPerms = new Set([
+      'users:view',
+      'users:update',
+      'users:approve',
+      'roles:view',
+      'roles:update',
+    ]);
     const existing = await this.rolePermRepo.findOne({
       where: { roleId: role.id, permissionId: perm.id },
     });
@@ -494,6 +545,8 @@ export class UsersOrgService {
           'ROLE_PERMISSION_REVOKED',
           'USER_CREATED',
           'USER_STATUS_UPDATED',
+          'USER_APPROVED',
+          'USER_REJECTED',
         ]),
       },
       order: { createdAt: 'DESC' },
@@ -625,21 +678,133 @@ export class UsersOrgService {
   }
 
   // Academic Years
+  private static readonly ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+  private toIsoDate(value: string | Date): string {
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    return String(value || '').slice(0, 10);
+  }
+
+  private assertIsoDate(value: string | undefined | null, fieldLabel: string): string {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (!UsersOrgService.ISO_DATE_PATTERN.test(trimmed)) {
+      throw new BadRequestException(`${fieldLabel} must be a valid date in YYYY-MM-DD format.`);
+    }
+    const [year, month, day] = trimmed.split('-').map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      throw new BadRequestException(`${fieldLabel} is not a valid calendar date.`);
+    }
+    return trimmed;
+  }
+
+  private async validateReportingPeriodLinkage(
+    academicYearId: string,
+    strategicPeriodId: string | null
+  ): Promise<void> {
+    const ay = await this.ayRepo.findOne({ where: { id: academicYearId } });
+    if (!ay) throw new BadRequestException('Selected academic year does not exist.');
+    if (!strategicPeriodId) return;
+    const sp = await this.spRepo.findOne({ where: { id: strategicPeriodId } });
+    if (!sp) throw new BadRequestException('Selected strategic period does not exist.');
+    const ayStartYear = Number(this.toIsoDate(ay.startDate).slice(0, 4));
+    const ayEndYear = Number(this.toIsoDate(ay.endDate).slice(0, 4));
+    if (ayStartYear < sp.startYear || ayEndYear > sp.endYear) {
+      throw new BadRequestException(
+        `Academic year ${ay.label} (${ayStartYear}-${ayEndYear}) is outside strategic period ${sp.name} (${sp.startYear}-${sp.endYear}).`
+      );
+    }
+  }
+
+  private async assertUniqueReportingPeriodName(
+    periodType: ReportingPeriodType,
+    name: string,
+    excludeId?: string
+  ): Promise<void> {
+    const sameType = await this.rpRepo.find({ where: { periodType } });
+    const wanted = name.trim().toLowerCase();
+    const duplicate = sameType.find(
+      (p) => p.id !== excludeId && p.name.trim().toLowerCase() === wanted
+    );
+    if (duplicate) {
+      throw new ConflictException(`A ${periodType} reporting period named ${name.trim()} already exists.`);
+    }
+  }
+
+  private async assertNoReportingPeriodOverlap(
+    periodType: ReportingPeriodType,
+    startDate: string,
+    endDate: string,
+    excludeId?: string
+  ): Promise<void> {
+    const sameType = await this.rpRepo.find({ where: { periodType } });
+    const clash = sameType.find(
+      (p) =>
+        p.id !== excludeId &&
+        startDate <= this.toIsoDate(p.endDate) &&
+        endDate >= this.toIsoDate(p.startDate)
+    );
+    if (clash) {
+      throw new ConflictException(
+        `The ${periodType} dates ${startDate} to ${endDate} overlap "${clash.name}" (${this.toIsoDate(clash.startDate)} to ${this.toIsoDate(clash.endDate)}).`
+      );
+    }
+  }
+
+  private async notifyReportingPeriodAudience(
+    rp: ReportingPeriodEntity,
+    title: string,
+    message: string
+  ): Promise<void> {
+    if (rp.status !== PeriodStatus.OPEN) return;
+    const targetRoles = [
+      CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE,
+      CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD,
+      CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+    ];
+    await this.notifRepo.save(
+      targetRoles.map((targetRole) =>
+        this.notifRepo.create({
+          id: uuid(),
+          targetRole,
+          title,
+          message,
+          type: 'DEADLINE',
+          linkPath: '/',
+          isRead: false,
+        })
+      )
+    );
+  }
+
   listAcademicYears() {
     return this.ayRepo.find({ order: { startDate: 'DESC' } });
   }
 
   async createAcademicYear(dto: CreateAcademicYearDto, actor: AuthenticatedUser) {
-    if (dto.endDate <= dto.startDate) {
+    const label = (dto.label || '').trim();
+    if (!label) throw new BadRequestException('Academic year label is required.');
+    const startDate = this.assertIsoDate(dto.startDate, 'Academic year start date');
+    const endDate = this.assertIsoDate(dto.endDate, 'Academic year end date');
+    if (endDate <= startDate) {
       throw new BadRequestException('Academic year end date must be after start date.');
     }
-    const existing = await this.ayRepo.findOne({ where: { label: dto.label.trim() } });
-    if (existing) throw new ConflictException(`Academic year ${dto.label} already exists.`);
 
     const all = await this.ayRepo.find();
-    const overlaps = all.some((a) => dto.startDate < a.endDate && dto.endDate > a.startDate);
+    if (all.some((a) => a.label.trim().toLowerCase() === label.toLowerCase())) {
+      throw new ConflictException(`Academic year ${label} already exists.`);
+    }
+    const overlaps = all.find(
+      (a) => startDate < this.toIsoDate(a.endDate) && endDate > this.toIsoDate(a.startDate)
+    );
     if (overlaps) {
-      throw new BadRequestException('Academic year date range overlaps an existing academic year.');
+      throw new BadRequestException(
+        `Academic year dates ${startDate} to ${endDate} overlap "${overlaps.label}" (${this.toIsoDate(overlaps.startDate)} to ${this.toIsoDate(overlaps.endDate)}).`
+      );
     }
 
     if (dto.isCurrent) {
@@ -648,9 +813,9 @@ export class UsersOrgService {
     const created = await this.ayRepo.save(
       this.ayRepo.create({
         id: uuid(),
-        label: dto.label.trim(),
-        startDate: dto.startDate,
-        endDate: dto.endDate,
+        label,
+        startDate,
+        endDate,
         isCurrent: Boolean(dto.isCurrent),
       })
     );
@@ -669,12 +834,45 @@ export class UsersOrgService {
     const ay = await this.ayRepo.findOne({ where: { id } });
     if (!ay) throw new NotFoundException('Academic year not found');
 
-    const startDate = dto.startDate ?? ay.startDate;
-    const endDate = dto.endDate ?? ay.endDate;
+    const all = await this.ayRepo.find();
+    const startDate =
+      dto.startDate !== undefined
+        ? this.assertIsoDate(dto.startDate, 'Academic year start date')
+        : this.toIsoDate(ay.startDate);
+    const endDate =
+      dto.endDate !== undefined
+        ? this.assertIsoDate(dto.endDate, 'Academic year end date')
+        : this.toIsoDate(ay.endDate);
     if (endDate <= startDate) {
       throw new BadRequestException('Academic year end date must be after start date.');
     }
-    if (dto.label !== undefined) ay.label = dto.label.trim();
+    const label = dto.label !== undefined ? dto.label.trim() : ay.label;
+    if (!label) throw new BadRequestException('Academic year label is required.');
+    if (all.some((a) => a.id !== id && a.label.trim().toLowerCase() === label.toLowerCase())) {
+      throw new ConflictException(`Academic year ${label} already exists.`);
+    }
+    const overlaps = all.find(
+      (a) =>
+        a.id !== id &&
+        startDate < this.toIsoDate(a.endDate) &&
+        endDate > this.toIsoDate(a.startDate)
+    );
+    if (overlaps) {
+      throw new BadRequestException(
+        `Academic year dates ${startDate} to ${endDate} overlap "${overlaps.label}" (${this.toIsoDate(overlaps.startDate)} to ${this.toIsoDate(overlaps.endDate)}).`
+      );
+    }
+    const linkedPeriods = await this.rpRepo.find({ where: { academicYearId: id } });
+    const outside = linkedPeriods.find(
+      (p) => this.toIsoDate(p.startDate) < startDate || this.toIsoDate(p.endDate) > endDate
+    );
+    if (outside) {
+      throw new BadRequestException(
+        `Academic year window must contain its reporting period "${outside.name}" (${this.toIsoDate(outside.startDate)} to ${this.toIsoDate(outside.endDate)}).`
+      );
+    }
+
+    ay.label = label;
     ay.startDate = startDate;
     ay.endDate = endDate;
     if (dto.isCurrent !== undefined) {
@@ -720,16 +918,33 @@ export class UsersOrgService {
   }
 
   async createStrategicPeriod(dto: CreateStrategicPeriodDto, actor: AuthenticatedUser) {
+    const name = (dto.name || '').trim();
+    if (!name) throw new BadRequestException('Strategic period name is required.');
+    if (!Number.isInteger(dto.startYear) || !Number.isInteger(dto.endYear)) {
+      throw new BadRequestException('Strategic period start and end years must be whole calendar years.');
+    }
     if (dto.endYear <= dto.startYear) {
       throw new BadRequestException('Strategic period end year must be greater than start year.');
     }
-    const existing = await this.spRepo.findOne({ where: { name: dto.name.trim() } });
-    if (existing) throw new ConflictException(`Strategic period ${dto.name} already exists.`);
+    if (dto.startYear < 1900 || dto.endYear > 2200) {
+      throw new BadRequestException('Strategic period years must fall between 1900 and 2200.');
+    }
+
+    const all = await this.spRepo.find();
+    if (all.some((p) => p.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new ConflictException(`Strategic period ${name} already exists.`);
+    }
+    const overlaps = all.find((p) => p.startYear <= dto.endYear && p.endYear >= dto.startYear);
+    if (overlaps) {
+      throw new ConflictException(
+        `Strategic period years ${dto.startYear}-${dto.endYear} overlap "${overlaps.name}" (${overlaps.startYear}-${overlaps.endYear}).`
+      );
+    }
 
     const created = await this.spRepo.save(
       this.spRepo.create({
         id: uuid(),
-        name: dto.name.trim(),
+        name,
         startYear: dto.startYear,
         endYear: dto.endYear,
         status: dto.status || PeriodStatus.OPEN,
@@ -749,12 +964,44 @@ export class UsersOrgService {
   async updateStrategicPeriod(id: string, dto: UpdateStrategicPeriodDto, actor: AuthenticatedUser) {
     const sp = await this.spRepo.findOne({ where: { id } });
     if (!sp) throw new NotFoundException('Strategic period not found');
+    const all = await this.spRepo.find();
     const startYear = dto.startYear ?? sp.startYear;
     const endYear = dto.endYear ?? sp.endYear;
+    if (!Number.isInteger(startYear) || !Number.isInteger(endYear)) {
+      throw new BadRequestException('Strategic period start and end years must be whole calendar years.');
+    }
     if (endYear <= startYear) {
       throw new BadRequestException('Strategic period end year must be greater than start year.');
     }
-    if (dto.name !== undefined) sp.name = dto.name.trim();
+    if (startYear < 1900 || endYear > 2200) {
+      throw new BadRequestException('Strategic period years must fall between 1900 and 2200.');
+    }
+    const name = dto.name !== undefined ? dto.name.trim() : sp.name;
+    if (!name) throw new BadRequestException('Strategic period name is required.');
+    if (all.some((p) => p.id !== id && p.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new ConflictException(`Strategic period ${name} already exists.`);
+    }
+    const overlaps = all.find(
+      (p) => p.id !== id && p.startYear <= endYear && p.endYear >= startYear
+    );
+    if (overlaps) {
+      throw new ConflictException(
+        `Strategic period years ${startYear}-${endYear} overlap "${overlaps.name}" (${overlaps.startYear}-${overlaps.endYear}).`
+      );
+    }
+    const linkedPeriods = await this.rpRepo.find({ where: { strategicPeriodId: id } });
+    const detached = linkedPeriods.find((p) => {
+      const startYearOfPeriod = Number(this.toIsoDate(p.startDate).slice(0, 4));
+      const endYearOfPeriod = Number(this.toIsoDate(p.endDate).slice(0, 4));
+      return startYearOfPeriod < startYear || endYearOfPeriod > endYear;
+    });
+    if (detached) {
+      throw new BadRequestException(
+        `Strategic period window must contain its linked reporting period "${detached.name}" (${this.toIsoDate(detached.startDate)} to ${this.toIsoDate(detached.endDate)}).`
+      );
+    }
+
+    sp.name = name;
     sp.startYear = startYear;
     sp.endYear = endYear;
     if (dto.status !== undefined) sp.status = dto.status;
@@ -777,6 +1024,14 @@ export class UsersOrgService {
     if (linked > 0) {
       sp.status = PeriodStatus.CLOSED;
       await this.spRepo.save(sp);
+      await this.auditTrail.log({
+        userId: actor.userId,
+        actorName: actor.fullName,
+        action: 'STRATEGIC_PERIOD_ARCHIVED',
+        resourceType: 'StrategicPeriod',
+        resourceId: id,
+        summary: `Archived strategic period ${sp.name} (${linked} linked reporting period(s) preserved).`,
+      });
       return { archived: true, period: sp };
     }
     await this.spRepo.remove(sp);
@@ -797,44 +1052,48 @@ export class UsersOrgService {
   }
 
   async createReportingPeriod(dto: CreateReportingPeriodDto, actor: AuthenticatedUser) {
-    if (dto.endDate <= dto.startDate) {
+    const name = (dto.name || '').trim();
+    if (!name) throw new BadRequestException('Reporting period name is required.');
+    const startDate = this.assertIsoDate(dto.startDate, 'Reporting period start date');
+    const endDate = this.assertIsoDate(dto.endDate, 'Reporting period end date');
+    const submissionDeadline = this.assertIsoDate(dto.submissionDeadline, 'Submission deadline');
+    if (endDate <= startDate) {
       throw new BadRequestException('Reporting period end date must be after start date.');
     }
-    if (dto.submissionDeadline < dto.startDate) {
+    if (submissionDeadline < startDate) {
       throw new BadRequestException('Submission deadline cannot precede the reporting period start date.');
     }
 
-    let ay = dto.academicYearId
-      ? await this.ayRepo.findOne({ where: { id: dto.academicYearId } })
+    const requestedAcademicYearId = dto.academicYearId?.trim();
+    const ay = requestedAcademicYearId
+      ? await this.ayRepo.findOne({ where: { id: requestedAcademicYearId } })
       : await this.ayRepo.findOne({ where: { isCurrent: true } });
+    if (requestedAcademicYearId && !ay) {
+      throw new BadRequestException('Selected academic year does not exist.');
+    }
     if (!ay) {
-      ay = await this.ayRepo.save(
-        this.ayRepo.create({
-          id: uuid(),
-          label: '2026/27 (2019 E.C.)',
-          startDate: '2026-07-01',
-          endDate: '2027-06-30',
-          isCurrent: true,
-        })
+      throw new BadRequestException(
+        'No academic year is configured. Create an academic year before configuring reporting periods.'
       );
     }
 
-    const sameType = await this.rpRepo.find({ where: { periodType: dto.periodType } });
-    if (sameType.some((p) => p.name.toLowerCase() === dto.name.trim().toLowerCase())) {
-      throw new ConflictException(`A ${dto.periodType} reporting period named ${dto.name} already exists.`);
-    }
+    const strategicPeriodId = dto.strategicPeriodId?.trim() || null;
+    await this.validateReportingPeriodLinkage(ay.id, strategicPeriodId);
+    await this.assertUniqueReportingPeriodName(dto.periodType, name);
+    await this.assertNoReportingPeriodOverlap(dto.periodType, startDate, endDate);
 
+    const status = dto.status || PeriodStatus.OPEN;
     const rp = await this.rpRepo.save(
       this.rpRepo.create({
         id: uuid(),
         academicYearId: ay.id,
-        strategicPeriodId: dto.strategicPeriodId || null,
-        name: dto.name.trim(),
+        strategicPeriodId,
+        name,
         periodType: dto.periodType,
-        startDate: dto.startDate,
-        endDate: dto.endDate,
-        submissionDeadline: dto.submissionDeadline,
-        status: dto.status || PeriodStatus.OPEN,
+        startDate,
+        endDate,
+        submissionDeadline,
+        status,
       })
     );
 
@@ -847,26 +1106,11 @@ export class UsersOrgService {
       summary: `Created ${rp.periodType} reporting cycle ${rp.name} (deadline ${rp.submissionDeadline}).`,
     });
 
-    if (rp.status === PeriodStatus.OPEN) {
-      const targetRoles = [
-        CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE,
-        CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD,
-        CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
-      ];
-      await this.notifRepo.save(
-        targetRoles.map((targetRole) =>
-          this.notifRepo.create({
-            id: uuid(),
-            targetRole,
-            title: `Reporting Window Opened: ${rp.name}`,
-            message: `${rp.periodType} reporting cycle ${rp.name} is now open. Submission deadline: ${rp.submissionDeadline}.`,
-            type: 'DEADLINE',
-            linkPath: '/',
-            isRead: false,
-          })
-        )
-      );
-    }
+    await this.notifyReportingPeriodAudience(
+      rp,
+      `Reporting Window Opened: ${rp.name}`,
+      `${rp.periodType} reporting cycle ${rp.name} is now open. Submission deadline: ${rp.submissionDeadline}.`
+    );
     return rp;
   }
 
@@ -874,20 +1118,55 @@ export class UsersOrgService {
     const rp = await this.rpRepo.findOne({ where: { id } });
     if (!rp) throw new NotFoundException('Reporting period not found');
 
-    const startDate = dto.startDate ?? rp.startDate;
-    const endDate = dto.endDate ?? rp.endDate;
-    const deadline = dto.submissionDeadline ?? rp.submissionDeadline;
+    const previousStatus = rp.status;
+    const previousDeadline = this.toIsoDate(rp.submissionDeadline);
+
+    const startDate =
+      dto.startDate !== undefined
+        ? this.assertIsoDate(dto.startDate, 'Reporting period start date')
+        : this.toIsoDate(rp.startDate);
+    const endDate =
+      dto.endDate !== undefined
+        ? this.assertIsoDate(dto.endDate, 'Reporting period end date')
+        : this.toIsoDate(rp.endDate);
+    const deadline =
+      dto.submissionDeadline !== undefined
+        ? this.assertIsoDate(dto.submissionDeadline, 'Submission deadline')
+        : previousDeadline;
     if (endDate <= startDate) {
       throw new BadRequestException('Reporting period end date must be after start date.');
     }
     if (deadline < startDate) {
-      throw new BadRequestException('Submission deadline cannot precede start date.');
+      throw new BadRequestException('Submission deadline cannot precede the reporting period start date.');
     }
 
-    if (dto.name !== undefined) rp.name = dto.name.trim();
-    if (dto.periodType !== undefined) rp.periodType = dto.periodType;
-    if (dto.academicYearId !== undefined) rp.academicYearId = dto.academicYearId;
-    if (dto.strategicPeriodId !== undefined) rp.strategicPeriodId = dto.strategicPeriodId || null;
+    const name = dto.name !== undefined ? dto.name.trim() : rp.name;
+    if (!name) throw new BadRequestException('Reporting period name is required.');
+    const periodType = dto.periodType ?? rp.periodType;
+
+    if (dto.academicYearId !== undefined) {
+      const nextAyId = dto.academicYearId?.trim();
+      if (!nextAyId) {
+        throw new BadRequestException('Academic year is required for a reporting period.');
+      }
+      const exists = await this.ayRepo.findOne({ where: { id: nextAyId } });
+      if (!exists) throw new BadRequestException('Selected academic year does not exist.');
+      rp.academicYearId = nextAyId;
+    }
+    if (dto.strategicPeriodId !== undefined || dto.academicYearId !== undefined) {
+      const nextSpId =
+        dto.strategicPeriodId !== undefined
+          ? dto.strategicPeriodId?.trim() || null
+          : rp.strategicPeriodId;
+      await this.validateReportingPeriodLinkage(rp.academicYearId, nextSpId);
+      rp.strategicPeriodId = nextSpId;
+    }
+
+    await this.assertUniqueReportingPeriodName(periodType, name, id);
+    await this.assertNoReportingPeriodOverlap(periodType, startDate, endDate, id);
+
+    rp.name = name;
+    rp.periodType = periodType;
     rp.startDate = startDate;
     rp.endDate = endDate;
     rp.submissionDeadline = deadline;
@@ -902,6 +1181,17 @@ export class UsersOrgService {
       resourceId: rp.id,
       summary: `Updated reporting period ${rp.name} (status: ${rp.status}, deadline: ${rp.submissionDeadline}).`,
     });
+
+    const openedNow = rp.status === PeriodStatus.OPEN && previousStatus !== PeriodStatus.OPEN;
+    const deadlineChangedWhileOpen =
+      rp.status === PeriodStatus.OPEN && deadline !== previousDeadline;
+    if (openedNow || deadlineChangedWhileOpen) {
+      await this.notifyReportingPeriodAudience(
+        rp,
+        openedNow ? `Reporting Window Opened: ${rp.name}` : `Reporting Deadline Updated: ${rp.name}`,
+        `${rp.periodType} reporting cycle ${rp.name} submission deadline: ${rp.submissionDeadline}.`
+      );
+    }
     return rp;
   }
 
@@ -1105,6 +1395,18 @@ export class UsersOrgController {
     @CurrentUser() user: AuthenticatedUser
   ) {
     return this.service.updateUserStatus(id, dto.status, user);
+  }
+
+  @Post('users/:id/approve')
+  @RequirePermissions({ resource: 'users', action: 'approve' })
+  approveUser(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.approveUser(id, user);
+  }
+
+  @Post('users/:id/reject')
+  @RequirePermissions({ resource: 'users', action: 'approve' })
+  rejectUser(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.rejectUser(id, user);
   }
 
   @Get('roles')

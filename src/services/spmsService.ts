@@ -76,6 +76,47 @@ function toBackendRole(role: ActorRole): string {
   return FRONTEND_TO_BACKEND_ROLE[role] || role;
 }
 
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function assertIsoDate(value: string | undefined, fieldLabel: string): string {
+  const trimmed = (value || '').trim();
+  if (!ISO_DATE_PATTERN.test(trimmed)) {
+    throw new Error(`${fieldLabel} must be a valid date in YYYY-MM-DD format.`);
+  }
+  const [year, month, day] = trimmed.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    throw new Error(`${fieldLabel} is not a valid calendar date.`);
+  }
+  return trimmed;
+}
+
+function assertValidProfileImage(image: string): string {
+  const trimmed = image.trim();
+  if (!trimmed) return '';
+  const isHttpUrl = /^https?:\/\/[^\s]+$/i.test(trimmed) && trimmed.length <= 2048;
+  const isLocalPath = /^\/[^\s]+$/.test(trimmed) && trimmed.length <= 512;
+  const isImageDataUrl =
+    /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed) &&
+    trimmed.length <= 700000;
+  if (!isHttpUrl && !isLocalPath && !isImageDataUrl) {
+    throw new Error(
+      'Profile picture must be an http(s) image URL, a local /path, or an uploaded PNG/JPEG/WEBP/GIF image.'
+    );
+  }
+  return trimmed;
+}
+
+let mockIdSequence = 0;
+function nextMockId(prefix: string): string {
+  mockIdSequence += 1;
+  return `${prefix}-${Date.now()}-${mockIdSequence}`;
+}
+
 function normalizeUser(raw: Record<string, unknown>): UserAccount {
   const fullName = String(raw.fullName || 'HU User');
   const initials = fullName
@@ -266,21 +307,23 @@ function sanitizeSettingsPatch(patch: Partial<SystemSettings>): Record<string, s
 }
 
 async function resolveLiveAcademicYearId(label?: string): Promise<string | undefined> {
+  let years: Array<Record<string, unknown>>;
   try {
-    const years = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/academic-years');
-    if (!Array.isArray(years) || years.length === 0) return undefined;
-    if (label && label.trim()) {
-      const wanted = label.trim().toLowerCase();
-      const match = years.find(
-        (y) => String(y.label || '').trim().toLowerCase() === wanted || String(y.id) === label
-      );
-      if (match) return String(match.id);
-    }
-    const current = years.find((y) => y.isCurrent === true || y.isCurrent === 'true');
-    return String((current || years[0]).id);
+    years = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/academic-years');
   } catch {
     return undefined;
   }
+  if (!Array.isArray(years) || years.length === 0) return undefined;
+  if (label && label.trim()) {
+    const wanted = label.trim().toLowerCase();
+    const match = years.find(
+      (y) => String(y.label || '').trim().toLowerCase() === wanted || String(y.id) === label
+    );
+    if (match) return String(match.id);
+    throw new Error(`Academic year "${label.trim()}" is not configured.`);
+  }
+  const current = years.find((y) => y.isCurrent === true || y.isCurrent === 'true');
+  return String((current || years[0]).id);
 }
 
 function applyAcademicYearLabels(
@@ -1055,7 +1098,7 @@ export const spmsService = {
       .toUpperCase();
     const created: UserAccount = {
       ...input,
-      id: `usr-${Date.now()}`,
+      id: nextMockId('usr'),
       avatarInitials: initials || 'HU',
       lastLoginAt: '',
       createdAt: new Date().toISOString(),
@@ -1141,9 +1184,14 @@ export const spmsService = {
     if (userId === actor.id && status !== 'active') {
       throw new Error('Administrators cannot suspend or deactivate their own active account.');
     }
+    const target = mockDb.getState().users.find((u) => u.id === userId);
+    if (!target) throw new Error('User not found.');
+    if (target.status === 'pending' && status === 'active') {
+      return this.applyMockApprovalDecision(userId, 'approve');
+    }
     mockDb.update((draft) => {
-      const target = draft.users.find((u) => u.id === userId);
-      if (target) target.status = status;
+      const row = draft.users.find((u) => u.id === userId);
+      if (row) row.status = status;
     });
     mockDb.addAuditLog({
       actorName: actor.name,
@@ -1155,6 +1203,58 @@ export const spmsService = {
       ipAddress: '127.0.0.1',
       severity: status === 'suspended' ? 'security' : 'info',
     });
+  },
+
+  applyMockApprovalDecision(userId: string, decision: 'approve' | 'reject') {
+    const target = mockDb.getState().users.find((u) => u.id === userId);
+    if (!target) throw new Error('User not found.');
+    if (target.status !== 'pending') {
+      throw new Error(
+        `Only pending accounts can be ${decision === 'approve' ? 'approved' : 'rejected'} (current status: ${target.status}).`
+      );
+    }
+    const nextStatus: UserAccount['status'] = decision === 'approve' ? 'active' : 'inactive';
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const row = draft.users.find((u) => u.id === userId);
+      if (row) row.status = nextStatus;
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: decision === 'approve' ? 'USER_APPROVED' : 'USER_REJECTED',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary:
+        decision === 'approve'
+          ? `Approved account registration for ${target.fullName} (${target.email}).`
+          : `Rejected account registration for ${target.fullName} (${target.email}).`,
+      ipAddress: '127.0.0.1',
+      severity: 'security',
+    });
+    return { id: userId, status: nextStatus };
+  },
+
+  async approveUser(userId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>(`/api/v1/users/${userId}/approve`, {});
+      return {
+        id: String(raw.id || userId),
+        status: String(raw.status || 'active').toLowerCase() as UserAccount['status'],
+      };
+    }
+    return this.applyMockApprovalDecision(userId, 'approve');
+  },
+
+  async rejectUser(userId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>(`/api/v1/users/${userId}/reject`, {});
+      return {
+        id: String(raw.id || userId),
+        status: String(raw.status || 'inactive').toLowerCase() as UserAccount['status'],
+      };
+    }
+    return this.applyMockApprovalDecision(userId, 'reject');
   },
 
   async updateUserRole(userId: string, role: ActorRole) {
@@ -1217,7 +1317,7 @@ export const spmsService = {
         action,
       });
     }
-    const protectedPerms = new Set(['users:view', 'users:update', 'roles:view', 'roles:update']);
+    const protectedPerms = new Set(['users:view', 'users:update', 'users:approve', 'roles:view', 'roles:update']);
     const current = mockDb.getState().rolePermissions[role][resource] || [];
     if (role === 'SYSTEM_ADMIN' && current.includes(action) && protectedPerms.has(`${resource}:${action}`)) {
       throw new Error(
@@ -1267,14 +1367,17 @@ export const spmsService = {
     return mockDb
       .getState()
       .auditTrail.filter((a) =>
-        ['ROLE_ASSIGNED', 'ROLE_PERMISSION_GRANTED', 'ROLE_PERMISSION_REVOKED', 'USER_CREATED', 'USER_STATUS_UPDATED'].includes(
+        ['ROLE_ASSIGNED', 'ROLE_PERMISSION_GRANTED', 'ROLE_PERMISSION_REVOKED', 'USER_CREATED', 'USER_STATUS_UPDATED', 'USER_APPROVED', 'USER_REJECTED'].includes(
           a.action
         )
       );
   },
 
   // ---------------- ORG UNITS & CYCLES ----------------
-  async createOrgUnit(input: Omit<OrgUnit, 'id'>) {
+  async createOrgUnit(
+    input: Pick<OrgUnit, 'code' | 'name' | 'type' | 'parentId' | 'headName' | 'staffCount'> &
+      Partial<Pick<OrgUnit, 'status' | 'performanceScore' | 'activePlansCount'>>
+  ) {
     if (!ENV.USE_MOCK_API) {
       const raw = await apiClient.post<Record<string, unknown>>('/api/v1/organization/units', {
         code: input.code,
@@ -1299,11 +1402,16 @@ export const spmsService = {
     );
     const actor = currentActorInfo();
     const created: OrgUnit = {
-      ...input,
+      id: nextMockId('org'),
       code: normalizedCode,
       name: input.name.trim(),
+      type: input.type,
       parentId: input.parentId || null,
-      id: `org-${Date.now()}`,
+      headName: input.headName?.trim() || 'Unassigned',
+      staffCount: input.staffCount ?? 0,
+      status: input.status ?? 'active',
+      performanceScore: input.performanceScore ?? 85,
+      activePlansCount: input.activePlansCount ?? 0,
     };
     mockDb.update((draft) => {
       draft.orgUnits.push(created);
@@ -1374,25 +1482,40 @@ export const spmsService = {
   },
 
   async createAcademicYear(input: Omit<AcademicYear, 'id'>) {
-    if (!input.label.trim()) {
+    const label = (input.label || '').trim();
+    if (!label) {
       throw new Error('Academic year label is required.');
     }
-    if (input.endDate <= input.startDate) {
-      throw new Error('End date must be after start date.');
+    const startDate = assertIsoDate(input.startDate, 'Academic year start date');
+    const endDate = assertIsoDate(input.endDate, 'Academic year end date');
+    if (endDate <= startDate) {
+      throw new Error('Academic year end date must be after start date.');
     }
     if (!ENV.USE_MOCK_API) {
       return apiClient.post<AcademicYear>('/api/v1/academic-years', {
-        label: input.label.trim(),
-        startDate: input.startDate,
-        endDate: input.endDate,
+        label,
+        startDate,
+        endDate,
         isCurrent: input.isCurrent,
       });
     }
     const existing = mockDb.getState().academicYears;
-    if (existing.some((a) => input.startDate < a.endDate && input.endDate > a.startDate)) {
-      throw new Error('Academic year overlaps an existing configured year.');
+    if (existing.some((a) => a.label.trim().toLowerCase() === label.toLowerCase())) {
+      throw new Error(`Academic year ${label} already exists.`);
     }
-    const created: AcademicYear = { ...input, label: input.label.trim(), id: `ay-${Date.now()}` };
+    const overlap = existing.find((a) => startDate < a.endDate && endDate > a.startDate);
+    if (overlap) {
+      throw new Error(
+        `Academic year dates ${startDate} to ${endDate} overlap "${overlap.label}" (${overlap.startDate} to ${overlap.endDate}).`
+      );
+    }
+    const created: AcademicYear = {
+      ...input,
+      label,
+      startDate,
+      endDate,
+      id: nextMockId('ay'),
+    };
     mockDb.update((draft) => {
       if (created.isCurrent) {
         draft.academicYears.forEach((a) => {
@@ -1408,16 +1531,50 @@ export const spmsService = {
     if (patch.label !== undefined && !patch.label.trim()) {
       throw new Error('Academic year label is required.');
     }
-    if (patch.startDate && patch.endDate && patch.endDate <= patch.startDate) {
-      throw new Error('End date must be after start date.');
-    }
     const payload: Partial<Omit<AcademicYear, 'id'>> = {};
     if (patch.label !== undefined) payload.label = patch.label.trim();
-    if (patch.startDate !== undefined) payload.startDate = patch.startDate;
-    if (patch.endDate !== undefined) payload.endDate = patch.endDate;
+    if (patch.startDate !== undefined) payload.startDate = assertIsoDate(patch.startDate, 'Academic year start date');
+    if (patch.endDate !== undefined) payload.endDate = assertIsoDate(patch.endDate, 'Academic year end date');
     if (patch.isCurrent !== undefined) payload.isCurrent = patch.isCurrent;
     if (!ENV.USE_MOCK_API) {
+      if (payload.startDate && payload.endDate && payload.endDate <= payload.startDate) {
+        throw new Error('Academic year end date must be after start date.');
+      }
       return apiClient.patch<AcademicYear>(`/api/v1/academic-years/${id}`, payload);
+    }
+    const state = mockDb.getState();
+    const existingYear = state.academicYears.find((a) => a.id === id);
+    if (!existingYear) throw new Error('Academic year not found.');
+    const nextLabel = payload.label ?? existingYear.label;
+    if (
+      state.academicYears.some(
+        (a) => a.id !== id && a.label.trim().toLowerCase() === nextLabel.trim().toLowerCase()
+      )
+    ) {
+      throw new Error(`Academic year ${nextLabel} already exists.`);
+    }
+    const nextStart = payload.startDate ?? existingYear.startDate;
+    const nextEnd = payload.endDate ?? existingYear.endDate;
+    if (nextEnd <= nextStart) {
+      throw new Error('Academic year end date must be after start date.');
+    }
+    const overlap = state.academicYears.find(
+      (a) => a.id !== id && nextStart < a.endDate && nextEnd > a.startDate
+    );
+    if (overlap) {
+      throw new Error(
+        `Academic year dates ${nextStart} to ${nextEnd} overlap "${overlap.label}" (${overlap.startDate} to ${overlap.endDate}).`
+      );
+    }
+    const outside = state.reportingCycles.find(
+      (c) =>
+        c.academicYear === existingYear.label &&
+        (c.startDate < nextStart || c.endDate > nextEnd)
+    );
+    if (outside) {
+      throw new Error(
+        `Academic year window must contain its reporting period "${outside.name}" (${outside.startDate} to ${outside.endDate}).`
+      );
     }
     mockDb.update((draft) => {
       if (payload.isCurrent) {
@@ -1427,6 +1584,12 @@ export const spmsService = {
       }
       const target = draft.academicYears.find((a) => a.id === id);
       if (target) Object.assign(target, payload);
+      const renamedLabel = payload.label;
+      if (renamedLabel && renamedLabel !== existingYear.label) {
+        draft.reportingCycles.forEach((c) => {
+          if (c.academicYear === existingYear.label) c.academicYear = renamedLabel;
+        });
+      }
     });
   },
 
@@ -1446,21 +1609,35 @@ export const spmsService = {
   },
 
   async createStrategicPeriod(input: Omit<StrategicPeriod, 'id'>) {
-    if (!input.name.trim()) {
+    const name = (input.name || '').trim();
+    if (!name) {
       throw new Error('Strategic period name is required.');
     }
+    if (!Number.isInteger(input.startYear) || !Number.isInteger(input.endYear)) {
+      throw new Error('Strategic period start and end years must be whole calendar years.');
+    }
     if (input.endYear <= input.startYear) {
-      throw new Error('End year must be greater than start year.');
+      throw new Error('Strategic period end year must be greater than start year.');
     }
     if (!ENV.USE_MOCK_API) {
       return apiClient.post<StrategicPeriod>('/api/v1/strategic-periods', {
-        name: input.name.trim(),
+        name,
         startYear: input.startYear,
         endYear: input.endYear,
         status: input.status.toUpperCase(),
       });
     }
-    const created: StrategicPeriod = { ...input, name: input.name.trim(), id: `sp-${Date.now()}` };
+    const all = mockDb.getState().strategicPeriods;
+    if (all.some((s) => s.name.trim().toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Strategic period ${name} already exists.`);
+    }
+    const overlap = all.find((s) => s.startYear <= input.endYear && s.endYear >= input.startYear);
+    if (overlap) {
+      throw new Error(
+        `Strategic period years ${input.startYear}-${input.endYear} overlap "${overlap.name}" (${overlap.startYear}-${overlap.endYear}).`
+      );
+    }
+    const created: StrategicPeriod = { ...input, name, id: nextMockId('sp') };
     mockDb.update((draft) => {
       draft.strategicPeriods.unshift(created);
     });
@@ -1468,22 +1645,50 @@ export const spmsService = {
   },
 
   async updateStrategicPeriod(id: string, patch: Partial<Omit<StrategicPeriod, 'id'>>) {
-    if (patch.name !== undefined && !patch.name.trim()) {
-      throw new Error('Strategic period name is required.');
-    }
-    if (patch.startYear !== undefined && patch.endYear !== undefined && patch.endYear <= patch.startYear) {
-      throw new Error('End year must be greater than start year.');
-    }
     const payload: Partial<Omit<StrategicPeriod, 'id'>> = {};
-    if (patch.name !== undefined) payload.name = patch.name.trim();
+    if (patch.name !== undefined) {
+      if (!patch.name.trim()) throw new Error('Strategic period name is required.');
+      payload.name = patch.name.trim();
+    }
     if (patch.startYear !== undefined) payload.startYear = patch.startYear;
     if (patch.endYear !== undefined) payload.endYear = patch.endYear;
     if (patch.status !== undefined) payload.status = patch.status;
+    if (
+      payload.startYear !== undefined &&
+      payload.endYear !== undefined &&
+      payload.endYear <= payload.startYear
+    ) {
+      throw new Error('Strategic period end year must be greater than start year.');
+    }
     if (!ENV.USE_MOCK_API) {
       return apiClient.patch(`/api/v1/strategic-periods/${id}`, {
         ...payload,
         ...(payload.status ? { status: payload.status.toUpperCase() } : {}),
       });
+    }
+    const state = mockDb.getState();
+    const existing = state.strategicPeriods.find((s) => s.id === id);
+    if (!existing) throw new Error('Strategic period not found.');
+    const nextName = payload.name ?? existing.name;
+    if (
+      state.strategicPeriods.some(
+        (s) => s.id !== id && s.name.trim().toLowerCase() === nextName.trim().toLowerCase()
+      )
+    ) {
+      throw new Error(`Strategic period ${nextName} already exists.`);
+    }
+    const nextStart = payload.startYear ?? existing.startYear;
+    const nextEnd = payload.endYear ?? existing.endYear;
+    if (nextEnd <= nextStart) {
+      throw new Error('Strategic period end year must be greater than start year.');
+    }
+    const overlap = state.strategicPeriods.find(
+      (s) => s.id !== id && s.startYear <= nextEnd && s.endYear >= nextStart
+    );
+    if (overlap) {
+      throw new Error(
+        `Strategic period years ${nextStart}-${nextEnd} overlap "${overlap.name}" (${overlap.startYear}-${overlap.endYear}).`
+      );
     }
     mockDb.update((draft) => {
       const target = draft.strategicPeriods.find((s) => s.id === id);
@@ -1495,7 +1700,11 @@ export const spmsService = {
     if (!ENV.USE_MOCK_API) {
       return apiClient.delete(`/api/v1/strategic-periods/${id}`);
     }
-    const linked = mockDb.getState().reportingCycles.length;
+    const state = mockDb.getState();
+    const existing = state.strategicPeriods.find((s) => s.id === id);
+    if (!existing) throw new Error('Strategic period not found.');
+    const actor = currentActorInfo();
+    const linked = state.reportingCycles.length;
     if (linked > 0) {
       let archivedPeriod: StrategicPeriod | undefined;
       mockDb.update((draft) => {
@@ -1505,35 +1714,59 @@ export const spmsService = {
           archivedPeriod = { ...target };
         }
       });
+      mockDb.addAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'STRATEGIC_PERIOD_ARCHIVED',
+        entityType: 'StrategicPeriod',
+        entityId: id,
+        summary: `Archived strategic period ${existing.name} (${linked} linked reporting period(s) preserved).`,
+        ipAddress: '127.0.0.1',
+        severity: 'warning',
+      });
       return archivedPeriod ? { archived: true, period: archivedPeriod } : undefined;
     }
     mockDb.update((draft) => {
       draft.strategicPeriods = draft.strategicPeriods.filter((s) => s.id !== id);
     });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'STRATEGIC_PERIOD_DELETED',
+      entityType: 'StrategicPeriod',
+      entityId: id,
+      summary: `Deleted strategic period ${existing.name}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'warning',
+    });
     return { deleted: true, id };
   },
 
   async createReportingCycle(input: Omit<ReportingCycle, 'id'>) {
-    if (!input.name.trim()) {
+    const name = (input.name || '').trim();
+    if (!name) {
       throw new Error('Reporting cycle name is required.');
     }
     if (!input.startDate || !input.endDate || !input.submissionDeadline) {
       throw new Error('Reporting period start date, end date and submission deadline are required.');
     }
-    if (input.endDate <= input.startDate) {
+    const startDate = assertIsoDate(input.startDate, 'Reporting period start date');
+    const endDate = assertIsoDate(input.endDate, 'Reporting period end date');
+    const submissionDeadline = assertIsoDate(input.submissionDeadline, 'Submission deadline');
+    if (endDate <= startDate) {
       throw new Error('Reporting period end date must be after start date.');
     }
-    if (input.submissionDeadline < input.startDate) {
+    if (submissionDeadline < startDate) {
       throw new Error('Submission deadline cannot precede period start date.');
     }
     if (!ENV.USE_MOCK_API) {
       const academicYearId = await resolveLiveAcademicYearId(input.academicYear);
       const payload: Record<string, unknown> = {
-        name: input.name.trim(),
+        name,
         periodType: input.periodType.toUpperCase(),
-        startDate: input.startDate,
-        endDate: input.endDate,
-        submissionDeadline: input.submissionDeadline,
+        startDate,
+        endDate,
+        submissionDeadline,
         status: input.status.toUpperCase(),
       };
       if (academicYearId) payload.academicYearId = academicYearId;
@@ -1542,23 +1775,50 @@ export const spmsService = {
       created.academicYear = input.academicYear;
       return created;
     }
-    const dup = mockDb
-      .getState()
-      .reportingCycles.some(
+    const state = mockDb.getState();
+    if (
+      state.academicYears.length > 0 &&
+      !state.academicYears.some(
+        (a) =>
+          a.label.trim().toLowerCase() === (input.academicYear || '').trim().toLowerCase() ||
+          a.id === input.academicYear
+      )
+    ) {
+      throw new Error(`Academic year "${input.academicYear || ''}" is not configured.`);
+    }
+    if (
+      state.reportingCycles.some(
         (c) =>
           c.periodType === input.periodType &&
-          c.name.trim().toLowerCase() === input.name.trim().toLowerCase()
+          c.name.trim().toLowerCase() === name.toLowerCase()
+      )
+    ) {
+      throw new Error(`A ${input.periodType} cycle named "${name}" already exists.`);
+    }
+    const overlap = state.reportingCycles.find(
+      (c) => c.periodType === input.periodType && startDate <= c.endDate && endDate >= c.startDate
+    );
+    if (overlap) {
+      throw new Error(
+        `The ${input.periodType} dates ${startDate} to ${endDate} overlap "${overlap.name}" (${overlap.startDate} to ${overlap.endDate}).`
       );
-    if (dup) throw new Error(`A ${input.periodType} cycle named "${input.name}" already exists.`);
-    const created: ReportingCycle = { ...input, id: `cyc-${Date.now()}` };
+    }
+    const created: ReportingCycle = {
+      ...input,
+      name,
+      startDate,
+      endDate,
+      submissionDeadline,
+      id: nextMockId('cyc'),
+    };
     const actor = currentActorInfo();
     mockDb.update((draft) => {
       draft.reportingCycles.unshift(created);
       if (created.status === 'open') {
         draft.notifications.unshift({
-          id: `not-${Date.now()}`,
+          id: nextMockId('not'),
           targetRoles: ['SPDO', 'DEAN', 'DEPARTMENT_HEAD'],
-          title: `Reporting Cycle Opened: ${created.name}`,
+          title: `Reporting Window Opened: ${created.name}`,
           message: `Submission deadline is ${created.submissionDeadline}.`,
           type: 'action_required',
           createdAt: new Date().toISOString(),
@@ -1584,20 +1844,32 @@ export const spmsService = {
     if (patch.name !== undefined && !patch.name.trim()) {
       throw new Error('Reporting cycle name is required.');
     }
-    if (patch.startDate && patch.endDate && patch.endDate <= patch.startDate) {
-      throw new Error('Reporting period end date must be after start date.');
-    }
-    if (patch.startDate && patch.submissionDeadline && patch.submissionDeadline < patch.startDate) {
-      throw new Error('Submission deadline cannot precede period start date.');
-    }
     const payload: Partial<Omit<ReportingCycle, 'id'>> = {};
-    if (patch.academicYear !== undefined) payload.academicYear = patch.academicYear;
+    if (patch.academicYear !== undefined) {
+      if (!patch.academicYear.trim()) {
+        throw new Error('Academic year is required for a reporting period.');
+      }
+      payload.academicYear = patch.academicYear.trim();
+    }
     if (patch.name !== undefined) payload.name = patch.name.trim();
     if (patch.periodType !== undefined) payload.periodType = patch.periodType;
-    if (patch.startDate !== undefined) payload.startDate = patch.startDate;
-    if (patch.endDate !== undefined) payload.endDate = patch.endDate;
-    if (patch.submissionDeadline !== undefined) payload.submissionDeadline = patch.submissionDeadline;
+    if (patch.startDate !== undefined) {
+      payload.startDate = assertIsoDate(patch.startDate, 'Reporting period start date');
+    }
+    if (patch.endDate !== undefined) {
+      payload.endDate = assertIsoDate(patch.endDate, 'Reporting period end date');
+    }
+    if (patch.submissionDeadline !== undefined) {
+      payload.submissionDeadline = assertIsoDate(patch.submissionDeadline, 'Submission deadline');
+    }
     if (patch.status !== undefined) payload.status = patch.status;
+
+    if (payload.startDate && payload.endDate && payload.endDate <= payload.startDate) {
+      throw new Error('Reporting period end date must be after start date.');
+    }
+    if (payload.startDate && payload.submissionDeadline && payload.submissionDeadline < payload.startDate) {
+      throw new Error('Submission deadline cannot precede period start date.');
+    }
 
     if (!ENV.USE_MOCK_API) {
       const apiPayload: Record<string, unknown> = {};
@@ -1613,9 +1885,80 @@ export const spmsService = {
       }
       return apiClient.patch(`/api/v1/reporting-cycles/${cycleId}`, apiPayload);
     }
+    const state = mockDb.getState();
+    const existing = state.reportingCycles.find((c) => c.id === cycleId);
+    if (!existing) throw new Error('Reporting period not found.');
+    const next = { ...existing, ...payload };
+    if (
+      payload.academicYear !== undefined &&
+      state.academicYears.length > 0 &&
+      !state.academicYears.some(
+        (a) =>
+          a.label.trim().toLowerCase() === payload.academicYear!.trim().toLowerCase() ||
+          a.id === payload.academicYear
+      )
+    ) {
+      throw new Error(`Academic year "${payload.academicYear}" is not configured.`);
+    }
+    if (next.endDate <= next.startDate) {
+      throw new Error('Reporting period end date must be after start date.');
+    }
+    if (next.submissionDeadline < next.startDate) {
+      throw new Error('Submission deadline cannot precede period start date.');
+    }
+    if (
+      state.reportingCycles.some(
+        (c) =>
+          c.id !== cycleId &&
+          c.periodType === next.periodType &&
+          c.name.trim().toLowerCase() === next.name.trim().toLowerCase()
+      )
+    ) {
+      throw new Error(`A ${next.periodType} cycle named "${next.name}" already exists.`);
+    }
+    const overlap = state.reportingCycles.find(
+      (c) =>
+        c.id !== cycleId &&
+        c.periodType === next.periodType &&
+        next.startDate <= c.endDate &&
+        next.endDate >= c.startDate
+    );
+    if (overlap) {
+      throw new Error(
+        `The ${next.periodType} dates ${next.startDate} to ${next.endDate} overlap "${overlap.name}" (${overlap.startDate} to ${overlap.endDate}).`
+      );
+    }
+    const openedNow = next.status === 'open' && existing.status !== 'open';
+    const deadlineChangedWhileOpen =
+      next.status === 'open' && next.submissionDeadline !== existing.submissionDeadline;
+    const actor = currentActorInfo();
     mockDb.update((draft) => {
       const cycle = draft.reportingCycles.find((c) => c.id === cycleId);
       if (cycle) Object.assign(cycle, payload);
+      if (openedNow || deadlineChangedWhileOpen) {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['SPDO', 'DEAN', 'DEPARTMENT_HEAD'],
+          title: openedNow
+            ? `Reporting Window Opened: ${next.name}`
+            : `Reporting Deadline Updated: ${next.name}`,
+          message: `Submission deadline is ${next.submissionDeadline}.`,
+          type: 'action_required',
+          createdAt: new Date().toISOString(),
+          isRead: false,
+          linkPath: '/department/reports/create',
+        });
+      }
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'REPORTING_PERIOD_UPDATED',
+      entityType: 'ReportingCycle',
+      entityId: cycleId,
+      summary: `Updated reporting period ${next.name} (status: ${next.status}, deadline: ${next.submissionDeadline}).`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
     });
   },
 
@@ -1761,6 +2104,11 @@ export const spmsService = {
     title?: string;
     profileImage?: string;
   }) {
+    if (patch.fullName !== undefined && patch.fullName.trim().length < 2) {
+      throw new Error('Full name must be at least 2 characters.');
+    }
+    const normalizedProfileImage =
+      patch.profileImage !== undefined ? assertValidProfileImage(patch.profileImage) : undefined;
     if (!ENV.USE_MOCK_API) {
       // The live self-service endpoint only accepts these whitelisted fields.
       // employeeOrStudentId is an administrator-managed identifier and is never sent here.
@@ -1768,7 +2116,7 @@ export const spmsService = {
         fullName: (patch.fullName ?? '').trim(),
         title: (patch.title ?? '').trim(),
         phone: (patch.phone ?? '').trim(),
-        ...(patch.profileImage !== undefined ? { profileImage: patch.profileImage.trim() } : {}),
+        ...(normalizedProfileImage !== undefined ? { profileImage: normalizedProfileImage } : {}),
       };
       const updated = await apiClient.post<Record<string, unknown>>('/api/v1/auth/profile', payload);
       const user = normalizeUser(updated);
@@ -1780,7 +2128,9 @@ export const spmsService = {
     mockDb.update((draft) => {
       const target = draft.users.find((u) => u.id === actor.id);
       if (target) {
-        Object.assign(target, patch);
+        Object.assign(target, patch, {
+          ...(normalizedProfileImage !== undefined ? { profileImage: normalizedProfileImage } : {}),
+        });
         if (patch.fullName) {
           target.avatarInitials = patch.fullName
             .split(' ')
@@ -1930,7 +2280,7 @@ export const spmsService = {
     const now = new Date().toISOString().slice(0, 10);
     const created: StrategicPlan = {
       ...input,
-      id: `plan-${Date.now()}`,
+      id: nextMockId('plan'),
       createdAt: now,
       updatedAt: now,
     };
@@ -1975,7 +2325,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const created: StrategicPillar = { ...input, id: `pil-${Date.now()}` };
+    const created: StrategicPillar = { ...input, id: nextMockId('pil') };
     mockDb.update((draft) => {
       draft.pillars.push(created);
     });
@@ -1997,7 +2347,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const created: StrategicObjective = { ...input, id: `obj-${Date.now()}` };
+    const created: StrategicObjective = { ...input, id: nextMockId('obj') };
     mockDb.update((draft) => {
       draft.objectives.push(created);
     });
@@ -2018,7 +2368,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const created: ActionPlan = { ...input, id: `ap-${Date.now()}` };
+    const created: ActionPlan = { ...input, id: nextMockId('ap') };
     mockDb.update((draft) => {
       draft.actionPlans.unshift(created);
     });
@@ -2041,7 +2391,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const created: PlanActivity = { ...input, id: `act-${Date.now()}` };
+    const created: PlanActivity = { ...input, id: nextMockId('act') };
     mockDb.update((draft) => {
       draft.activities.unshift(created);
     });
@@ -2088,7 +2438,7 @@ export const spmsService = {
     }
     const created: KPIDefinition = {
       ...input,
-      id: `kpi-${Date.now()}`,
+      id: nextMockId('kpi'),
       lastMeasuredAt: new Date().toISOString().slice(0, 10),
     };
     mockDb.update((draft) => {
@@ -2119,7 +2469,7 @@ export const spmsService = {
         : 0;
       const entry: KPIMeasurement = {
         ...measurement,
-        id: `km-${Date.now()}`,
+        id: nextMockId('km'),
         kpiId,
         achievementPercent: pct,
         recordedAt: new Date().toISOString().slice(0, 10),
@@ -2178,7 +2528,7 @@ export const spmsService = {
       }
       savedReport = {
         ...input,
-        id: `rep-${Date.now()}`,
+        id: nextMockId('rep'),
         code: `RPT-${input.reportType.toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
         submittedAt: new Date().toISOString(),
         version: 1,
@@ -2230,7 +2580,7 @@ export const spmsService = {
     }
     const doc: EvidenceDocument = {
       ...input,
-      id: `ev-${Date.now()}`,
+      id: nextMockId('ev'),
       uploadedAt: new Date().toISOString().slice(0, 10),
       verificationStatus: 'pending',
     };
@@ -2279,7 +2629,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const created: DonorOrganization = { ...input, id: `don-${Date.now()}` };
+    const created: DonorOrganization = { ...input, id: nextMockId('don') };
     mockDb.update((draft) => {
       draft.donors.unshift(created);
     });
@@ -2303,7 +2653,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const created: DonorProject = { ...input, id: `proj-${Date.now()}` };
+    const created: DonorProject = { ...input, id: nextMockId('proj') };
     mockDb.update((draft) => {
       draft.donorProjects.unshift(created);
     });
@@ -2323,7 +2673,7 @@ export const spmsService = {
     }
     const entry: DonorExpenditure = {
       ...input,
-      id: `exp-${Date.now()}`,
+      id: nextMockId('exp'),
       recordedAt: new Date().toISOString().slice(0, 10),
     };
     mockDb.update((draft) => {
@@ -2370,7 +2720,7 @@ export const spmsService = {
     }
     const finding: AuditFinding = {
       ...input,
-      id: `af-${Date.now()}`,
+      id: nextMockId('af'),
       code: `AUD-2026-${Math.floor(100 + Math.random() * 899)}`,
       createdAt: new Date().toISOString().slice(0, 10),
     };
@@ -2392,7 +2742,7 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
-    const action: CorrectiveAction = { ...input, id: `ca-${Date.now()}` };
+    const action: CorrectiveAction = { ...input, id: nextMockId('ca') };
     mockDb.update((draft) => {
       draft.correctiveActions.unshift(action);
     });
@@ -2484,7 +2834,7 @@ export const spmsService = {
         target.status = target.endpointUrl ? 'sync_error' : 'not_configured';
       }
       draft.integrationLogs.unshift({
-        id: `ilog-${Date.now()}`,
+        id: nextMockId('ilog'),
         systemId,
         systemName: target?.name || systemId,
         timestamp: new Date().toISOString(),
@@ -2528,7 +2878,7 @@ export const spmsService = {
     }
     const created: StudentSuggestion = {
       ...input,
-      id: `sug-${Date.now()}`,
+      id: nextMockId('sug'),
       submittedAt: new Date().toISOString().slice(0, 10),
       status: 'submitted',
     };
@@ -2570,7 +2920,7 @@ export const spmsService = {
     }
     const created: Announcement = {
       ...input,
-      id: `ann-${Date.now()}`,
+      id: nextMockId('ann'),
       publishedAt: new Date().toISOString().slice(0, 10),
     };
     mockDb.update((draft) => {
