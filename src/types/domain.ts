@@ -308,6 +308,14 @@ export interface PerformanceReport {
   version: number;
 }
 
+export interface ReportReviewEntry {
+  id: string;
+  decision: string;
+  comment?: string;
+  reviewerName: string;
+  reviewedAt: string;
+}
+
 export interface EvidenceDocument {
   id: string;
   title: string;
@@ -414,6 +422,7 @@ export interface AuditTrailEntry {
 
 export interface DecisionItem {
   id: string;
+  assignedUnitId: string;
   title: string;
   category: 'gap_remediation' | 'budget_reallocation' | 'strategic_shift' | 'risk_mitigation';
   summary: string;
@@ -422,6 +431,9 @@ export interface DecisionItem {
   status: 'pending_review' | 'decided' | 'in_execution' | 'closed';
   assignedUnitName: string;
   decisionNote?: string;
+  meetingReference?: string;
+  assignedAction?: string;
+  dueDate?: string;
   decidedBy?: string;
   decidedAt?: string;
   priority: 'high' | 'medium' | 'low';
@@ -489,6 +501,9 @@ export interface Announcement {
   publishedBy: string;
   publishedAt: string;
   isPinned: boolean;
+  status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHED' | 'ARCHIVED';
+  scheduledAt?: string | null;
+  createdAt?: string;
 }
 
 export interface AppNotification {

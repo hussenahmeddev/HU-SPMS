@@ -2,6 +2,8 @@ import { mockDb, MockStoreState } from '@/adapters/mockDatabase';
 import { apiClient, setStoredToken } from '@/api/client';
 import { ENV } from '@/config/env';
 import { DEFAULT_PERMISSION_MATRIX } from '@/constants/roles';
+import { exportToCsv, exportToExcel, triggerDownload } from '@/utils/export';
+import { buildSimplePdfBlob } from '@/utils/pdf';
 import {
   AcademicYear,
   ActionPlan,
@@ -371,6 +373,301 @@ function notifyLiveMutation() {
   liveMutationListeners.forEach((fn) => fn());
 }
 
+export interface ExecutiveAnalyticsPayload {
+  generatedAt: string;
+  metrics: Record<string, number>;
+  pillars: Array<Record<string, unknown>>;
+  objectives: Array<Record<string, unknown>>;
+  colleges: Array<Record<string, unknown>>;
+  directorates: Array<Record<string, unknown>>;
+  departments: Array<Record<string, unknown>>;
+  kpis: KPIDefinition[];
+  actionPlans: ActionPlan[];
+  reports: PerformanceReport[];
+  strategicPlans: StrategicPlan[];
+  annualTrends: Array<{ period: string; kpiAchievement: number; measurementCount: number }>;
+  donorProjects: DonorProject[];
+  alerts: Array<Record<string, unknown>>;
+  decisionSummary: { pending: DecisionItem[]; recent: DecisionItem[] };
+  recentlyApprovedReports: PerformanceReport[];
+}
+
+export function buildExecutiveAnalyticsFallback(store: MockStoreState): ExecutiveAnalyticsPayload {
+  const num = (value: unknown): number => Number(value || 0);
+  const avg = (values: number[]): number =>
+    values.length ? Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(2)) : 0;
+  const round1 = (value: number): number => Number(value.toFixed(1));
+  const orgName = (id: string): string => store.orgUnits.find((u) => u.id === id)?.name || 'Haramaya University';
+
+  const childrenByParent = new Map<string, string[]>();
+  store.orgUnits.forEach((unit) => {
+    if (unit.parentId) childrenByParent.set(unit.parentId, [...(childrenByParent.get(unit.parentId) || []), unit.id]);
+  });
+  const unitAndDescendants = (rootId: string): Set<string> => {
+    const ids = new Set<string>([rootId]);
+    const queue = [rootId];
+    while (queue.length) {
+      const current = queue.pop() as string;
+      for (const child of childrenByParent.get(current) || []) {
+        if (!ids.has(child)) {
+          ids.add(child);
+          queue.push(child);
+        }
+      }
+    }
+    return ids;
+  };
+  const orgDetails = (unitId: string) => {
+    const ids = unitAndDescendants(unitId);
+    const unitKpis = store.kpis.filter((kpi) => ids.has(kpi.orgUnitId));
+    const unitReports = store.reports.filter((r) => ids.has(r.orgUnitId) && r.status === 'approved');
+    const unitPlans = store.actionPlans.filter((plan) => ids.has(plan.orgUnitId));
+    const score = unitKpis.length
+      ? avg(unitKpis.map((kpi) => kpi.achievementPercent))
+      : unitReports.length
+        ? avg(unitReports.map((report) => report.achievementPercent))
+        : 0;
+    return {
+      performanceScore: round1(score),
+      kpiCount: unitKpis.length,
+      reportCount: unitReports.length,
+      approvedReportCount: unitReports.length,
+      actionPlanCount: unitPlans.length,
+      actionPlanProgress: unitPlans.length ? avg(unitPlans.map((plan) => plan.completionPercent)) : 0,
+    };
+  };
+
+  const colleges = store.orgUnits
+    .filter((u) => u.type === 'college')
+    .map((u) => ({ id: u.id, code: u.code, name: u.name, headName: u.headName, ...orgDetails(u.id) }));
+  const directorates = store.orgUnits
+    .filter((u) => u.type === 'directorate')
+    .map((u) => ({ id: u.id, code: u.code, name: u.name, headName: u.headName, ...orgDetails(u.id) }));
+  const departments = store.orgUnits
+    .filter((u) => u.type === 'department')
+    .map((u) => ({ id: u.id, code: u.code, name: u.name, headName: u.headName, ...orgDetails(u.id) }));
+
+  const totalBudget = store.donorProjects.reduce((sum, p) => sum + p.approvedBudgetEtb, 0);
+  const totalExpenditure = store.donorProjects.reduce((sum, p) => sum + p.expenditureEtb, 0);
+  const budgetUtilization = totalBudget ? round1((totalExpenditure / totalBudget) * 100) : 0;
+
+  const alerts: Array<Record<string, unknown>> = [];
+  store.kpis.forEach((kpi) => {
+    if (kpi.achievementPercent < 80) {
+      alerts.push({
+        id: `kpi-${kpi.id}`,
+        type: 'KPI_DEVIATION',
+        severity: kpi.achievementPercent < 60 ? 'critical' : 'high',
+        title: `${kpi.code} missed its institutional target`,
+        description: `${kpi.title} is at ${round1(kpi.achievementPercent)}% achievement against a target of ${kpi.annualTarget}.`,
+        entityType: 'kpi',
+        entityId: kpi.id,
+        orgUnitId: kpi.orgUnitId,
+        orgUnitName: kpi.orgUnitName,
+        value: kpi.achievementPercent,
+        threshold: 80,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      });
+    }
+  });
+  store.objectives.forEach((objective) => {
+    if (objective.status === 'at_risk' || objective.status === 'delayed') {
+      alerts.push({
+        id: `objective-${objective.id}`,
+        type: 'UNDERPERFORMING_OBJECTIVE',
+        severity: objective.status === 'delayed' ? 'critical' : 'high',
+        title: `${objective.code} is ${objective.status.replace('_', ' ')}`,
+        description: `${objective.title} is at ${round1(objective.achievementPercent)}% against a target of ${objective.targetPercent}% in ${objective.assignedUnitName}.`,
+        entityType: 'objective',
+        entityId: objective.id,
+        orgUnitId: objective.assignedUnitId,
+        orgUnitName: objective.assignedUnitName,
+        value: objective.achievementPercent,
+        threshold: objective.targetPercent,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      });
+    }
+  });
+  store.actionPlans.forEach((plan) => {
+    if (plan.status === 'overdue') {
+      alerts.push({
+        id: `action-plan-${plan.id}`,
+        type: 'OVERDUE_ACTION_PLAN',
+        severity: 'high',
+        title: `Overdue action plan: ${plan.title}`,
+        description: `The plan for ${plan.orgUnitName} is past its planned end date and stands at ${round1(plan.completionPercent)}% completion.`,
+        entityType: 'action_plan',
+        entityId: plan.id,
+        orgUnitId: plan.orgUnitId,
+        orgUnitName: plan.orgUnitName,
+        value: plan.completionPercent,
+        threshold: 100,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      });
+    }
+  });
+  store.donorProjects.forEach((project) => {
+    const atRisk =
+      project.status === 'delayed' ||
+      project.status === 'suspended' ||
+      project.physicalActualPercent < project.physicalTargetPercent ||
+      project.expenditureEtb > project.approvedBudgetEtb;
+    if (atRisk) {
+      alerts.push({
+        id: `donor-${project.id}`,
+        type: 'DONOR_PROJECT_RISK',
+        severity: project.expenditureEtb > project.approvedBudgetEtb ? 'critical' : 'high',
+        title: `Donor project risk: ${project.code}`,
+        description: `${project.title} is at ${round1(project.physicalActualPercent)}% physical completion against a ${round1(project.physicalTargetPercent)}% target, with ${round1((project.expenditureEtb / project.approvedBudgetEtb) * 100)}% budget utilization.`,
+        entityType: 'donor_project',
+        entityId: project.id,
+        orgUnitId: project.orgUnitId,
+        orgUnitName: project.orgUnitName,
+        value: project.physicalActualPercent,
+        threshold: project.physicalTargetPercent,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      });
+    }
+  });
+  if (totalBudget > 0 && budgetUtilization > 90) {
+    alerts.push({
+      id: 'budget-portfolio',
+      type: 'BUDGET_WARNING',
+      severity: 'high',
+      title: 'Donor portfolio budget utilization is above 90%',
+      description: `Total expenditure of ${totalExpenditure.toLocaleString()} ETB against ${totalBudget.toLocaleString()} ETB approved budget (${budgetUtilization}%).`,
+      entityType: 'portfolio',
+      entityId: 'portfolio',
+      orgUnitId: '',
+      orgUnitName: 'Haramaya University',
+      value: budgetUtilization,
+      threshold: 90,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    });
+  }
+  alerts.sort((a, b) => String(a.severity).localeCompare(String(b.severity)));
+
+  const trendsMap = new Map<string, number[]>();
+  store.kpiMeasurements.forEach((measurement) => {
+    trendsMap.set(measurement.periodLabel, [...(trendsMap.get(measurement.periodLabel) || []), measurement.achievementPercent]);
+  });
+  const annualTrends = Array.from(trendsMap.entries()).map(([period, values]) => ({
+    period,
+    kpiAchievement: avg(values),
+    measurementCount: values.length,
+  }));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    metrics: {
+      institutionalPerformancePercent: avg(store.kpis.map((kpi) => kpi.achievementPercent)),
+      strategicObjectivesTotal: store.objectives.length,
+      strategicObjectivesOnTrack: store.objectives.filter((o) => o.status === 'on_track' || o.status === 'completed').length,
+      kpiAchievementRate: avg(store.kpis.map((kpi) => kpi.achievementPercent)),
+      totalKpis: store.kpis.length,
+      underperformingKpis: store.kpis.filter((kpi) => kpi.achievementPercent < 80).length,
+      annualActionPlanProgress: avg(store.actionPlans.map((plan) => plan.completionPercent)),
+      actionPlansTotal: store.actionPlans.length,
+      overdueActionPlans: store.actionPlans.filter((plan) => plan.status === 'overdue').length,
+      collegePerformanceAverage: avg(colleges.map((college) => Number(college.performanceScore))),
+      directoratePerformanceAverage: avg(directorates.map((dir) => Number(dir.performanceScore))),
+      departmentPerformanceAverage: avg(departments.map((dept) => Number(dept.performanceScore))),
+      budgetUtilizationPercent: budgetUtilization,
+      approvedBudgetEtb: totalBudget,
+      expenditureEtb: totalExpenditure,
+      donorProjectsTotal: store.donorProjects.length,
+      delayedDonorProjects: store.donorProjects.filter((project) => project.status !== 'completed').length,
+      approvedReportsCount: store.reports.filter((report) => report.status === 'approved').length,
+      pendingDecisionsCount: store.decisions.filter((decision) => decision.status === 'pending_review').length,
+      totalStrategicPlans: store.strategicPlans.length,
+    },
+    pillars: store.pillars as unknown as Array<Record<string, unknown>>,
+    objectives: store.objectives as unknown as Array<Record<string, unknown>>,
+    colleges,
+    directorates,
+    departments,
+    kpis: store.kpis,
+    actionPlans: store.actionPlans.map((plan) => ({
+      ...plan,
+      status: plan.status.toLowerCase() as ActionPlan['status'],
+    })),
+    reports: store.reports,
+    strategicPlans: store.strategicPlans,
+    annualTrends,
+    donorProjects: store.donorProjects,
+    alerts,
+    decisionSummary: {
+      pending: store.decisions.filter((decision) => decision.status === 'pending_review'),
+      recent: store.decisions.slice(0, 10),
+    },
+    recentlyApprovedReports: store.reports.filter((report) => report.status === 'approved').slice(0, 10),
+  };
+}
+
+function normalizeAnnouncementResponse(
+  raw: Record<string, unknown>,
+  fallbackAuthor = 'Administration',
+): Announcement {
+  return {
+    id: String(raw.id),
+    title: String(raw.title || ''),
+    audience: String(raw.audience || 'all').toLowerCase() as Announcement['audience'],
+    category: String(raw.category || ''),
+    content: String(raw.content || ''),
+    publishedBy: String(raw.publishedBy || fallbackAuthor),
+    publishedAt: raw.publishedAt ? new Date(String(raw.publishedAt)).toISOString() : '',
+    isPinned: Boolean(raw.isPinned),
+    status: String(raw.status || 'PUBLISHED').toUpperCase() as Announcement['status'],
+    scheduledAt: raw.scheduledAt ? new Date(String(raw.scheduledAt)).toISOString() : null,
+    createdAt: raw.createdAt ? new Date(String(raw.createdAt)).toISOString() : undefined,
+  };
+}
+
+function announcementAudienceRoles(audience: Announcement['audience']): ActorRole[] {
+  const allRoles: ActorRole[] = [
+    'SYSTEM_ADMIN',
+    'PRESIDENT',
+    'SPDO',
+    'DEAN',
+    'DEPARTMENT_HEAD',
+    'DONOR_COORDINATOR',
+    'AUDITOR',
+    'STUDENT',
+  ];
+  if (audience === 'students') return ['STUDENT'];
+  if (audience === 'staff') return allRoles.filter((role) => role !== 'STUDENT');
+  if (audience === 'executives') return ['PRESIDENT', 'SPDO', 'DEAN', 'DEPARTMENT_HEAD'];
+  return allRoles;
+}
+
+function pushAnnouncementNotification(
+  draft: MockStoreState,
+  announcement: Announcement,
+  action: 'PUBLISHED' | 'SCHEDULED',
+) {
+  const title =
+    announcement.title.length > 180 ? `${announcement.title.slice(0, 177)}...` : announcement.title;
+  const message =
+    action === 'SCHEDULED'
+      ? `“${announcement.title}” is scheduled for ${new Date(announcement.scheduledAt || Date.now()).toLocaleString()}.`
+      : `“${announcement.title}” has been published.`;
+  draft.notifications.unshift({
+    id: nextMockId('not'),
+    targetRoles: announcementAudienceRoles(announcement.audience),
+    title,
+    message,
+    type: 'info',
+    createdAt: new Date().toISOString(),
+    isRead: false,
+    linkPath: announcement.audience === 'students' ? '/student/announcements' : '/executive/announcements',
+  });
+}
+
 export const spmsService = {
   // ---------------- AUTH ----------------
   async login(email: string, _password: string): Promise<AuthSessionPayload> {
@@ -486,7 +783,7 @@ export const spmsService = {
       const base = structuredClone(mockDb.getState());
       const actor = currentActorInfo();
 
-      const orgUnits = Array.isArray(boot.orgUnits)
+      let orgUnits = Array.isArray(boot.orgUnits)
         ? boot.orgUnits.map((o) => normalizeOrgUnit(o as Record<string, unknown>))
         : [];
       const orgNameById = new Map(orgUnits.map((o) => [o.id, o.name]));
@@ -517,7 +814,7 @@ export const spmsService = {
           }))
         : [];
 
-      const pillars: StrategicPillar[] = Array.isArray(boot.pillars)
+      let pillars: StrategicPillar[] = Array.isArray(boot.pillars)
         ? boot.pillars.map((p: Record<string, unknown>) => ({
             id: String(p.id),
             planId: String(p.strategicPlanId || ''),
@@ -525,12 +822,12 @@ export const spmsService = {
             title: String(p.title),
             description: String(p.description || ''),
             weightPercent: Number(p.weightPercent || 25),
-            achievementPercent: 80,
+            achievementPercent: 0,
             leadUnitName: orgNameById.get(String(p.leadUnitId || '')) || 'Haramaya University',
           }))
         : [];
 
-      const objectives: StrategicObjective[] = Array.isArray(boot.objectives)
+      let objectives: StrategicObjective[] = Array.isArray(boot.objectives)
         ? boot.objectives.map((o: Record<string, unknown>) => ({
             id: String(o.id),
             planId: String(o.strategicPlanId || ''),
@@ -542,10 +839,12 @@ export const spmsService = {
             assignedUnitId: String(o.assignedUnitId || ''),
             assignedUnitName: orgNameById.get(String(o.assignedUnitId || '')) || 'Haramaya University',
             targetPercent: Number(o.targetPercent || 85),
-            achievementPercent: 82,
-            status: 'on_track',
+            achievementPercent: 0,
+            status: 'delayed',
           }))
         : [];
+
+      const cycleNameById = new Map(reportingCycles.map((c) => [c.id, c.name]));
 
       const actionPlans: ActionPlan[] = Array.isArray(boot.actionPlans)
         ? boot.actionPlans.map((ap: Record<string, unknown>) => ({
@@ -555,7 +854,7 @@ export const spmsService = {
             orgUnitName: orgNameById.get(String(ap.orgUnitId || '')) || 'Haramaya University',
             title: String(ap.title),
             periodType: String(ap.periodType || 'quarterly').toLowerCase() as ActionPlan['periodType'],
-            reportingPeriod: String(ap.reportingPeriodId || 'FY 2026/27'),
+            reportingPeriod: cycleNameById.get(String(ap.reportingPeriodId || '')) || String(ap.reportingPeriodId || 'FY 2026/27'),
             status: String(ap.status || 'active').toLowerCase() as ActionPlan['status'],
             completionPercent: Number(ap.progressPercent || 0),
             budgetAllocatedEtb: Number(ap.budgetAllocatedEtb || 0),
@@ -608,6 +907,33 @@ export const spmsService = {
           })
         : [];
 
+      const averageValue = (values: number[]): number =>
+        values.length ? Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(2)) : 0;
+      const kpisByObjective = new Map<string, KPIDefinition[]>();
+      kpis.forEach((kpi) => {
+        const related = kpisByObjective.get(kpi.objectiveId) || [];
+        related.push(kpi);
+        kpisByObjective.set(kpi.objectiveId, related);
+      });
+      objectives = objectives.map((objective) => {
+        const relatedKpis = kpisByObjective.get(objective.id) || [];
+        const achievementPercent = averageValue(relatedKpis.map((kpi) => kpi.achievementPercent));
+        const status: StrategicObjective['status'] =
+          achievementPercent >= 100
+            ? 'completed'
+            : achievementPercent >= 85
+              ? 'on_track'
+              : achievementPercent >= 70
+                ? 'at_risk'
+                : 'delayed';
+        return { ...objective, achievementPercent, status };
+      });
+      pillars = pillars.map((pillar) => {
+        const relatedObjectives = objectives.filter((objective) => objective.pillarId === pillar.id);
+        const achievementPercent = averageValue(relatedObjectives.map((objective) => objective.achievementPercent));
+        return { ...pillar, achievementPercent };
+      });
+
       const kpiMeasurements: KPIMeasurement[] = Array.isArray(boot.kpiMeasurements)
         ? boot.kpiMeasurements.map((m: Record<string, unknown>) => ({
             id: String(m.id),
@@ -622,7 +948,7 @@ export const spmsService = {
           }))
         : [];
 
-      const reports: PerformanceReport[] = Array.isArray(boot.reports)
+      let reports: PerformanceReport[] = Array.isArray(boot.reports)
         ? boot.reports.map((r: Record<string, unknown>) => ({
             id: String(r.id),
             code: String(r.code),
@@ -671,6 +997,18 @@ export const spmsService = {
             notes: d.notes ? String(d.notes) : undefined,
           }))
         : [];
+
+      const evidenceByReport = new Map<string, string[]>();
+      evidence.forEach((document) => {
+        if (!document.reportId) return;
+        const related = evidenceByReport.get(document.reportId) || [];
+        related.push(document.id);
+        evidenceByReport.set(document.reportId, related);
+      });
+      reports = reports.map((report) => ({
+        ...report,
+        evidenceIds: evidenceByReport.get(report.id) || [],
+      }));
 
       const rawProjects = Array.isArray(boot.donorProjects)
         ? (boot.donorProjects as Array<Record<string, unknown>>)
@@ -767,11 +1105,15 @@ export const spmsService = {
             recommendation: String(d.recommendation || ''),
             isAiAssisted: Boolean(d.isAiAssisted),
             status: String(d.status || 'pending_review').toLowerCase() as DecisionItem['status'],
+            assignedUnitId: String(d.assignedUnitId || ''),
             assignedUnitName: orgNameById.get(String(d.assignedUnitId || '')) || 'Haramaya University',
             decisionNote: d.decisionNote ? String(d.decisionNote) : undefined,
+            meetingReference: d.meetingReference ? String(d.meetingReference) : undefined,
+            assignedAction: d.assignedAction ? String(d.assignedAction) : undefined,
+            dueDate: d.dueDate ? String(d.dueDate).slice(0, 10) : undefined,
             decidedBy: d.decidedById ? userNamesById[String(d.decidedById)] : undefined,
             decidedAt: d.decidedAt ? String(d.decidedAt).slice(0, 10) : undefined,
-            priority: 'high',
+            priority: String(d.status || '').toLowerCase() === 'pending_review' ? 'high' : 'medium',
           }))
         : [];
 
@@ -851,8 +1193,11 @@ export const spmsService = {
             category: String(a.category || ''),
             content: String(a.content || ''),
             publishedBy: userNamesById[String(a.publishedById || '')] || 'Administration',
-            publishedAt: String(a.publishedAt || '').slice(0, 10),
+            publishedAt: a.publishedAt ? new Date(String(a.publishedAt)).toISOString() : '',
             isPinned: Boolean(a.isPinned),
+            status: String(a.status || 'PUBLISHED').toUpperCase() as Announcement['status'],
+            scheduledAt: a.scheduledAt ? new Date(String(a.scheduledAt)).toISOString() : null,
+            createdAt: a.createdAt ? new Date(String(a.createdAt)).toISOString() : undefined,
           }))
         : [];
 
@@ -980,6 +1325,44 @@ export const spmsService = {
         }
       }
 
+      const childrenByParent = new Map<string, string[]>();
+      orgUnits.forEach((unit) => {
+        if (unit.parentId) {
+          childrenByParent.set(unit.parentId, [...(childrenByParent.get(unit.parentId) || []), unit.id]);
+        }
+      });
+      const unitAndDescendants = (rootId: string): Set<string> => {
+        const ids = new Set<string>([rootId]);
+        const queue = [rootId];
+        while (queue.length) {
+          const current = queue.pop() as string;
+          for (const child of childrenByParent.get(current) || []) {
+            if (!ids.has(child)) {
+              ids.add(child);
+              queue.push(child);
+            }
+          }
+        }
+        return ids;
+      };
+      orgUnits = orgUnits.map((unit) => {
+        const relatedIds = unitAndDescendants(unit.id);
+        const unitKpis = kpis.filter((kpi) => relatedIds.has(kpi.orgUnitId));
+        const unitReports = reports.filter((report) => relatedIds.has(report.orgUnitId) && report.status === 'approved');
+        const unitPlans = actionPlans.filter((plan) => relatedIds.has(plan.orgUnitId));
+        const score =
+          unitKpis.length
+            ? unitKpis.reduce((sum, kpi) => sum + kpi.achievementPercent, 0) / unitKpis.length
+            : unitReports.length
+              ? unitReports.reduce((sum, report) => sum + report.achievementPercent, 0) / unitReports.length
+              : 0;
+        return {
+          ...unit,
+          performanceScore: Number(Math.max(0, Math.min(100, score)).toFixed(2)),
+          activePlansCount: unitPlans.length,
+        };
+      });
+
       return {
         ...base,
         orgUnits,
@@ -1015,6 +1398,13 @@ export const spmsService = {
       };
     }
     return structuredClone(mockDb.getState());
+  },
+
+  async getExecutiveAnalytics(): Promise<ExecutiveAnalyticsPayload> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<ExecutiveAnalyticsPayload>('/api/v1/dashboard/executive/analytics');
+    }
+    return buildExecutiveAnalyticsFallback(mockDb.getState());
   },
 
   async getAdminDashboardMetrics() {
@@ -2558,9 +2948,92 @@ export const spmsService = {
         report.status = decision;
         report.reviewedBy = reviewerName;
         report.reviewedAt = new Date().toISOString();
-        if (comment) report.reviewerComment = comment;
+        report.reviewerComment = comment || undefined;
       }
     });
+  },
+
+  async downloadReportFile(
+    reportId: string,
+    format: 'pdf' | 'xlsx' | 'csv' = 'pdf',
+    filenameBase?: string,
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const blob = await apiClient.getBlob(`/api/v1/reports/${reportId}/export/${format}`);
+      triggerDownload(blob, `${filenameBase || reportId}.${format}`);
+      return;
+    }
+    const state = mockDb.getState();
+    const report = state.reports.find((r) => r.id === reportId);
+    if (!report) throw new Error('Report not found');
+    const objective = state.objectives.find((o) => o.id === report.objectiveId);
+    const kpi = state.kpis.find((k) => k.id === report.kpiId);
+    const evidence = state.evidence.filter(
+      (ev) => report.evidenceIds.includes(ev.id) || ev.reportId === report.id,
+    );
+
+    if (format === 'csv' || format === 'xlsx') {
+      const rows = [
+        {
+          Code: report.code,
+          Title: report.title,
+          Type: report.reportType,
+          Period: report.reportingPeriod,
+          AcademicYear: report.academicYear,
+          OrganizationalUnit: report.orgUnitName,
+          StrategicObjective: objective ? `${objective.code}: ${objective.title}` : report.objectiveId,
+          KPI: kpi ? `${kpi.code}: ${kpi.title}` : report.kpiId,
+          PlannedTarget: report.plannedTarget,
+          ActualAchievement: report.actualAchievement,
+          AchievementPercent: `${report.achievementPercent}%`,
+          Status: report.status,
+          Version: report.version,
+          SubmittedBy: report.submittedBy,
+          ReviewedBy: report.reviewedBy || 'Pending',
+          ReviewedAt: report.reviewedAt || '',
+          EvidenceCount: evidence.length,
+        },
+      ];
+      if (format === 'csv') exportToCsv(report.code, rows);
+      else exportToExcel(report.code, 'Report', rows);
+      return;
+    }
+
+    const blob = buildSimplePdfBlob(
+      report.title,
+      `${report.orgUnitName} | ${report.reportingPeriod} (${report.academicYear})`,
+      [
+        {
+          heading: 'Report Identification',
+          body: `Report Code: ${report.code}\nStatus: ${report.status.toUpperCase()} | Version: ${report.version}\nStrategic Objective: ${objective ? `${objective.code}: ${objective.title}` : report.objectiveId}\nKPI: ${kpi ? `${kpi.code}: ${kpi.title}` : report.kpiId}`,
+        },
+        {
+          heading: 'Performance Summary',
+          body: `Planned Target: ${report.plannedTarget}\nActual Achievement: ${report.actualAchievement}\nAchievement Rate: ${report.achievementPercent}%`,
+        },
+        { heading: 'Activities Completed', body: report.activitiesCompleted },
+        { heading: 'Challenges', body: report.challenges },
+        { heading: 'Reasons for Performance Gaps', body: report.gapReasons },
+        { heading: 'Corrective Measures & Next Steps', body: report.correctiveMeasures },
+        { heading: 'Executive Narrative Summary', body: report.narrativeSummary },
+        ...(report.reviewerComment
+          ? [{ heading: 'Reviewer Remarks', body: report.reviewerComment }]
+          : []),
+        {
+          heading: 'Supporting Evidence',
+          body:
+            evidence
+              .map((ev) => `- ${ev.title} (${ev.fileName}) [${ev.verificationStatus}]`)
+              .join('\n') || 'No evidence documents attached to this report.',
+        },
+        {
+          heading: 'Sign-off',
+          body: `Submitted By: ${report.submittedBy}\nReviewed / Approved By: ${report.reviewedBy || 'Awaiting Authorized Review'}\nReview Timestamp: ${report.reviewedAt || 'Pending'}`,
+        },
+      ],
+      `Generated by HU-SPMS on ${new Date().toISOString().slice(0, 10)} — official record from institutional reporting database.`,
+    );
+    triggerDownload(blob, `${report.code}.pdf`);
   },
 
   async uploadEvidence(input: Omit<EvidenceDocument, 'id' | 'uploadedAt' | 'verificationStatus'>) {
@@ -2776,12 +3249,16 @@ export const spmsService = {
     decisionId: string,
     status: DecisionItem['status'],
     decisionNote: string,
-    decidedBy: string
+    decidedBy: string,
+    followUp?: { meetingReference?: string; assignedAction?: string; dueDate?: string }
   ) {
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.post(`/api/v1/decision-support/decisions/${decisionId}`, {
         status: status.toUpperCase(),
         decisionNote,
+        ...(followUp?.meetingReference !== undefined ? { meetingReference: followUp.meetingReference } : {}),
+        ...(followUp?.assignedAction !== undefined ? { assignedAction: followUp.assignedAction } : {}),
+        ...(followUp?.dueDate !== undefined ? { dueDate: followUp.dueDate || undefined } : {}),
       });
       notifyLiveMutation();
       return res;
@@ -2793,6 +3270,11 @@ export const spmsService = {
         item.decisionNote = decisionNote;
         item.decidedBy = decidedBy;
         item.decidedAt = new Date().toISOString().slice(0, 10);
+        if (followUp) {
+          if (followUp.meetingReference !== undefined) item.meetingReference = followUp.meetingReference.trim() || undefined;
+          if (followUp.assignedAction !== undefined) item.assignedAction = followUp.assignedAction.trim() || undefined;
+          if (followUp.dueDate !== undefined) item.dueDate = followUp.dueDate || undefined;
+        }
       }
     });
   },
@@ -2906,9 +3388,115 @@ export const spmsService = {
     });
   },
 
-  async createAnnouncement(input: Omit<Announcement, 'id' | 'publishedAt'>) {
+  async createExecutiveDecision(input: {
+    title: string;
+    category: string;
+    summary: string;
+    recommendation: string;
+    assignedUnitId: string;
+    isAiAssisted?: boolean;
+    status?: string;
+    meetingReference?: string;
+    assignedAction?: string;
+    dueDate?: string;
+  }): Promise<DecisionItem> {
     if (!ENV.USE_MOCK_API) {
-      const res = await apiClient.post<Announcement>('/api/v1/announcements', {
+      const res = await apiClient.post<DecisionItem>('/api/v1/decision-support/decisions', input);
+      notifyLiveMutation();
+      return res;
+    }
+    const created: DecisionItem = {
+      id: nextMockId('dec'),
+      title: input.title,
+      category: (input.category || 'risk_mitigation') as DecisionItem['category'],
+      summary: input.summary,
+      recommendation: input.recommendation,
+      isAiAssisted: Boolean(input.isAiAssisted),
+      assignedUnitId: input.assignedUnitId,
+      assignedUnitName:
+        mockDb.getState().orgUnits.find((unit) => unit.id === input.assignedUnitId)?.name || 'Haramaya University',
+      status: (input.status || 'pending_review') as DecisionItem['status'],
+      priority: 'high',
+      decisionNote: undefined,
+      meetingReference: input.meetingReference?.trim() || undefined,
+      assignedAction: input.assignedAction?.trim() || undefined,
+      dueDate: input.dueDate || undefined,
+    };
+    mockDb.update((draft) => {
+      draft.decisions.unshift(created);
+    });
+    return created;
+  },
+
+  async commentExecutiveDecision(decisionId: string, comment: string): Promise<DecisionItem> {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<DecisionItem>(`/api/v1/decision-support/decisions/${decisionId}`, {
+        comment,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const item = draft.decisions.find((decision) => decision.id === decisionId);
+      if (item) {
+        const stamp = new Date().toISOString();
+        item.decisionNote = `${item.decisionNote ? `${item.decisionNote}\n\n` : ''}` + `[${stamp}] Executive comment: ${comment}`;
+      }
+    });
+    return mockDb.getState().decisions.find((decision) => decision.id === decisionId) as DecisionItem;
+  },
+
+  async createAnnouncement(
+    input: Omit<
+      Announcement,
+      'id' | 'publishedAt' | 'status' | 'publishedBy'
+    > & { status?: Announcement['status']; scheduledAt?: string | null; publishedBy?: string },
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>('/api/v1/announcements', {
+        title: input.title,
+        audience: input.audience,
+        category: input.category,
+        content: input.content,
+        isPinned: input.isPinned,
+        status: input.status || 'PUBLISHED',
+        scheduledAt: input.status === 'SCHEDULED' ? input.scheduledAt || undefined : undefined,
+      });
+      notifyLiveMutation();
+      return normalizeAnnouncementResponse(raw, input.publishedBy || currentActorInfo().name);
+    }
+    const status = input.status || 'PUBLISHED';
+    const now = new Date().toISOString();
+    const created: Announcement = {
+      ...input,
+      id: nextMockId('ann'),
+      publishedAt: status === 'PUBLISHED' ? now : '',
+      status,
+      scheduledAt: status === 'SCHEDULED' ? (input.scheduledAt || null) : null,
+      createdAt: now,
+      publishedBy: input.publishedBy || currentActorInfo().name,
+    };
+    mockDb.update((draft) => {
+      draft.announcements.unshift(created);
+      if (status === 'PUBLISHED' || status === 'SCHEDULED') {
+        pushAnnouncementNotification(draft, created, status);
+      }
+    });
+    return created;
+  },
+
+  async updateAnnouncement(
+    id: string,
+    input: {
+      title: string;
+      audience: Announcement['audience'];
+      category: string;
+      content: string;
+      isPinned: boolean;
+    },
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.patch<Record<string, unknown>>(`/api/v1/announcements/${id}`, {
         title: input.title,
         audience: input.audience,
         category: input.category,
@@ -2916,17 +3504,85 @@ export const spmsService = {
         isPinned: input.isPinned,
       });
       notifyLiveMutation();
-      return res;
+      return normalizeAnnouncementResponse(raw, currentActorInfo().name);
     }
-    const created: Announcement = {
-      ...input,
-      id: nextMockId('ann'),
-      publishedAt: new Date().toISOString().slice(0, 10),
-    };
+    const existing = mockDb.getState().announcements.find((announcement) => announcement.id === id);
+    if (!existing) throw new Error('Announcement not found');
+    if (existing.status === 'ARCHIVED') {
+      throw new Error('Archived announcements cannot be edited.');
+    }
     mockDb.update((draft) => {
-      draft.announcements.unshift(created);
+      const item = draft.announcements.find((announcement) => announcement.id === id);
+      if (item) {
+        item.title = input.title;
+        item.audience = input.audience;
+        item.category = input.category;
+        item.content = input.content;
+        item.isPinned = input.isPinned;
+      }
     });
-    return created;
+    return mockDb.getState().announcements.find((announcement) => announcement.id === id) as Announcement;
+  },
+
+  async publishAnnouncement(id: string) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>(`/api/v1/announcements/${id}/publish`);
+      notifyLiveMutation();
+      return normalizeAnnouncementResponse(raw, currentActorInfo().name);
+    }
+    mockDb.update((draft) => {
+      const item = draft.announcements.find((announcement) => announcement.id === id);
+      if (item) {
+        if (item.status === 'ARCHIVED') {
+          throw new Error('Archived announcements cannot be published.');
+        }
+        if (item.status === 'PUBLISHED' && !item.scheduledAt) return;
+        item.status = 'PUBLISHED';
+        item.publishedAt = new Date().toISOString();
+        item.scheduledAt = null;
+        pushAnnouncementNotification(draft, item, 'PUBLISHED');
+      }
+    });
+    return mockDb.getState().announcements.find((announcement) => announcement.id === id) as Announcement;
+  },
+
+  async scheduleAnnouncement(id: string, scheduledAt: string) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>(`/api/v1/announcements/${id}/schedule`, {
+        scheduledAt,
+      });
+      notifyLiveMutation();
+      return normalizeAnnouncementResponse(raw, currentActorInfo().name);
+    }
+    if (Number.isNaN(new Date(scheduledAt).getTime()) || new Date(scheduledAt).getTime() <= Date.now()) {
+      throw new Error('Scheduled date must be in the future.');
+    }
+    mockDb.update((draft) => {
+      const item = draft.announcements.find((announcement) => announcement.id === id);
+      if (item) {
+        if (item.status === 'ARCHIVED') {
+          throw new Error('Archived announcements cannot be scheduled.');
+        }
+        item.status = 'SCHEDULED';
+        item.publishedAt = '';
+        item.scheduledAt = new Date(scheduledAt).toISOString();
+        pushAnnouncementNotification(draft, item, 'SCHEDULED');
+      }
+    });
+    return mockDb.getState().announcements.find((announcement) => announcement.id === id) as Announcement;
+  },
+
+  async archiveAnnouncement(id: string) {
+    if (!ENV.USE_MOCK_API) {
+      const raw = await apiClient.post<Record<string, unknown>>(`/api/v1/announcements/${id}/archive`);
+      notifyLiveMutation();
+      return normalizeAnnouncementResponse(raw, currentActorInfo().name);
+    }
+    mockDb.update((draft) => {
+      const item = draft.announcements.find((announcement) => announcement.id === id);
+      if (item) item.status = 'ARCHIVED';
+    });
+    return mockDb.getState().announcements.find((announcement) => announcement.id === id) as Announcement;
   },
 
   async markNotificationRead(notificationId: string) {

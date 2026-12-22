@@ -3,18 +3,24 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  AlertCircle,
   AlertTriangle,
+  ArrowRight,
   BarChart3,
   BookOpen,
   Briefcase,
   Building2,
+  Calendar,
   CalendarClock,
   CheckCircle2,
+  Clock,
   ClipboardCheck,
   ClipboardList,
   Compass,
+  DollarSign,
   FileCheck2,
   FileText,
+  Flag,
   FolderCheck,
   Gauge,
   KeyRound,
@@ -25,6 +31,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Target,
+  TrendingDown,
   TrendingUp,
   UserCheck,
   UserCog,
@@ -52,10 +59,12 @@ import {
 } from '@/components/dashboard/DashboardWidgets';
 import { Modal } from '@/components/ui/Modal';
 import { DashboardSkeleton, ErrorState } from '@/components/ui/FeedbackStates';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { ACTOR_ROLES } from '@/constants/roles';
 import { SPMS_QUERY_KEY, useSpmsData } from '@/hooks/useSpmsData';
 import { DashboardFilterBar, DashboardFilters } from '@/pages/dashboards/DashboardFilterBar';
-import { spmsService } from '@/services/spmsService';
+import { spmsService, buildExecutiveAnalyticsFallback } from '@/services/spmsService';
+import type { PerformanceReport } from '@/types/domain';
 import { ActorRole } from '@/types/domain';
 import { exportToCsv } from '@/utils/export';
 
@@ -539,7 +548,7 @@ export const AdminDashboard: React.FC = () => {
 // ------------------------------------------------------------------
 // 2. UNIVERSITY PRESIDENT / VICE PRESIDENT DASHBOARD
 // ------------------------------------------------------------------
-export const ExecutiveDashboard: React.FC = () => {
+export const ExecutiveDashboardLegacy: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const { notify } = useToast();
@@ -755,6 +764,919 @@ export const ExecutiveDashboard: React.FC = () => {
           { title: 'Overdue Action Plans', description: 'Institutional initiatives past deadline', count: store.actionPlans.filter((a) => a.status === 'overdue').length, buttonLabel: 'View Overdue', tone: 'rose', icon: AlertTriangle, onClick: () => navigate('/executive/objective-achievement') },
         ]}
       />
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------
+// 2B. UNIVERSITY PRESIDENT / VICE PRESIDENT DASHBOARD (LIVE ANALYTICS)
+// ------------------------------------------------------------------
+interface ExecutivePillarRow {
+  id: string;
+  code: string;
+  title: string;
+  achievementPercent: number;
+  weightPercent: number;
+  leadUnitName: string;
+  objectiveCount?: number;
+  status?: string;
+}
+
+interface ExecutiveObjectiveRow {
+  id: string;
+  code: string;
+  title: string;
+  assignedUnitId: string;
+  assignedUnitName: string;
+  targetPercent: number;
+  achievementPercent: number;
+  status: string;
+  pillarId: string;
+}
+
+interface ExecutiveOrgRow {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  headName?: string | null;
+  performanceScore: number;
+  kpiCount: number;
+  reportCount: number;
+  approvedReportCount: number;
+  actionPlanCount: number;
+  actionPlanProgress: number;
+}
+
+interface ExecutiveActionPlanRow {
+  id: string;
+  title: string;
+  orgUnitId: string;
+  orgUnitName: string;
+  periodType: string;
+  status: string;
+  completionPercent: number;
+  endDate?: string;
+}
+
+interface ExecutiveAlertRow {
+  id: string;
+  type: string;
+  severity: string;
+  title: string;
+  description: string;
+  entityType: string;
+  entityId: string;
+  orgUnitId?: string;
+  orgUnitName: string;
+  value: number | null;
+  threshold: number | null;
+  status: string;
+}
+
+export const ExecutiveDashboard: React.FC = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const { notify } = useToast();
+  const { store, filters, setFilters, isLoading, error, refetch } = useFilteredDashboardData();
+  const analyticsQuery = useQuery({
+    queryKey: ['executive-analytics'],
+    queryFn: () => spmsService.getExecutiveAnalytics(),
+    staleTime: 30000,
+  });
+
+  const analytics = useMemo(() => {
+    const snapshot = store;
+    if (!snapshot) return undefined;
+    if (analyticsQuery.data) return analyticsQuery.data;
+    if (analyticsQuery.error) return buildExecutiveAnalyticsFallback(snapshot);
+    return undefined;
+  }, [analyticsQuery.data, analyticsQuery.error, store]);
+
+  const descendants = useMemo(() => {
+    const units = store?.orgUnits || [];
+    const childrenByParent = new Map<string, string[]>();
+    units.forEach((unit) => {
+      if (unit.parentId) childrenByParent.set(unit.parentId, [...(childrenByParent.get(unit.parentId) || []), unit.id]);
+    });
+    const collect = (rootId: string): Set<string> => {
+      const ids = new Set<string>([rootId]);
+      const queue = [rootId];
+      while (queue.length) {
+        const current = queue.pop() as string;
+        for (const child of childrenByParent.get(current) || []) {
+          if (!ids.has(child)) {
+            ids.add(child);
+            queue.push(child);
+          }
+        }
+      }
+      return ids;
+    };
+    return filters.orgUnitId === 'all' ? new Set(units.map((unit) => unit.id)) : collect(filters.orgUnitId);
+  }, [store, filters.orgUnitId]);
+
+  const view = useMemo(() => {
+    if (!store || !analytics) return null;
+    const matches = (unitId: string) => filters.orgUnitId === 'all' || descendants.has(unitId);
+    const periodOk = (periodType: string) => filters.periodType === 'all' || periodType === filters.periodType;
+    const yearOk = (report: PerformanceReport) =>
+      filters.academicYear === 'all' || report.academicYear === filters.academicYear;
+
+    const pillars = analytics.pillars as unknown as ExecutivePillarRow[];
+    const objectives = analytics.objectives
+      .filter((item) => matches(String(item.assignedUnitId))) as unknown as ExecutiveObjectiveRow[];
+    const visiblePillarIds = new Set(objectives.map((objective) => objective.pillarId));
+    const filteredPillars = pillars.filter(
+      (pillar) => filters.orgUnitId === 'all' || visiblePillarIds.has(pillar.id)
+    );
+    const kpis = analytics.kpis.filter((kpi) => matches(kpi.orgUnitId));
+    const actionPlans = analytics.actionPlans
+      .filter((plan) => matches(plan.orgUnitId) && periodOk(plan.periodType))
+      .map((plan) => ({ ...plan, status: String(plan.status).toLowerCase() })) as ExecutiveActionPlanRow[];
+    const donorProjects = analytics.donorProjects.filter((project) => matches(project.orgUnitId));
+    const reports = store.reports.filter(
+      (report) => matches(report.orgUnitId) && periodOk(report.reportType) && yearOk(report)
+    );
+    const colleges = (analytics.colleges as unknown as ExecutiveOrgRow[]).filter((unit) =>
+      matches(unit.id)
+    );
+    const directorates = (analytics.directorates as unknown as ExecutiveOrgRow[]).filter((unit) =>
+      matches(unit.id)
+    );
+    const departments = (analytics.departments as unknown as ExecutiveOrgRow[]).filter((unit) =>
+      matches(unit.id)
+    );
+    const alerts = analytics.alerts.filter(
+      (alert) =>
+        filters.orgUnitId === 'all' ||
+        !alert.orgUnitId ||
+        descendants.has(String(alert.orgUnitId))
+    ) as unknown as ExecutiveAlertRow[];
+
+    const average = (values: number[]) =>
+      values.length ? Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1)) : 0;
+    const avgKpi = average(kpis.map((kpi) => Number(kpi.achievementPercent)));
+    const weightedPillar = pillars.length
+      ? Number(
+          (
+            pillars.reduce((sum, pillar) => sum + Number(pillar.achievementPercent) * Number(pillar.weightPercent || 0), 0) /
+            pillars.reduce((sum, pillar) => sum + Number(pillar.weightPercent || 0), 0)
+          ).toFixed(1)
+        )
+      : avgKpi;
+    const totalBudget = donorProjects.reduce((sum, project) => sum + Number(project.approvedBudgetEtb), 0);
+    const totalExpenditure = donorProjects.reduce((sum, project) => sum + Number(project.expenditureEtb), 0);
+    const budgetUtilization = totalBudget ? Number(((totalExpenditure / totalBudget) * 100).toFixed(1)) : 0;
+
+    const trends = analytics.annualTrends || [];
+    const lastTrend = trends.length > 0 ? trends[trends.length - 1] : null;
+    const priorTrend = trends.length > 1 ? trends[trends.length - 2] : null;
+    const institutionalTrendDelta =
+      lastTrend && priorTrend
+        ? Number((Number(lastTrend.kpiAchievement) - Number(priorTrend.kpiAchievement)).toFixed(1))
+        : 0;
+    const collegeAverage = average(colleges.map((unit) => Number(unit.performanceScore)));
+    const directorateAverage = average(directorates.map((unit) => Number(unit.performanceScore)));
+    const collegeTrendDelta = Number((collegeAverage - avgKpi).toFixed(1));
+    const directorateTrendDelta = Number((directorateAverage - avgKpi).toFixed(1));
+
+    return {
+      pillars: filteredPillars,
+      objectives,
+      kpis,
+      actionPlans,
+      donorProjects,
+      reports,
+      colleges,
+      directorates,
+      departments,
+      alerts,
+      decisions: store.decisions,
+      approvedReports: reports.filter((report) => report.status === 'approved'),
+      metrics: {
+        institutionalPerformancePercent: avgKpi,
+        strategicAchievement: weightedPillar,
+        strategicObjectivesTotal: objectives.length,
+        strategicObjectivesOnTrack: objectives.filter((objective) =>
+          ['on_track', 'completed'].includes(objective.status)
+        ).length,
+        kpiAchievementRate: avgKpi,
+        totalKpis: kpis.length,
+        underperformingKpis: kpis.filter((kpi) => Number(kpi.achievementPercent) < 80).length,
+        annualActionPlanProgress: average(actionPlans.map((plan) => Number(plan.completionPercent))),
+        actionPlansTotal: actionPlans.length,
+        overdueActionPlans: actionPlans.filter((plan) => plan.status === 'overdue').length,
+        collegePerformanceAverage: collegeAverage,
+        directoratePerformanceAverage: directorateAverage,
+        departmentPerformanceAverage: average(departments.map((unit) => Number(unit.performanceScore))),
+        collegeTrendDelta,
+        directorateTrendDelta,
+        institutionalTrendDelta,
+        budgetUtilizationPercent: budgetUtilization,
+        approvedBudgetEtb: totalBudget,
+        expenditureEtb: totalExpenditure,
+        donorProjectsTotal: donorProjects.length,
+        delayedDonorProjects: donorProjects.filter((project) => !['completed', 'COMPLETED'].includes(String(project.status))).length,
+        approvedReportsCount: reports.filter((report) => report.status === 'approved').length,
+        pendingDecisionsCount: store.decisions.filter((decision) => decision.status === 'pending_review').length,
+        totalStrategicPlans: store.strategicPlans.length,
+      },
+    };
+  }, [analytics, store, filters, descendants]);
+
+  if (isLoading || !store || !analytics || !view) return <DashboardSkeleton />;
+  if (error) return <ErrorState message="Failed to load executive dashboard." onRetry={() => refetch()} />;
+
+  const {
+    pillars,
+    objectives,
+    kpis,
+    actionPlans,
+    donorProjects,
+    colleges,
+    directorates,
+    departments,
+    alerts,
+    decisions,
+    approvedReports,
+    metrics,
+  } = view;
+
+  const onTrackObjectives = objectives.filter((objective) =>
+    ['on_track', 'completed'].includes(objective.status)
+  ).length;
+  const underperformingObjectives = objectives.filter(
+    (objective) => objective.status === 'at_risk' || objective.status === 'delayed'
+  );
+  const overduePlans = actionPlans.filter((plan) => plan.status === 'overdue');
+  const criticalAlerts = alerts.filter((alert) => ['critical', 'high'].includes(alert.severity));
+  const pendingDecisions = decisions.filter((decision) => decision.status === 'pending_review');
+
+  const alertDestination = (alert: ExecutiveAlertRow) => {
+    if (['KPI_DEVIATION', 'UNDERPERFORMING_OBJECTIVE'].includes(alert.type)) return '/executive/variance';
+    if (alert.type === 'OVERDUE_ACTION_PLAN') return '/executive/objective-achievement';
+    return '/executive/donor/risks';
+  };
+
+  const exportSummary = () => {
+    exportToCsv('hu-executive-summary', [
+      ...pillars.map((pillar) => ({
+        RecordType: 'Pillar',
+        Code: pillar.code,
+        Name: pillar.title,
+        Achievement: `${pillar.achievementPercent}%`,
+        Weight: `${pillar.weightPercent}%`,
+      })),
+      ...objectives.map((objective) => ({
+        RecordType: 'Objective',
+        Code: objective.code,
+        Name: objective.title,
+        Achievement: `${objective.achievementPercent}%`,
+        Target: `${objective.targetPercent}%`,
+        Status: objective.status,
+      })),
+      ...kpis.map((kpi) => ({
+        RecordType: 'KPI',
+        Code: kpi.code,
+        Name: kpi.title,
+        Target: kpi.annualTarget,
+        Actual: kpi.currentActual,
+        Achievement: `${kpi.achievementPercent}%`,
+        Status: kpi.status,
+      })),
+    ]);
+    notify({ type: 'success', title: 'Executive Summary Exported', message: 'Institutional performance CSV generated.' });
+  };
+
+  return (
+    <div className="space-y-6">
+      <DashboardFilterBar filters={filters} onChange={setFilters} orgUnits={store.orgUnits} />
+
+      <WelcomeBanner
+        title={`Welcome back, ${user?.fullName}`}
+        subtitle="Haramaya University Executive Decision Support — institutional strategic oversight, performance evaluation and risk management"
+        periodBadge={`${store.settings.currentAcademicYear} · ${store.settings.currentQuarter}`}
+        onExport={exportSummary}
+        onRefresh={() => {
+          refetch();
+          analyticsQuery.refetch();
+        }}
+        metrics={[
+          {
+            label: 'INSTITUTIONAL PERFORMANCE',
+            value: `${metrics.institutionalPerformancePercent}%`,
+            delta: `${metrics.underperformingKpis} KPIs below the 80% threshold`,
+            icon: TrendingUp,
+          },
+          {
+            label: 'STRATEGIC ACHIEVEMENT',
+            value: `${metrics.strategicAchievement}%`,
+            delta: `${onTrackObjectives}/${objectives.length} objectives on track or completed`,
+            icon: Compass,
+          },
+          {
+            label: 'KPI ACHIEVEMENT RATE',
+            value: `${metrics.kpiAchievementRate}%`,
+            delta: `${metrics.totalKpis} KPIs monitored across the institution`,
+            icon: Gauge,
+          },
+          {
+            label: 'BUDGET UTILIZATION',
+            value: `${metrics.budgetUtilizationPercent}%`,
+            delta: `${(metrics.expenditureEtb / 1_000_000).toFixed(1)}M / ${(metrics.approvedBudgetEtb / 1_000_000).toFixed(1)}M ETB`,
+            icon: Wallet,
+          },
+        ]}
+      />
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          item={{
+            label: 'Strategic Achievement',
+            value: `${metrics.strategicAchievement}%`,
+            sublabel: `${metrics.strategicObjectivesTotal} strategic objectives across the institutional plan`,
+            trend: `${onTrackObjectives} on track`,
+            progressPercent: Math.round(metrics.strategicAchievement),
+            targetLabel: '85% benchmark',
+            icon: Compass,
+            accent: 'emerald',
+            onClick: () => navigate('/executive/objectives'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Total Strategic Objectives',
+            value: metrics.strategicObjectivesTotal,
+            sublabel: `${metrics.strategicObjectivesOnTrack} on track / completed · ${underperformingObjectives.length} at risk`,
+            trend: underperformingObjectives.length ? 'Action required' : 'On track',
+            trendPositive: underperformingObjectives.length === 0,
+            progressPercent: metrics.strategicObjectivesTotal
+              ? Math.round((onTrackObjectives / metrics.strategicObjectivesTotal) * 100)
+              : 0,
+            targetLabel: 'Full plan coverage',
+            icon: Target,
+            accent: 'blue',
+            onClick: () => navigate('/executive/objectives'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'KPI Achievement Rate',
+            value: `${metrics.kpiAchievementRate}%`,
+            sublabel: `${metrics.totalKpis} KPIs · ${metrics.underperformingKpis} underperforming`,
+            trend: metrics.underperformingKpis ? 'Needs attention' : 'Healthy',
+            trendPositive: metrics.underperformingKpis === 0,
+            progressPercent: Math.round(metrics.kpiAchievementRate),
+            targetLabel: '80% minimum threshold',
+            icon: Gauge,
+            accent: 'amber',
+            onClick: () => navigate('/executive/variance'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Annual Action Plan Progress',
+            value: `${Math.round(metrics.annualActionPlanProgress)}%`,
+            sublabel: `${metrics.actionPlansTotal} action plans · ${metrics.overdueActionPlans} overdue`,
+            trend: metrics.overdueActionPlans ? 'Overdue items' : 'On schedule',
+            trendPositive: metrics.overdueActionPlans === 0,
+            progressPercent: Math.round(metrics.annualActionPlanProgress),
+            targetLabel: '80% Q2 milestone',
+            icon: ClipboardList,
+            accent: 'purple',
+            onClick: () => navigate('/executive/objective-achievement'),
+          }}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          item={{
+            label: 'College Performance',
+            value: `${metrics.collegePerformanceAverage}%`,
+            sublabel: `${colleges.length} colleges · ${departments.length} departments`,
+            trend: `${metrics.collegeTrendDelta >= 0 ? '+' : ''}${metrics.collegeTrendDelta}% vs institutional avg`,
+            trendPositive: metrics.collegeTrendDelta >= 0,
+            progressPercent: Math.round(metrics.collegePerformanceAverage),
+            targetLabel: '85% benchmark',
+            icon: Building2,
+            accent: 'blue',
+            onClick: () => navigate('/executive/colleges'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Directorate Performance',
+            value: `${metrics.directoratePerformanceAverage}%`,
+            sublabel: `${directorates.length} directorates · institutional oversight`,
+            trend: `${metrics.directorateTrendDelta >= 0 ? '+' : ''}${metrics.directorateTrendDelta}% vs institutional avg`,
+            trendPositive: metrics.directorateTrendDelta >= 0,
+            progressPercent: Math.round(metrics.directoratePerformanceAverage),
+            targetLabel: '85% benchmark',
+            icon: Layers,
+            accent: 'emerald',
+            onClick: () => navigate('/executive/directorates'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Budget Utilization',
+            value: `${metrics.budgetUtilizationPercent}%`,
+            sublabel: `ETB ${metrics.expenditureEtb.toLocaleString()} of ${metrics.approvedBudgetEtb.toLocaleString()} committed`,
+            trend: metrics.budgetUtilizationPercent > 90 ? 'Threshold warning' : 'Within controls',
+            trendPositive: metrics.budgetUtilizationPercent <= 90,
+            progressPercent: Math.round(metrics.budgetUtilizationPercent),
+            targetLabel: '90% warning threshold',
+            icon: Wallet,
+            accent: 'amber',
+            onClick: () => navigate('/executive/donor/budget'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Donor Project Portfolio',
+            value: `${metrics.donorProjectsTotal} Grants`,
+            sublabel: `${metrics.delayedDonorProjects} at risk · ${metrics.donorProjectsTotal} tracked`,
+            trend: metrics.delayedDonorProjects ? 'Monitoring required' : 'Portfolio healthy',
+            trendPositive: metrics.delayedDonorProjects === 0,
+            progressPercent: Math.round(metrics.budgetUtilizationPercent),
+            targetLabel: 'Physical vs financial tracked',
+            icon: Briefcase,
+            accent: 'purple',
+            onClick: () => navigate('/executive/donor/projects'),
+          }}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-8">
+          <HorizontalAnalyticsCard
+            title="University Strategic Performance"
+            subtitle="Verified pillar achievement and college/directorate performance for the selected scope"
+            quarterRows={pillars.map((pillar) => ({
+              label: `${pillar.code}: ${pillar.title}`,
+              targetText: `Weight ${pillar.weightPercent}%`,
+              deltaText: pillar.status && pillar.status !== 'on_track' ? 'Needs focus' : 'On Track',
+              actualText: pillar.leadUnitName,
+              percent: pillar.achievementPercent,
+            }))}
+            yearRows={[
+              ...colleges.map((college) => ({
+                label: college.name,
+                targetText: `Code ${college.code}`,
+                deltaText: `${college.kpiCount} KPIs · ${college.approvedReportCount} approved reports`,
+                actualText: college.headName || 'College',
+                percent: college.performanceScore,
+              })),
+              ...directorates.map((directorate) => ({
+                label: directorate.name,
+                targetText: `Code ${directorate.code}`,
+                deltaText: `${directorate.actionPlanCount} action plans`,
+                actualText: directorate.headName || 'Directorate',
+                percent: directorate.performanceScore,
+              })),
+            ]}
+            footerTiles={[
+              { label: 'Avg KPI Score', value: `${metrics.institutionalPerformancePercent}%`, tone: 'blue' },
+              { label: 'Approved Reports', value: metrics.approvedReportsCount, tone: 'emerald' },
+              { label: 'Pending Decisions', value: metrics.pendingDecisionsCount, tone: 'purple' },
+              { label: 'At-Risk Items', value: alerts.filter((alert) => ['critical', 'high'].includes(alert.severity)).length, tone: 'amber' },
+            ]}
+          />
+        </div>
+        <div className="lg:col-span-4">
+          <ActivityFeedCard
+            title="Executive Decision & Approval Feed"
+            subtitle="Recent institutional governance milestones"
+            onViewAll={() => navigate('/executive/decision/history')}
+            items={[
+              ...decisions.slice(0, 3).map((decision) => ({
+                id: decision.id,
+                actor: decision.decidedBy || 'Decision Brief',
+                action: decision.title,
+                badgeText: decision.isAiAssisted ? 'AI-Assisted' : 'Verified Fact',
+                timeLabel: decision.decidedAt || 'Pending Review',
+                icon: Lightbulb,
+                tone: decision.status === 'pending_review' ? ('amber' as const) : ('emerald' as const),
+              })),
+              ...approvedReports.slice(0, 2).map((report) => ({
+                id: report.id,
+                actor: report.orgUnitName,
+                action: `Approved: ${report.title}`,
+                badgeText: `${report.achievementPercent}%`,
+                timeLabel: report.reportingPeriod,
+                icon: FileCheck2,
+                tone: 'blue' as const,
+              })),
+            ]}
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <ChartCard
+          title="Strategic Pillar Achievement"
+          subtitle="Pillar performance against the 100% institutional target"
+          unit="%">
+          <ComparisonBarChart
+            data={pillars.map((pillar) => ({
+              name: pillar.code,
+              achievement: pillar.achievementPercent,
+              target: 100,
+            }))}
+            xKey="name"
+            bars={[
+              { key: 'achievement', name: 'Achievement (%)', color: '#1166A5' },
+              { key: 'target', name: 'Target (%)', color: '#16A36A' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="College & Directorate Performance"
+          subtitle="Unit performance scores against the 85% benchmark"
+          unit="%">
+          <ComparisonBarChart
+            data={[
+              ...colleges.map((unit) => ({ name: unit.code.replace(/^COL-/, ''), score: unit.performanceScore, target: 85 })),
+              ...directorates.map((unit) => ({ name: unit.code.replace(/^DIR-/, ''), score: unit.performanceScore, target: 85 })),
+            ]}
+            xKey="name"
+            bars={[
+              { key: 'score', name: 'Actual Score (%)', color: '#1166A5' },
+              { key: 'target', name: 'Target (%)', color: '#16A36A' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="KPI Target vs Actual"
+          subtitle="Current actuals against annual targets for key institutional KPIs"
+          unit="Value">
+          <ComparisonBarChart
+            data={kpis.slice(0, 6).map((kpi) => ({
+              name: kpi.code,
+              target: kpi.annualTarget,
+              actual: kpi.currentActual,
+            }))}
+            xKey="name"
+            bars={[
+              { key: 'target', name: 'Annual Target', color: '#94A3B8' },
+              { key: 'actual', name: 'Current Actual', color: '#1166A5' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="Annual Performance Trends"
+          subtitle="KPI achievement by reporting period"
+          unit="%">
+          <TrendLineChart
+            data={analytics.annualTrends.map((trend) => ({
+              period: trend.period,
+              achievement: trend.kpiAchievement,
+            }))}
+            xKey="period"
+            lines={[{ key: 'achievement', name: 'KPI Achievement (%)', color: '#16A36A' }]}
+          />
+        </ChartCard>
+        <div className="lg:col-span-2">
+          <ChartCard
+            title="Donor Project Performance"
+            subtitle="Physical implementation against approved targets"
+            unit="%">
+            <ComparisonBarChart
+              data={donorProjects.map((project) => ({
+                name: project.code,
+                actual: project.physicalActualPercent,
+                target: project.physicalTargetPercent,
+              }))}
+              xKey="name"
+              bars={[
+                { key: 'actual', name: 'Physical Actual (%)', color: '#1166A5' },
+                { key: 'target', name: 'Physical Target (%)', color: '#E99A21' },
+              ]}
+            />
+          </ChartCard>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-4 lg:col-span-8">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[#12324D]">Critical Institutional Alerts</h3>
+                <p className="text-xs text-[#64748B]">
+                  KPI deviations, underperforming objectives, overdue action plans and donor project risks
+                </p>
+              </div>
+              <span className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-[#DC4652]">
+                {alerts.length} alerts
+              </span>
+            </div>
+            <div className="mt-4 space-y-3">
+              {alerts.length === 0 && (
+                <p className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-[#64748B]">
+                  No active institutional alerts for the selected scope.
+                </p>
+              )}
+              {alerts.slice(0, 6).map((alert) => (
+                <button
+                  key={alert.id}
+                  type="button"
+                  onClick={() => navigate(alertDestination(alert))}
+                  className="flex w-full flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-left transition hover:border-[#1166A5]/40 hover:bg-white"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          alert.severity === 'critical'
+                            ? 'bg-rose-100 text-rose-700'
+                            : alert.severity === 'high'
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-sky-100 text-sky-700'
+                        }`}
+                      >
+                        {alert.severity}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#1166A5]">{alert.type.replace(/_/g, ' ')}</span>
+                    </div>
+                    <span className="text-[11px] text-[#64748B]">{alert.orgUnitName}</span>
+                  </div>
+                  <p className="text-sm font-bold text-[#12324D]">{alert.title}</p>
+                  <p className="text-xs leading-relaxed text-[#64748B]">{alert.description}</p>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-[#12324D]">
+                    {alert.value !== null && <span>Actual: {alert.value}%</span>}
+                    {alert.threshold !== null && <span>Threshold: {alert.threshold}%</span>}
+                    <span className="inline-flex items-center gap-1 text-[#1166A5]">
+                      Review <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#12324D]">Underperforming Objectives</h3>
+                  <p className="text-xs text-[#64748B]">Objectives below the 85% on-track threshold</p>
+                </div>
+                <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700">
+                  {underperformingObjectives.length}
+                </span>
+              </div>
+              <div className="mt-4 space-y-3">
+                {underperformingObjectives.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                    All objectives are on or above track.
+                  </p>
+                )}
+                {underperformingObjectives.map((objective) => (
+                  <button
+                    key={objective.id}
+                    type="button"
+                    onClick={() => navigate('/executive/objectives')}
+                    className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#1166A5]">{objective.code}</span>
+                      <StatusBadge status={objective.status} />
+                    </div>
+                    <p className="mt-1 text-xs font-bold text-[#12324D]">{objective.title}</p>
+                    <p className="text-[11px] text-[#64748B]">{objective.assignedUnitName}</p>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100">
+                      <div
+                        className={`h-full rounded-full ${objective.achievementPercent < 60 ? 'bg-[#DC4652]' : 'bg-[#E99A21]'}`}
+                        style={{ width: `${Math.max(0, Math.min(100, objective.achievementPercent))}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex justify-between text-[11px] font-semibold text-[#12324D]">
+                      <span>{objective.achievementPercent}% achieved</span>
+                      <span>Target {objective.targetPercent}%</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#12324D]">Overdue Action Plans</h3>
+                  <p className="text-xs text-[#64748B]">Institutional initiatives past their planned end date</p>
+                </div>
+                <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700">
+                  {overduePlans.length}
+                </span>
+              </div>
+              <div className="mt-4 space-y-3">
+                {overduePlans.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                    No overdue action plans for the selected scope.
+                  </p>
+                )}
+                {overduePlans.map((plan) => (
+                  <button
+                    key={plan.id}
+                    type="button"
+                    onClick={() => navigate('/executive/objective-achievement')}
+                    className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#1166A5]">{plan.periodType}</span>
+                      <StatusBadge status="overdue" />
+                    </div>
+                    <p className="mt-1 text-xs font-bold text-[#12324D]">{plan.title}</p>
+                    <p className="text-[11px] text-[#64748B]">{plan.orgUnitName}</p>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-[#DC4652]"
+                        style={{ width: `${Math.max(0, Math.min(100, plan.completionPercent))}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex justify-between text-[11px] font-semibold text-[#12324D]">
+                      <span>{plan.completionPercent}% complete</span>
+                      <span>Due {plan.endDate || '—'}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-4 lg:col-span-4">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[#12324D]">Executive Decision Summary</h3>
+                <p className="text-xs text-[#64748B]">Pending briefs and recently recorded directives</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/executive/decision/history')}
+                className="text-xs font-semibold text-[#1166A5] hover:underline"
+              >
+                View all
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              {decisions.length === 0 && (
+                <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                  No decision briefs recorded yet.
+                </p>
+              )}
+              {decisions.slice(0, 4).map((decision) => (
+                <button
+                  key={decision.id}
+                  type="button"
+                  onClick={() => navigate('/executive/decision/history')}
+                  className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#64748B]">
+                      {decision.isAiAssisted ? 'AI-Assisted Synthesis' : 'Verified Fact'}
+                    </span>
+                    <StatusBadge status={decision.status} />
+                  </div>
+                  <p className="mt-1 text-xs font-bold text-[#12324D]">{decision.title}</p>
+                  <p className="mt-0.5 text-[11px] text-[#64748B]">Assigned to: {decision.assignedUnitName}</p>
+                  {decision.decisionNote && (
+                    <p className="mt-1 line-clamp-2 text-[11px] text-emerald-700">Directive: {decision.decisionNote}</p>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[#12324D]">Recently Approved Reports</h3>
+                <p className="text-xs text-[#64748B]">Finalized institutional and unit performance reports</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/executive/reports/historical')}
+                className="text-xs font-semibold text-[#1166A5] hover:underline"
+              >
+                Archive
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              {approvedReports.length === 0 && (
+                <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                  No approved reports for the selected scope yet.
+                </p>
+              )}
+              {approvedReports.slice(0, 5).map((report) => (
+                <button
+                  key={report.id}
+                  type="button"
+                  onClick={() => navigate('/executive/reports/historical')}
+                  className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#1166A5]">{report.code}</span>
+                    <StatusBadge status="approved" />
+                  </div>
+                  <p className="mt-1 text-xs font-bold text-[#12324D]">{report.title}</p>
+                  <p className="text-[11px] text-[#64748B]">
+                    {report.orgUnitName} · {report.reportingPeriod}
+                  </p>
+                  <div className="mt-2 flex items-center justify-between text-[11px] font-semibold text-[#12324D]">
+                    <span>{report.achievementPercent}% achievement</span>
+                    <span className="inline-flex items-center gap-1 text-[#1166A5]">
+                      Review <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <QuickActionsCard
+            title="Executive Decision Actions"
+            subtitle="High-value governance and oversight actions"
+            actions={[
+              { title: 'Decision Insights', subtitle: 'Review gaps and AI summaries', icon: Lightbulb, color: 'blue', onClick: () => navigate('/executive/decision/insights') },
+              { title: 'University Plan', subtitle: 'Inspect 2025–2030 roadmap', icon: Compass, color: 'emerald', onClick: () => navigate('/executive/strategic-plan') },
+              { title: 'Donor Risks', subtitle: 'Monitor delayed projects', icon: AlertTriangle, color: 'orange', onClick: () => navigate('/executive/donor/risks') },
+              { title: 'Post Announcement', subtitle: 'Broadcast university notice', icon: Megaphone, color: 'purple', onClick: () => navigate('/executive/announcements') },
+            ]}
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <TopUnitsCard
+            title="Top Performing Colleges & Directorates"
+            subtitle="Based on verified KPI and approved report performance"
+            onViewAll={() => navigate('/executive/colleges')}
+            units={[...colleges, ...directorates]
+              .sort((a, b) => b.performanceScore - a.performanceScore)
+              .slice(0, 4)
+              .map((unit, index) => ({
+                code: unit.code.split('-')[1] || 'HU',
+                name: unit.name,
+                meta: unit.headName || `${unit.kpiCount} KPIs`,
+                delta: `${unit.approvedReportCount} approved reports`,
+                score: `${unit.performanceScore}%`,
+                statusLabel: unit.type || 'Unit',
+                tone: index === 0 ? 'amber' : index === 1 ? 'blue' : index === 2 ? 'orange' : 'slate',
+              }))}
+          />
+        </div>
+        <div className="lg:col-span-5">
+          <PendingActionsCard
+            title="Critical Institutional Alerts & Executive Approvals"
+            items={[
+              {
+                title: 'Underperforming Objectives',
+                description: 'Strategic objectives below the Q2 trajectory',
+                count: underperformingObjectives.length,
+                buttonLabel: 'Inspect Gaps',
+                tone: 'amber',
+                icon: Target,
+                onClick: () => navigate('/executive/variance'),
+              },
+              {
+                title: 'Pending Executive Decisions',
+                description: 'Action briefs awaiting leadership directive',
+                count: pendingDecisions.length,
+                buttonLabel: 'Review Briefs',
+                tone: 'blue',
+                icon: Lightbulb,
+                onClick: () => navigate('/executive/decision/insights'),
+              },
+              {
+                title: 'Overdue Action Plans',
+                description: 'Institutional initiatives past deadline',
+                count: overduePlans.length,
+                buttonLabel: 'View Overdue',
+                tone: 'rose',
+                icon: AlertTriangle,
+                onClick: () => navigate('/executive/objective-achievement'),
+              },
+            ]}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-[11px] text-[#64748B]">
+        <span>
+          Showing {objectives.length} objectives · {kpis.length} KPIs · {actionPlans.length} action plans ·{' '}
+          {colleges.length + directorates.length} organizational units for the selected scope.
+        </span>
+        <span className="inline-flex items-center gap-1 font-semibold text-[#1166A5]">
+          <Calendar className="h-3.5 w-3.5" />
+          Data refreshed {new Date(analytics.generatedAt).toLocaleTimeString()}
+        </span>
+      </div>
     </div>
   );
 };

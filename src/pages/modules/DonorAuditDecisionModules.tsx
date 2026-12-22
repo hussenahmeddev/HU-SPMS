@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Archive,
   Bell,
   Bot,
   Briefcase,
+  CalendarDays,
   CheckCircle2,
   ClipboardCheck,
   Database,
@@ -15,6 +17,7 @@ import {
   Lock,
   Megaphone,
   MessageSquarePlus,
+  Pencil,
   Plug,
   Plus,
   RefreshCw,
@@ -42,6 +45,7 @@ import {
   DecisionItem,
   DonorOrganization,
   DonorProject,
+  Announcement,
   IntegrationSyncLog,
   IntegrationSystem,
   LoginHistoryEntry,
@@ -58,7 +62,7 @@ export const DonorProjectsWorkspace: React.FC<{
   mode?: 'projects' | 'register' | 'donors' | 'add-donor' | 'budget' | 'physical' | 'risks';
 }> = ({ mode = 'projects' }) => {
   const { data: store, isLoading, error, refetch } = useSpmsData();
-  const { user, canCreate, canUpdate } = useAuth();
+  const { user, canCreate, canUpdate, canExport } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -66,6 +70,7 @@ export const DonorProjectsWorkspace: React.FC<{
   const [donorModal, setDonorModal] = useState(mode === 'add-donor');
   const [expModalProject, setExpModalProject] = useState<DonorProject | null>(null);
   const [physModalProject, setPhysModalProject] = useState<DonorProject | null>(null);
+  const [detailProject, setDetailProject] = useState<DonorProject | null>(null);
   const [projectSaving, setProjectSaving] = useState(false);
   const [donorSaving, setDonorSaving] = useState(false);
   const [expSaving, setExpSaving] = useState(false);
@@ -104,12 +109,180 @@ export const DonorProjectsWorkspace: React.FC<{
   if (error) return <ErrorState message="Failed to load donor projects." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
 
-  const projects = store.donorProjects.filter((p) => {
-    if (mode === 'risks') {
-      const finPct = (p.expenditureEtb / Math.max(1, p.allocatedBudgetEtb)) * 100;
-      return p.status === 'delayed' || finPct - p.physicalActualPercent > 15;
+  type ProjectRisk = {
+    riskLevel: 'high' | 'medium' | 'low';
+    budgetUtilization: number;
+    absorptionGap: number;
+    scheduleGap: number;
+    budgetVariance: number;
+    remainingBudget: number;
+    reasons: string[];
+  };
+
+  const assessRisk = (p: DonorProject): ProjectRisk => {
+    const budgetUtilization = Number(
+      ((p.expenditureEtb / Math.max(1, p.approvedBudgetEtb)) * 100).toFixed(1)
+    );
+    const absorptionGap = Number((budgetUtilization - p.physicalActualPercent).toFixed(1));
+    const scheduleGap = Number((p.physicalTargetPercent - p.physicalActualPercent).toFixed(1));
+    const budgetVariance = Number((p.approvedBudgetEtb - p.expenditureEtb).toFixed(0));
+    const remainingBudget = Number((p.allocatedBudgetEtb - p.expenditureEtb).toFixed(0));
+    let riskLevel: ProjectRisk['riskLevel'] = 'low';
+    const reasons: string[] = [];
+    const escalate = (level: ProjectRisk['riskLevel']) => {
+      if (level === 'high' || (level === 'medium' && riskLevel === 'low')) riskLevel = level;
+    };
+    if (p.status === 'delayed') {
+      escalate('high');
+      reasons.push('Project implementation status is delayed.');
+    } else if (p.status === 'suspended') {
+      escalate('high');
+      reasons.push('Project is currently suspended.');
     }
+    if (absorptionGap > 15) {
+      escalate('high');
+      reasons.push(`Financial absorption exceeds physical progress by ${absorptionGap} percentage points.`);
+    } else if (absorptionGap > 5) {
+      escalate('medium');
+      reasons.push(`Financial absorption leads physical progress by ${absorptionGap} percentage points.`);
+    }
+    if (scheduleGap > 15) {
+      escalate('high');
+      reasons.push(`Physical implementation is ${scheduleGap} percentage points behind target.`);
+    } else if (scheduleGap > 5) {
+      escalate('medium');
+      reasons.push(`Physical implementation is ${scheduleGap} percentage points behind target.`);
+    }
+    if (budgetUtilization > 90) {
+      escalate('medium');
+      reasons.push(`Budget utilization is ${budgetUtilization}% of the approved budget.`);
+    }
+    if (p.endDate && new Date(p.endDate).getTime() < Date.now() && p.status !== 'completed') {
+      escalate('high');
+      reasons.push('Project end date has passed while implementation is not completed.');
+    }
+    if (reasons.length === 0) reasons.push('No material implementation or funding risk detected.');
+    return { riskLevel, budgetUtilization, absorptionGap, scheduleGap, budgetVariance, remainingBudget, reasons };
+  };
+
+  const allProjects = store.donorProjects;
+  const projects = allProjects.filter((p) => {
+    if (mode === 'risks') return assessRisk(p).riskLevel !== 'low';
     return true;
+  });
+
+  const statusOptions = Array.from(new Set(allProjects.map((p) => p.status))).map((s) => ({
+    value: s,
+    label: s.replace(/\b\w/g, (c) => c.toUpperCase()),
+  }));
+  const projectFilters = [
+    {
+      key: 'status',
+      label: 'Implementation Status',
+      options: statusOptions,
+      predicate: (p: DonorProject, v: string) => p.status === v,
+    },
+    {
+      key: 'risk',
+      label: 'Risk Level',
+      options: [
+        { value: 'high', label: 'High Risk' },
+        { value: 'medium', label: 'Medium Risk' },
+        { value: 'low', label: 'Low Risk' },
+      ],
+      predicate: (p: DonorProject, v: string) => assessRisk(p).riskLevel === v,
+    },
+    {
+      key: 'donor',
+      label: 'Donor Partner',
+      options: Array.from(new Map(allProjects.map((p) => [p.donorId, p.donorName])).entries()).map(
+        ([value, label]) => ({ value, label }),
+      ),
+      predicate: (p: DonorProject, v: string) => p.donorId === v,
+    },
+  ];
+
+  const riskBadge = (level: ProjectRisk['riskLevel']) => {
+    const styles =
+      level === 'high'
+        ? 'bg-rose-50 text-[#DC4652] border-rose-200'
+        : level === 'medium'
+          ? 'bg-amber-50 text-amber-700 border-amber-200'
+          : 'bg-emerald-50 text-[#16A36A] border-emerald-200';
+    return (
+      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${styles}`}>
+        {level} risk
+      </span>
+    );
+  };
+
+  const viewButton = (r: DonorProject) => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        setDetailProject(r);
+      }}
+      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-semibold text-[#12324D] hover:bg-slate-200"
+    >
+      <Eye className="h-3 w-3" /> View
+    </button>
+  );
+
+  const manageButtons = (r: DonorProject) =>
+    canUpdate('donor_projects') ? (
+      <>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpModalProject(r);
+          }}
+          className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold text-[#1166A5]"
+        >
+          + Expense
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPhysModalProject(r);
+            setPhysPct(r.physicalActualPercent);
+            setPhysMilestones(r.milestonesCompleted);
+          }}
+          className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A]"
+        >
+          Physical %
+        </button>
+      </>
+    ) : null;
+
+  const riskColumn: TableColumn<DonorProject> = {
+    key: 'risk',
+    header: 'Funding / Implementation Risk',
+    accessor: (r) => assessRisk(r).riskLevel,
+    render: (r) => {
+      const risk = assessRisk(r);
+      return (
+        <div className="space-y-1">
+          {riskBadge(risk.riskLevel)}
+          <p className="max-w-56 text-[10px] leading-snug text-[#64748B]">{risk.reasons[0]}</p>
+        </div>
+      );
+    },
+  };
+
+  const actionsColumn = (includeManage: boolean): TableColumn<DonorProject> => ({
+    key: 'actions',
+    header: 'Actions',
+    sortable: false,
+    accessor: (r) => r.id,
+    render: (r) => (
+      <div className="flex flex-wrap gap-1.5">
+        {viewButton(r)}
+        {includeManage && manageButtons(r)}
+      </div>
+    ),
   });
 
   const projectColumns: TableColumn<DonorProject>[] = [
@@ -117,7 +290,7 @@ export const DonorProjectsWorkspace: React.FC<{
     {
       key: 'title',
       header: 'Project Title & Donor',
-      accessor: (r) => `${r.title} ${r.donorName}`,
+      accessor: (r) => `${r.title} ${r.donorName} ${r.orgUnitName}`,
       render: (r) => (
         <div>
           <p className="font-bold text-[#12324D]">{r.title}</p>
@@ -128,17 +301,18 @@ export const DonorProjectsWorkspace: React.FC<{
     {
       key: 'budget',
       header: 'Budget Utilization',
-      accessor: (r) => Math.round((r.expenditureEtb / Math.max(1, r.approvedBudgetEtb)) * 100),
-      render: (r) => (
-        <div className="text-xs">
-          <p className="font-semibold text-[#12324D]">
-            {(r.expenditureEtb / 1_000_000).toFixed(1)}M / {(r.approvedBudgetEtb / 1_000_000).toFixed(1)}M ETB
-          </p>
-          <p className="text-[11px] text-[#64748B]">
-            {Math.round((r.expenditureEtb / Math.max(1, r.approvedBudgetEtb)) * 100)}% spent
-          </p>
-        </div>
-      ),
+      accessor: (r) => assessRisk(r).budgetUtilization,
+      render: (r) => {
+        const risk = assessRisk(r);
+        return (
+          <div className="text-xs">
+            <p className="font-semibold text-[#12324D]">
+              {(r.expenditureEtb / 1_000_000).toFixed(1)}M / {(r.approvedBudgetEtb / 1_000_000).toFixed(1)}M ETB
+            </p>
+            <p className="text-[11px] text-[#64748B]">{risk.budgetUtilization}% spent</p>
+          </div>
+        );
+      },
     },
     {
       key: 'comparison',
@@ -153,43 +327,219 @@ export const DonorProjectsWorkspace: React.FC<{
           <div className="h-1.5 w-full rounded-full bg-slate-100">
             <div
               className={`h-full rounded-full ${r.physicalActualPercent < r.physicalTargetPercent - 10 ? 'bg-[#DC4652]' : 'bg-[#16A36A]'}`}
-              style={{ width: `${r.physicalActualPercent}%` }}
+              style={{ width: `${Math.min(100, r.physicalActualPercent)}%` }}
             />
           </div>
           <p className="text-[10px] text-[#64748B]">Milestones: {r.milestonesCompleted}/{r.totalMilestones}</p>
         </div>
       ),
     },
+    riskColumn,
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+    actionsColumn(true),
+  ];
+
+  const budgetColumns: TableColumn<DonorProject>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    {
+      key: 'title',
+      header: 'Project & Donor',
+      accessor: (r) => `${r.title} ${r.donorName}`,
+      render: (r) => (
+        <div>
+          <p className="font-bold text-[#12324D]">{r.title}</p>
+          <p className="text-[11px] text-[#64748B]">{r.donorName} · {r.orgUnitName}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'approvedBudget',
+      header: 'Approved Budget (ETB)',
+      accessor: (r) => r.approvedBudgetEtb,
+      align: 'right',
+      render: (r) => <span className="font-semibold text-[#12324D]">{r.approvedBudgetEtb.toLocaleString()}</span>,
+    },
+    {
+      key: 'allocatedBudget',
+      header: 'Allocated (ETB)',
+      accessor: (r) => r.allocatedBudgetEtb,
+      align: 'right',
+      render: (r) => r.allocatedBudgetEtb.toLocaleString(),
+    },
+    {
+      key: 'expenditure',
+      header: 'Expenditure (ETB)',
+      accessor: (r) => r.expenditureEtb,
+      align: 'right',
+      render: (r) => <span className="font-semibold text-[#1166A5]">{r.expenditureEtb.toLocaleString()}</span>,
+    },
+    {
+      key: 'utilization',
+      header: 'Utilization / Absorption',
+      accessor: (r) => assessRisk(r).budgetUtilization,
+      align: 'right',
+      render: (r) => {
+        const risk = assessRisk(r);
+        return (
+          <div className="text-right">
+            <p className="font-bold text-[#12324D]">{risk.budgetUtilization}%</p>
+            <p className={`text-[10px] font-semibold ${risk.absorptionGap > 15 ? 'text-[#DC4652]' : risk.absorptionGap > 5 ? 'text-amber-600' : 'text-[#16A36A]'}`}>
+              {risk.absorptionGap >= 0 ? '+' : ''}{risk.absorptionGap}pp vs physical
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'variance',
+      header: 'Budget Variance (ETB)',
+      accessor: (r) => assessRisk(r).budgetVariance,
+      align: 'right',
+      render: (r) => {
+        const risk = assessRisk(r);
+        return (
+          <div className="text-right">
+            <p className="font-semibold text-[#12324D]">{risk.budgetVariance.toLocaleString()}</p>
+            <p className={`text-[10px] ${risk.remainingBudget < 0 ? 'text-[#DC4652]' : 'text-[#64748B]'}`}>
+              {risk.remainingBudget < 0 ? `Over-allocated by ${Math.abs(risk.remainingBudget).toLocaleString()}` : `${risk.remainingBudget.toLocaleString()} unspent allocation`}
+            </p>
+          </div>
+        );
+      },
+    },
+    riskColumn,
+    actionsColumn(true),
+  ];
+
+  const physicalColumns: TableColumn<DonorProject>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    {
+      key: 'title',
+      header: 'Project & Implementing Unit',
+      accessor: (r) => `${r.title} ${r.orgUnitName}`,
+      render: (r) => (
+        <div>
+          <p className="font-bold text-[#12324D]">{r.title}</p>
+          <p className="text-[11px] text-[#64748B]">{r.orgUnitName} · {r.coordinatorName}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'planned',
+      header: 'Planned (%)',
+      accessor: (r) => r.physicalTargetPercent,
+      align: 'right',
+      render: (r) => `${r.physicalTargetPercent}%`,
+    },
+    {
+      key: 'actual',
+      header: 'Actual (%)',
+      accessor: (r) => r.physicalActualPercent,
+      align: 'right',
+      render: (r) => (
+        <span className={`font-bold ${r.physicalActualPercent < r.physicalTargetPercent ? 'text-[#DC4652]' : 'text-[#16A36A]'}`}>
+          {r.physicalActualPercent}%
+        </span>
+      ),
+    },
+    {
+      key: 'scheduleGap',
+      header: 'Schedule Variance',
+      accessor: (r) => assessRisk(r).scheduleGap,
+      align: 'right',
+      render: (r) => {
+        const gap = assessRisk(r).scheduleGap;
+        return (
+          <span className={`font-semibold ${gap > 0 ? 'text-[#DC4652]' : 'text-[#16A36A]'}`}>
+            {gap > 0 ? `${gap}pp behind` : gap < 0 ? `${Math.abs(gap)}pp ahead` : 'On schedule'}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'milestones',
+      header: 'Milestones',
+      accessor: (r) => r.milestonesCompleted,
+      align: 'right',
+      render: (r) => (
+        <div className="min-w-32 space-y-1">
+          <p className="text-[11px] font-semibold text-[#12324D]">
+            {r.milestonesCompleted}/{r.totalMilestones} completed
+          </p>
+          <div className="h-1.5 w-full rounded-full bg-slate-100">
+            <div
+              className="h-full rounded-full bg-[#1166A5]"
+              style={{ width: `${Math.min(100, (r.milestonesCompleted / Math.max(1, r.totalMilestones)) * 100)}%` }}
+            />
+          </div>
+        </div>
+      ),
+    },
+    { key: 'endDate', header: 'End Date', accessor: (r) => r.endDate },
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+    actionsColumn(true),
+  ];
+
+  const riskColumns: TableColumn<DonorProject>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    {
+      key: 'title',
+      header: 'Project & Donor',
+      accessor: (r) => `${r.title} ${r.donorName}`,
+      render: (r) => (
+        <div>
+          <p className="font-bold text-[#12324D]">{r.title}</p>
+          <p className="text-[11px] text-[#64748B]">{r.donorName} · {r.orgUnitName}</p>
+        </div>
+      ),
+    },
     { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
     {
-      key: 'actions',
-      header: 'Manage',
-      sortable: false,
-      accessor: (r) => r.id,
-      render: (r) =>
-        canUpdate('donor_projects') ? (
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setExpModalProject(r)}
-              className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold text-[#1166A5]"
-            >
-              + Expense
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPhysModalProject(r);
-                setPhysPct(r.physicalActualPercent);
-                setPhysMilestones(r.milestonesCompleted);
-              }}
-              className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#16A36A]"
-            >
-              Physical %
-            </button>
-          </div>
-        ) : null,
+      key: 'scheduleGap',
+      header: 'Physical Gap',
+      accessor: (r) => assessRisk(r).scheduleGap,
+      align: 'right',
+      render: (r) => {
+        const gap = assessRisk(r).scheduleGap;
+        return <span className={`font-semibold ${gap > 0 ? 'text-[#DC4652]' : 'text-[#16A36A]'}`}>{gap}pp</span>;
+      },
     },
+    {
+      key: 'absorptionGap',
+      header: 'Absorption Gap',
+      accessor: (r) => assessRisk(r).absorptionGap,
+      align: 'right',
+      render: (r) => {
+        const gap = assessRisk(r).absorptionGap;
+        return <span className={`font-semibold ${gap > 15 ? 'text-[#DC4652]' : gap > 5 ? 'text-amber-600' : 'text-[#16A36A]'}`}>{gap}pp</span>;
+      },
+    },
+    {
+      key: 'variance',
+      header: 'Budget Variance (ETB)',
+      accessor: (r) => assessRisk(r).budgetVariance,
+      align: 'right',
+      render: (r) => assessRisk(r).budgetVariance.toLocaleString(),
+    },
+    {
+      key: 'risk',
+      header: 'Risk Level & Findings',
+      accessor: (r) => assessRisk(r).riskLevel,
+      render: (r) => {
+        const risk = assessRisk(r);
+        return (
+          <div className="space-y-1">
+            {riskBadge(risk.riskLevel)}
+            <ul className="max-w-64 list-disc space-y-0.5 pl-3 text-[10px] leading-snug text-[#64748B]">
+              {risk.reasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          </div>
+        );
+      },
+    },
+    actionsColumn(true),
   ];
 
   const donorColumns: TableColumn<DonorOrganization>[] = [
@@ -201,18 +551,41 @@ export const DonorProjectsWorkspace: React.FC<{
     { key: 'committed', header: 'Committed (ETB)', accessor: (r) => `${(r.totalCommittedEtb / 1_000_000).toFixed(1)}M ETB`, align: 'right' },
   ];
 
+  const isDonorMode = mode === 'donors' || mode === 'add-donor';
+  const heading =
+    isDonorMode
+      ? 'Donor Partner Directory'
+      : mode === 'budget'
+        ? 'Donor Project Budget Utilization & Financial Absorption'
+        : mode === 'physical'
+          ? 'Donor Project Physical Implementation & Milestones'
+          : mode === 'risks'
+            ? 'Donor Project Funding & Implementation Risks'
+            : 'Donor-Funded Project Monitoring (Planned vs Actual Implementation)';
+  const description =
+    mode === 'budget'
+      ? 'Approved budgets, allocations, expenditures, absorption rates and budget variances computed from verified project expenditure records.'
+      : mode === 'physical'
+        ? 'Planned versus actual physical implementation, schedule variance and milestone completion across donor-funded projects.'
+        : mode === 'risks'
+          ? 'Delayed projects, financial absorption gaps, schedule slippage and funding risks requiring executive follow-up.'
+          : 'Side-by-side tracking of physical deliverables, milestones, approved budgets & expenditures. Financial spend is tracked independently from physical progress.';
+
+  const activeProjects =
+    mode === 'budget' ? [...projects].sort((a, b) => assessRisk(b).budgetUtilization - assessRisk(a).budgetUtilization) : projects;
+
+  const detailRisk = detailProject ? assessRisk(detailProject) : null;
+  const detailDonor = detailProject ? store.donors.find((d) => d.id === detailProject.donorId) : undefined;
+  const detailExpenditures = detailProject
+    ? store.donorExpenditures.filter((e) => e.projectId === detailProject.id)
+    : [];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-[#12324D]">
-            {mode === 'donors' || mode === 'add-donor'
-              ? 'Donor Partner Directory'
-              : 'Donor-Funded Project Monitoring (Planned vs Actual Implementation)'}
-          </h2>
-          <p className="text-xs text-[#64748B]">
-            Side-by-side tracking of physical deliverables, milestones, approved budgets & expenditures. Financial spend is tracked independently from physical progress.
-          </p>
+          <h2 className="text-lg font-bold text-[#12324D]">{heading}</h2>
+          <p className="text-xs text-[#64748B]">{description}</p>
         </div>
         {canCreate('donor_projects') && (
           <div className="flex gap-2">
@@ -226,18 +599,59 @@ export const DonorProjectsWorkspace: React.FC<{
         )}
       </div>
 
-      {mode === 'donors' || mode === 'add-donor' ? (
+      {isDonorMode ? (
         <DataTable data={store.donors} columns={donorColumns} rowKey={(r) => r.id} exportFilename="hu-donors" />
       ) : (
         <>
-          <ChartCard title="Planned vs Actual Implementation & Financial Absorption" subtitle="Comparing physical accomplishment against financial expenditure" unit="%">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Projects in View</p>
+              <p className="mt-1 text-2xl font-bold text-[#12324D]">{activeProjects.length}</p>
+            </div>
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/60 p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1166A5]">Approved Budget</p>
+              <p className="mt-1 text-2xl font-bold text-[#1166A5]">
+                {(activeProjects.reduce((sum, p) => sum + p.approvedBudgetEtb, 0) / 1_000_000).toFixed(1)}M
+              </p>
+              <p className="text-[10px] text-[#64748B]">ETB total</p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#16A36A]">Total Expenditure</p>
+              <p className="mt-1 text-2xl font-bold text-[#16A36A]">
+                {(activeProjects.reduce((sum, p) => sum + p.expenditureEtb, 0) / 1_000_000).toFixed(1)}M
+              </p>
+              <p className="text-[10px] text-[#64748B]">ETB disbursed</p>
+            </div>
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#DC4652]">High-Risk Projects</p>
+              <p className="mt-1 text-2xl font-bold text-[#DC4652]">
+                {allProjects.filter((p) => assessRisk(p).riskLevel === 'high').length}
+              </p>
+              <p className="text-[10px] text-[#64748B]">Require follow-up</p>
+            </div>
+          </div>
+
+          <ChartCard
+            title={
+              mode === 'budget'
+                ? 'Budget Utilization & Financial Absorption'
+                : mode === 'physical'
+                  ? 'Planned vs Actual Physical Implementation'
+                  : 'Planned vs Actual Implementation & Financial Absorption'
+            }
+            subtitle="Comparing physical accomplishment against financial expenditure"
+            unit="%"
+          >
             <ComparisonBarChart
-              data={projects.map((p) => ({
-                code: p.code,
-                planned: p.physicalTargetPercent,
-                actual: p.physicalActualPercent,
-                spent: Math.round((p.expenditureEtb / Math.max(1, p.allocatedBudgetEtb)) * 100),
-              }))}
+              data={activeProjects.map((p) => {
+                const risk = assessRisk(p);
+                return {
+                  code: p.code,
+                  planned: p.physicalTargetPercent,
+                  actual: p.physicalActualPercent,
+                  spent: Math.round(risk.budgetUtilization),
+                };
+              })}
               xKey="code"
               bars={[
                 { key: 'planned', name: 'Planned Physical (%)', color: '#94A3B8' },
@@ -247,9 +661,217 @@ export const DonorProjectsWorkspace: React.FC<{
             />
           </ChartCard>
 
-          <DataTable data={projects} columns={projectColumns} rowKey={(r) => r.id} exportFilename="hu-donor-projects" />
+          <DataTable
+            data={activeProjects}
+            columns={
+              mode === 'budget'
+                ? budgetColumns
+                : mode === 'physical'
+                  ? physicalColumns
+                  : mode === 'risks'
+                    ? riskColumns
+                    : projectColumns
+            }
+            rowKey={(r) => r.id}
+            filters={projectFilters}
+            searchPlaceholder="Search projects by code, title, donor, unit..."
+            exportFilename={`hu-donor-projects-${mode}`}
+            canExportData={canExport('donor_projects') || canCreate('donor_projects')}
+            onRowClick={(r) => setDetailProject(r)}
+          />
         </>
       )}
+
+      {/* Project Detail Modal */}
+      <Modal
+        open={Boolean(detailProject)}
+        onClose={() => setDetailProject(null)}
+        title={detailProject ? detailProject.title : 'Donor Project'}
+        subtitle={detailProject ? `${detailProject.code} · ${detailProject.donorName} · ${detailProject.orgUnitName}` : undefined}
+        size="xl"
+      >
+        {detailProject && detailRisk && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge status={detailProject.status} />
+                {riskBadge(detailRisk.riskLevel)}
+                <span className="text-[11px] text-[#64748B]">
+                  {detailProject.startDate} → {detailProject.endDate}
+                </span>
+              </div>
+              {canUpdate('donor_projects') && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailProject;
+                      setDetailProject(null);
+                      setExpModalProject(target);
+                    }}
+                    className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5]"
+                  >
+                    + Record Expenditure
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailProject;
+                      setDetailProject(null);
+                      setPhysModalProject(target);
+                      setPhysPct(target.physicalActualPercent);
+                      setPhysMilestones(target.milestonesCompleted);
+                    }}
+                    className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-[#16A36A]"
+                  >
+                    Update Physical %
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-[11px] text-[#64748B]">Approved Budget</p>
+                <p className="text-base font-bold text-[#12324D]">{detailProject.approvedBudgetEtb.toLocaleString()} ETB</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-[11px] text-[#64748B]">Allocated Budget</p>
+                <p className="text-base font-bold text-[#12324D]">{detailProject.allocatedBudgetEtb.toLocaleString()} ETB</p>
+              </div>
+              <div className="rounded-xl bg-sky-50 p-3">
+                <p className="text-[11px] text-[#64748B]">Expenditure</p>
+                <p className="text-base font-bold text-[#1166A5]">{detailProject.expenditureEtb.toLocaleString()} ETB</p>
+                <p className="text-[10px] text-[#64748B]">{detailRisk.budgetUtilization}% utilized</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-[11px] text-[#64748B]">Budget Variance</p>
+                <p className={`text-base font-bold ${detailRisk.budgetVariance >= 0 ? 'text-[#16A36A]' : 'text-[#DC4652]'}`}>
+                  {detailRisk.budgetVariance.toLocaleString()} ETB
+                </p>
+                <p className="text-[10px] text-[#64748B]">Unspent approved budget</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 p-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">Physical Implementation</h4>
+                <div className="mt-3 space-y-2 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-[#64748B]">Planned target</span>
+                    <strong className="text-[#12324D]">{detailProject.physicalTargetPercent}%</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#64748B]">Actual accomplishment</span>
+                    <strong className={detailRisk.scheduleGap > 0 ? 'text-[#DC4652]' : 'text-[#16A36A]'}>
+                      {detailProject.physicalActualPercent}%
+                    </strong>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-100">
+                    <div
+                      className={`h-full rounded-full ${detailRisk.scheduleGap > 10 ? 'bg-[#DC4652]' : 'bg-[#16A36A]'}`}
+                      style={{ width: `${Math.min(100, detailProject.physicalActualPercent)}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#64748B]">Schedule variance</span>
+                    <strong className={detailRisk.scheduleGap > 0 ? 'text-[#DC4652]' : 'text-[#16A36A]'}>
+                      {detailRisk.scheduleGap > 0 ? `${detailRisk.scheduleGap}pp behind` : detailRisk.scheduleGap < 0 ? `${Math.abs(detailRisk.scheduleGap)}pp ahead` : 'On schedule'}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#64748B]">Milestones completed</span>
+                    <strong className="text-[#12324D]">{detailProject.milestonesCompleted} / {detailProject.totalMilestones}</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#64748B]">Absorption gap (financial vs physical)</span>
+                    <strong className={detailRisk.absorptionGap > 15 ? 'text-[#DC4652]' : detailRisk.absorptionGap > 5 ? 'text-amber-600' : 'text-[#16A36A]'}>
+                      {detailRisk.absorptionGap >= 0 ? '+' : ''}{detailRisk.absorptionGap}pp
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">Donor & Project Governance</h4>
+                <div className="mt-3 space-y-2 text-xs">
+                  <p><span className="text-[#64748B]">Donor:</span> <strong className="text-[#12324D]">{detailProject.donorName}</strong></p>
+                  {detailDonor && (
+                    <>
+                      <p><span className="text-[#64748B]">Origin / Focus:</span> {detailDonor.country} · {detailDonor.focusArea}</p>
+                      <p><span className="text-[#64748B]">Donor Contact:</span> {detailDonor.contactPerson} ({detailDonor.email})</p>
+                    </>
+                  )}
+                  <p><span className="text-[#64748B]">Implementing Unit:</span> {detailProject.orgUnitName}</p>
+                  <p><span className="text-[#64748B]">Project Coordinator:</span> {detailProject.coordinatorName}</p>
+                  <div>
+                    <p className="text-[#64748B]">Deliverables & Objectives:</p>
+                    <p className="mt-1 rounded-lg bg-slate-50 p-2 text-[#12324D]">{detailProject.deliverablesSummary}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                Risk Assessment — {detailRisk.riskLevel.toUpperCase()} RISK
+              </h4>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-900">
+                {detailRisk.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                Expenditure Log ({detailExpenditures.length})
+              </h4>
+              {detailExpenditures.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 p-3 text-xs text-[#64748B]">
+                  No expenditure records have been logged against this project yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[11px] uppercase text-[#64748B]">
+                      <tr>
+                        <th className="px-3 py-2">Period</th>
+                        <th className="px-3 py-2">Category</th>
+                        <th className="px-3 py-2">Description</th>
+                        <th className="px-3 py-2 text-right">Amount (ETB)</th>
+                        <th className="px-3 py-2">Recorded By</th>
+                        <th className="px-3 py-2">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detailExpenditures.map((exp) => (
+                        <tr key={exp.id} className="border-t border-slate-100">
+                          <td className="px-3 py-2">{exp.periodLabel}</td>
+                          <td className="px-3 py-2 font-semibold text-[#12324D]">{exp.category}</td>
+                          <td className="px-3 py-2 text-[#64748B]">{exp.description}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-[#1166A5]">{exp.amountEtb.toLocaleString()}</td>
+                          <td className="px-3 py-2">{exp.recordedBy}</td>
+                          <td className="px-3 py-2">{exp.recordedAt}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t border-slate-200 bg-slate-50 font-semibold">
+                        <td className="px-3 py-2" colSpan={3}>Total logged expenditure</td>
+                        <td className="px-3 py-2 text-right text-[#1166A5]">
+                          {detailExpenditures.reduce((sum, e) => sum + e.amountEtb, 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2" colSpan={2} />
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Register Project Modal */}
       <Modal open={projectModal} onClose={() => setProjectModal(false)} title="Register Donor-Funded Project">
@@ -1480,11 +2102,37 @@ export const IntegrationsWorkspace: React.FC<{
 // ------------------------------------------------------------------
 // STUDENT ENGAGEMENT, SURVEYS, SUGGESTIONS & ANNOUNCEMENTS
 // ------------------------------------------------------------------
+type AnnouncementForm = {
+  title: string;
+  content: string;
+  audience: Announcement['audience'];
+  category: string;
+  isPinned: boolean;
+  status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHED';
+  scheduledAt: string;
+};
+
+const emptyAnnouncementForm = (): AnnouncementForm => ({
+  title: '',
+  content: '',
+  audience: 'all',
+  category: 'Strategic Update',
+  isPinned: false,
+  status: 'DRAFT',
+  scheduledAt: '',
+});
+
+const formatAnnouncementDate = (value?: string | null) => {
+  if (!value) return 'Not published';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Not published' : date.toLocaleString();
+};
+
 export const StudentEngagementWorkspace: React.FC<{
   mode: 'surveys' | 'survey-results' | 'suggestions' | 'submit-suggestion' | 'consultations' | 'announcements';
 }> = ({ mode }) => {
   const { data: store, isLoading, error, refetch } = useSpmsData();
-  const { user, canCreate, canReview } = useAuth();
+  const { user, canCreate, canUpdate, canReview } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -1494,12 +2142,13 @@ export const StudentEngagementWorkspace: React.FC<{
   const [respondTarget, setRespondTarget] = useState<StudentSuggestion | null>(null);
   const [responseNote, setResponseNote] = useState('');
   const [annOpen, setAnnOpen] = useState(false);
-  const [annTitle, setAnnTitle] = useState('');
-  const [annContent, setAnnContent] = useState('');
+  const [annEditingId, setAnnEditingId] = useState<string | null>(null);
+  const [annForm, setAnnForm] = useState<AnnouncementForm>(emptyAnnouncementForm);
+  const [annSaving, setAnnSaving] = useState(false);
+  const [annActionId, setAnnActionId] = useState<string | null>(null);
   const [surveyBusyId, setSurveyBusyId] = useState<string | null>(null);
   const [sugSaving, setSugSaving] = useState(false);
   const [responseSaving, setResponseSaving] = useState(false);
-  const [annSaving, setAnnSaving] = useState(false);
 
   if (error) return <ErrorState message="Unable to load student engagement records." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
@@ -1564,6 +2213,195 @@ export const StudentEngagementWorkspace: React.FC<{
   }
 
   if (mode === 'announcements' || mode === 'consultations') {
+    const isEditor = canUpdate('announcements');
+    const visibleAnnouncements = store.announcements
+      .filter((announcement) => {
+        if (announcement.audience === 'students' && user?.role !== 'STUDENT') return false;
+        if (announcement.audience === 'staff' && user?.role === 'STUDENT') return false;
+        if (
+          announcement.audience === 'executives' &&
+          user?.role !== 'PRESIDENT' &&
+          user?.role !== 'SPDO'
+        ) {
+          return false;
+        }
+        if (isEditor) return true;
+        if (announcement.status === 'DRAFT' || announcement.status === 'ARCHIVED') return false;
+        if (announcement.status === 'SCHEDULED') {
+          return Boolean(
+            announcement.scheduledAt && new Date(announcement.scheduledAt).getTime() <= Date.now(),
+          );
+        }
+        return announcement.status === 'PUBLISHED';
+      })
+      .sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        const aTime = new Date(a.scheduledAt || a.publishedAt || a.createdAt || 0).getTime();
+        const bTime = new Date(b.scheduledAt || b.publishedAt || b.createdAt || 0).getTime();
+        return bTime - aTime;
+      });
+
+    const updateForm = (patch: Partial<AnnouncementForm>) =>
+      setAnnForm((previous) => ({ ...previous, ...patch }));
+
+    const openCreateAnnouncement = () => {
+      setAnnEditingId(null);
+      setAnnForm(emptyAnnouncementForm());
+      setAnnOpen(true);
+    };
+
+    const openEditAnnouncement = (announcement: Announcement) => {
+      setAnnEditingId(announcement.id);
+      setAnnForm({
+        title: announcement.title,
+        content: announcement.content,
+        audience: announcement.audience,
+        category: announcement.category,
+        isPinned: announcement.isPinned,
+        status:
+          announcement.status === 'DRAFT'
+            ? 'DRAFT'
+            : announcement.status === 'SCHEDULED'
+              ? 'SCHEDULED'
+              : 'PUBLISHED',
+        scheduledAt: announcement.scheduledAt
+          ? new Date(announcement.scheduledAt).toISOString().slice(0, 16)
+          : '',
+      });
+      setAnnOpen(true);
+    };
+
+    const submitAnnouncement = async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (annSaving) return;
+      if (!annForm.title.trim() || !annForm.content.trim() || !annForm.category.trim()) {
+        notify({
+          type: 'error',
+          title: 'Incomplete Announcement',
+          message: 'Title, category and message are required.',
+        });
+        return;
+      }
+      if (annForm.status === 'SCHEDULED' && !annForm.scheduledAt) {
+        notify({
+          type: 'error',
+          title: 'Scheduled Date Required',
+          message: 'Choose a date and time to schedule this announcement.',
+        });
+        return;
+      }
+
+      setAnnSaving(true);
+      try {
+        if (annEditingId) {
+          await spmsService.updateAnnouncement(annEditingId, {
+            title: annForm.title.trim(),
+            audience: annForm.audience,
+            category: annForm.category.trim(),
+            content: annForm.content.trim(),
+            isPinned: annForm.isPinned,
+          });
+          notify({ type: 'success', title: 'Announcement Updated' });
+        } else if (annForm.status === 'DRAFT') {
+          await spmsService.createAnnouncement({
+            title: annForm.title.trim(),
+            audience: annForm.audience,
+            category: annForm.category.trim(),
+            content: annForm.content.trim(),
+            isPinned: annForm.isPinned,
+            status: 'DRAFT',
+            scheduledAt: null,
+          });
+          notify({ type: 'success', title: 'Draft Saved' });
+        } else if (annForm.status === 'SCHEDULED') {
+          await spmsService.createAnnouncement({
+            title: annForm.title.trim(),
+            audience: annForm.audience,
+            category: annForm.category.trim(),
+            content: annForm.content.trim(),
+            isPinned: annForm.isPinned,
+            status: 'SCHEDULED',
+            scheduledAt: new Date(annForm.scheduledAt).toISOString(),
+          });
+          notify({ type: 'success', title: 'Announcement Scheduled' });
+        } else {
+          await spmsService.createAnnouncement({
+            title: annForm.title.trim(),
+            audience: annForm.audience,
+            category: annForm.category.trim(),
+            content: annForm.content.trim(),
+            isPinned: annForm.isPinned,
+            status: 'PUBLISHED',
+          });
+          notify({ type: 'success', title: 'Announcement Published' });
+        }
+        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+        setAnnOpen(false);
+        setAnnEditingId(null);
+        setAnnForm(emptyAnnouncementForm());
+      } catch (err) {
+        notify({
+          type: 'error',
+          title: annEditingId ? 'Unable to Update Announcement' : 'Unable to Save Announcement',
+          message: err instanceof Error ? err.message : 'Please try again.',
+        });
+      } finally {
+        setAnnSaving(false);
+      }
+    };
+
+    const runAnnouncementAction = async (id: string, action: 'publish' | 'schedule' | 'archive') => {
+      let scheduledValue: string | null = null;
+      if (action === 'schedule') {
+        const value = window.prompt('Schedule announcement (YYYY-MM-DDTHH:mm, local time):', '');
+        if (!value) return;
+        if (Number.isNaN(new Date(value).getTime())) {
+          notify({ type: 'error', title: 'Invalid Date', message: 'Enter a valid date and time.' });
+          return;
+        }
+        scheduledValue = value;
+      }
+      if (
+        action === 'archive' &&
+        !window.confirm('Archive this announcement? It will be hidden from public lists.')
+      ) {
+        return;
+      }
+
+      setAnnActionId(id);
+      try {
+        if (action === 'publish') await spmsService.publishAnnouncement(id);
+        else if (action === 'schedule') {
+          await spmsService.scheduleAnnouncement(id, new Date(scheduledValue as string).toISOString());
+        } else await spmsService.archiveAnnouncement(id);
+        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+        notify({
+          type: 'success',
+          title:
+            action === 'publish'
+              ? 'Announcement Published'
+              : action === 'schedule'
+                ? 'Announcement Scheduled'
+                : 'Announcement Archived',
+        });
+      } catch (err) {
+        notify({
+          type: 'error',
+          title: 'Unable to Update Announcement',
+          message: err instanceof Error ? err.message : 'Please try again.',
+        });
+      } finally {
+        setAnnActionId(null);
+      }
+    };
+
+    const audienceLabel = (audience: Announcement['audience']) => {
+      if (audience === 'students') return 'Students';
+      if (audience === 'staff') return 'Staff';
+      if (audience === 'executives') return 'Executives';
+      return 'Everyone';
+    };
+
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1571,73 +2409,229 @@ export const StudentEngagementWorkspace: React.FC<{
             <h2 className="text-lg font-bold text-[#12324D]">
               {mode === 'consultations' ? 'University Consultations & Community Activities' : 'Institutional Announcements'}
             </h2>
-            <p className="text-xs text-[#64748B]">Official notices, town-halls & strategic engagement updates.</p>
+            <p className="text-xs text-[#64748B]">
+              Official notices, town-halls & strategic engagement updates. Drafts remain private until published or scheduled.
+            </p>
           </div>
           {canCreate('announcements') && (
-            <button type="button" onClick={() => setAnnOpen(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white">
-              <Megaphone className="h-4 w-4" /> Publish Announcement
+            <button
+              type="button"
+              onClick={openCreateAnnouncement}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white"
+            >
+              <Megaphone className="h-4 w-4" /> New Announcement
             </button>
           )}
         </div>
 
-        <div className="space-y-3">
-          {store.announcements.map((a) => (
-            <div key={a.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
-              <div className="flex items-center justify-between">
-                <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-[#1166A5]">{a.category}</span>
-                <span className="text-xs text-[#64748B]">{a.publishedAt}</span>
-              </div>
-              <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{a.title}</h3>
-              <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{a.content}</p>
-              <p className="mt-2 text-[11px] font-medium text-[#1166A5]">Published by: {a.publishedBy}</p>
-            </div>
-          ))}
-        </div>
+        {visibleAnnouncements.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-card">
+            <Megaphone className="mx-auto h-8 w-8 text-slate-300" />
+            <p className="mt-2 text-sm font-semibold text-[#12324D]">No announcements to display</p>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Published and due-scheduled notices appear here. Drafts are only visible to authorized editors.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {visibleAnnouncements.map((announcement) => (
+              <article key={announcement.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-[#1166A5]">
+                      {announcement.category}
+                    </span>
+                    <StatusBadge status={announcement.status} />
+                    {announcement.isPinned && (
+                      <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-700 border border-amber-200">
+                        Pinned
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs text-[#64748B]">
+                    {announcement.status === 'SCHEDULED'
+                      ? `Scheduled ${formatAnnouncementDate(announcement.scheduledAt)}`
+                      : announcement.status === 'PUBLISHED'
+                        ? `Published ${formatAnnouncementDate(announcement.publishedAt)}`
+                        : formatAnnouncementDate(announcement.publishedAt)}
+                  </span>
+                </div>
 
-        <Modal open={annOpen} onClose={() => setAnnOpen(false)} title="Publish University Announcement" size="md">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (annSaving) return;
-              setAnnSaving(true);
-              try {
-                await spmsService.createAnnouncement({
-                  title: annTitle.trim(),
-                  audience: 'all',
-                  category: 'Strategic Update',
-                  content: annContent.trim(),
-                  publishedBy: user?.fullName || 'University Leadership',
-                  isPinned: true,
-                });
-                await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
-                notify({ type: 'success', title: 'Announcement Published' });
-                setAnnTitle('');
-                setAnnContent('');
-                setAnnOpen(false);
-              } catch (err) {
-                notify({
-                  type: 'error',
-                  title: 'Unable to Publish Announcement',
-                  message: err instanceof Error ? err.message : 'Please try again.',
-                });
-              } finally {
-                setAnnSaving(false);
-              }
-            }}
-            className="space-y-4"
-          >
+                <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{announcement.title}</h3>
+                <p className="mt-1 text-xs leading-relaxed text-[#64748B]">{announcement.content}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#1166A5]">
+                  <span>Published by: {announcement.publishedBy}</span>
+                  <span>Audience: {audienceLabel(announcement.audience)}</span>
+                </div>
+
+                {canUpdate('announcements') && announcement.status !== 'ARCHIVED' && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => openEditAnnouncement(announcement)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-[#12324D]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </button>
+                    {announcement.status !== 'PUBLISHED' && (
+                      <button
+                        type="button"
+                        disabled={annActionId === announcement.id}
+                        onClick={() => runAnnouncementAction(announcement.id, 'publish')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 disabled:opacity-60"
+                      >
+                        {annActionId === announcement.id ? 'Working...' : 'Publish'}
+                      </button>
+                    )}
+                    {announcement.status !== 'PUBLISHED' && (
+                      <button
+                        type="button"
+                        disabled={annActionId === announcement.id}
+                        onClick={() => runAnnouncementAction(announcement.id, 'schedule')}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-[#12324D] disabled:opacity-60"
+                      >
+                        <CalendarDays className="h-3.5 w-3.5" /> Schedule
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={annActionId === announcement.id}
+                      onClick={() => runAnnouncementAction(announcement.id, 'archive')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 disabled:opacity-60"
+                    >
+                      <Archive className="h-3.5 w-3.5" /> Archive
+                    </button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+
+        <Modal
+          open={annOpen}
+          onClose={() => {
+            if (annSaving) return;
+            setAnnOpen(false);
+            setAnnEditingId(null);
+            setAnnForm(emptyAnnouncementForm());
+          }}
+          title={annEditingId ? 'Edit Announcement' : 'New Announcement'}
+          size="md"
+        >
+          <form onSubmit={submitAnnouncement} className="space-y-4">
             <div>
               <label className="mb-1 block text-xs font-semibold">Title *</label>
-              <input required value={annTitle} onChange={(e) => setAnnTitle(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              <input
+                required
+                value={annForm.title}
+                onChange={(event) => updateForm({ title: event.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Audience *</label>
+                <select
+                  required
+                  value={annForm.audience}
+                  onChange={(event) => updateForm({ audience: event.target.value as Announcement['audience'] })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="all">Everyone</option>
+                  <option value="students">Students</option>
+                  <option value="staff">Staff</option>
+                  <option value="executives">Executives</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Category *</label>
+                <input
+                  required
+                  value={annForm.category}
+                  onChange={(event) => updateForm({ category: event.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Message *</label>
-              <textarea required rows={3} value={annContent} onChange={(e) => setAnnContent(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+              <textarea
+                required
+                rows={4}
+                value={annForm.content}
+                onChange={(event) => updateForm({ content: event.target.value })}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
             </div>
+            <label className="flex items-center gap-2 text-xs font-medium text-[#12324D]">
+              <input
+                type="checkbox"
+                checked={annForm.isPinned}
+                onChange={(event) => updateForm({ isPinned: event.target.checked })}
+                className="h-3.5 w-3.5 accent-[#1166A5]"
+              />
+              Pin to the top of the announcement list
+            </label>
+
+            {!annEditingId && (
+              <>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Status</label>
+                  <select
+                    value={annForm.status}
+                    onChange={(event) =>
+                      updateForm({ status: event.target.value as AnnouncementForm['status'] })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <option value="DRAFT">Save as draft (private)</option>
+                    <option value="PUBLISHED">Publish now</option>
+                    <option value="SCHEDULED">Schedule for later</option>
+                  </select>
+                </div>
+                {annForm.status === 'SCHEDULED' && (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Schedule date and time *</label>
+                    <input
+                      required
+                      type="datetime-local"
+                      value={annForm.scheduledAt}
+                      onChange={(event) => updateForm({ scheduledAt: event.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setAnnOpen(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">Cancel</button>
-              <button type="submit" disabled={annSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
-                {annSaving ? 'Publishing...' : 'Publish'}
+              <button
+                type="button"
+                onClick={() => {
+                  setAnnOpen(false);
+                  setAnnEditingId(null);
+                  setAnnForm(emptyAnnouncementForm());
+                }}
+                disabled={annSaving}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={annSaving}
+                className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {annSaving
+                  ? 'Saving...'
+                  : annEditingId
+                    ? 'Save Changes'
+                    : annForm.status === 'DRAFT'
+                      ? 'Save Draft'
+                      : annForm.status === 'SCHEDULED'
+                        ? 'Schedule'
+                        : 'Publish Now'}
               </button>
             </div>
           </form>
@@ -2305,6 +3299,58 @@ export const ProfileWorkspace: React.FC = () => {
             </button>
           </div>
         </form>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-[#1166A5]" />
+            <h3 className="text-sm font-bold text-[#12324D]">Assigned Roles & Workspace Access</h3>
+          </div>
+          <div className="mt-3 space-y-2 text-xs">
+            <div className="flex items-start justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2.5">
+              <div>
+                <p className="font-semibold text-[#12324D]">{roleInfo.label}</p>
+                <p className="mt-0.5 text-[11px] text-[#64748B]">{roleInfo.description}</p>
+              </div>
+              <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${roleInfo.badgeColor}`}>
+                {roleInfo.shortLabel}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#64748B]">
+              Role code: <strong className="text-[#12324D]">{user.role}</strong> · Base workspace:{' '}
+              <strong className="text-[#12324D]">{roleInfo.basePath}</strong>
+            </p>
+            <p className="text-[11px] text-[#64748B]">
+              Role assignments and permission changes are administered by the System Administrator and recorded in the audit trail.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+          <div className="flex items-center gap-2">
+            <Briefcase className="h-4 w-4 text-[#1166A5]" />
+            <h3 className="text-sm font-bold text-[#12324D]">Institutional Assignment</h3>
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] text-[#64748B]">Organizational Unit</p>
+              <p className="font-semibold text-[#12324D]">{user.orgUnitName || 'Unassigned'}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] text-[#64748B]">Official Title</p>
+              <p className="font-semibold text-[#12324D]">{user.title || 'Not specified'}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] text-[#64748B]">Employee / Student ID</p>
+              <p className="font-semibold text-[#12324D]">{user.employeeOrStudentId || 'Not assigned'}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] text-[#64748B]">Account Status</p>
+              <p className="font-semibold capitalize text-[#12324D]">{user.status}</p>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">

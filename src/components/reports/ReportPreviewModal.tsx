@@ -1,15 +1,32 @@
 import React from 'react';
-import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, Printer } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { PerformanceReport } from '@/types/domain';
+import {
+  EvidenceDocument,
+  PerformanceReport,
+  ReportReviewEntry,
+} from '@/types/domain';
 import { exportToCsv, exportToExcel } from '@/utils/export';
 import huLogo from '@/assets/hu-logo.jpg';
 
 export const ReportPreviewModal: React.FC<{
   report: PerformanceReport | null;
   onClose: () => void;
-}> = ({ report, onClose }) => {
+  evidence?: EvidenceDocument[];
+  reviewHistory?: ReportReviewEntry[];
+  canDownloadPdf?: boolean;
+  downloadingPdf?: boolean;
+  onDownloadPdf?: () => void;
+}> = ({
+  report,
+  onClose,
+  evidence = [],
+  reviewHistory = [],
+  canDownloadPdf = false,
+  downloadingPdf = false,
+  onDownloadPdf,
+}) => {
   if (!report) return null;
 
   const exportRows = [
@@ -24,10 +41,30 @@ export const ReportPreviewModal: React.FC<{
       ActualAchievement: report.actualAchievement,
       AchievementPercent: `${report.achievementPercent}%`,
       Status: report.status,
+      Version: report.version,
       SubmittedBy: report.submittedBy,
+      SubmittedAt: report.submittedAt,
       ReviewedBy: report.reviewedBy || 'Pending',
+      ReviewedAt: report.reviewedAt || '',
+      ReviewerComment: report.reviewerComment || '',
+      EvidenceCount: evidence.length,
     },
   ];
+
+  const timeline: ReportReviewEntry[] =
+    reviewHistory.length > 0
+      ? reviewHistory
+      : report.reviewedBy || report.reviewerComment
+        ? [
+            {
+              id: `${report.id}-current-review`,
+              decision: report.status,
+              comment: report.reviewerComment,
+              reviewerName: report.reviewedBy || 'Reviewer',
+              reviewedAt: report.reviewedAt || report.submittedAt,
+            },
+          ]
+        : [];
 
   return (
     <Modal
@@ -40,13 +77,32 @@ export const ReportPreviewModal: React.FC<{
       <div className="space-y-6">
         {/* Action bar */}
         <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={report.status} />
             <span className="text-xs text-[#64748B]">
               Submitted by <strong className="text-[#12324D]">{report.submittedBy}</strong>
             </span>
+            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#64748B] ring-1 ring-slate-200">
+              v{report.version}
+            </span>
+            {report.status === 'returned' && (
+              <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200">
+                Correction required before resubmission
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
+            {onDownloadPdf && canDownloadPdf && (
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={onDownloadPdf}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A36A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                {downloadingPdf ? 'Preparing PDF...' : 'Download PDF'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => window.print()}
@@ -99,6 +155,7 @@ export const ReportPreviewModal: React.FC<{
               <p>
                 Report Code: <strong className="text-[#12324D]">{report.code}</strong>
               </p>
+              <p>Version: {report.version}</p>
               <p>Generated: {new Date().toISOString().slice(0, 10)}</p>
             </div>
           </div>
@@ -151,7 +208,68 @@ export const ReportPreviewModal: React.FC<{
               </h5>
               <p className="mt-1 rounded-xl bg-slate-50 p-3">{report.narrativeSummary}</p>
             </div>
-            {report.reviewerComment && (
+
+            {/* Supporting Evidence */}
+            <div>
+              <h5 className="font-bold uppercase tracking-wider text-[#64748B]">
+                Supporting Evidence ({evidence.length})
+              </h5>
+              {evidence.length === 0 ? (
+                <p className="mt-1 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-3 text-[#64748B]">
+                  No supporting evidence documents are attached to this report.
+                </p>
+              ) : (
+                <ul className="mt-1 space-y-1.5">
+                  {evidence.map((ev) => (
+                    <li
+                      key={ev.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                    >
+                      <div>
+                        <p className="font-semibold text-[#12324D]">{ev.title}</p>
+                        <p className="text-[11px] text-[#64748B]">
+                          {ev.fileName} · {(ev.fileSizeKb / 1024).toFixed(2)} MB · Uploaded {ev.uploadedAt} by {ev.uploadedBy}
+                        </p>
+                        {ev.notes && <p className="text-[11px] text-[#64748B]">{ev.notes}</p>}
+                      </div>
+                      <StatusBadge status={ev.verificationStatus} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* Review history */}
+            {timeline.length > 0 && (
+              <div>
+                <h5 className="font-bold uppercase tracking-wider text-[#64748B]">
+                  Review & Decision History
+                </h5>
+                <ul className="mt-1 space-y-2">
+                  {timeline.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#12324D]">{entry.reviewerName}</span>
+                        <div className="flex items-center gap-2">
+                          <StatusBadge status={entry.decision} />
+                          <span className="text-[11px] text-[#64748B]">
+                            {entry.reviewedAt ? new Date(entry.reviewedAt).toLocaleString() : ''}
+                          </span>
+                        </div>
+                      </div>
+                      {entry.comment && (
+                        <p className="mt-1.5 text-[#12324D]">{entry.comment}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {report.reviewerComment && timeline.length === 0 && (
               <div>
                 <h5 className="font-bold uppercase tracking-wider text-[#DC4652]">
                   Reviewer Remarks
@@ -163,15 +281,32 @@ export const ReportPreviewModal: React.FC<{
             )}
           </div>
 
-          <div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-200 pt-4 text-xs text-[#64748B]">
+          <div className="mt-6 grid grid-cols-1 gap-4 border-t border-slate-200 pt-4 text-xs text-[#64748B] sm:grid-cols-3">
             <div>
               <p>Prepared / Submitted By:</p>
               <p className="font-bold text-[#12324D]">{report.submittedBy}</p>
+              <p className="text-[11px]">
+                {report.submittedAt ? new Date(report.submittedAt).toLocaleString() : ''}
+              </p>
             </div>
             <div>
               <p>Reviewed / Approved By:</p>
               <p className="font-bold text-[#12324D]">
                 {report.reviewedBy || 'Awaiting Authorized Review'}
+              </p>
+              <p className="text-[11px]">
+                {report.reviewedAt ? new Date(report.reviewedAt).toLocaleString() : ''}
+              </p>
+            </div>
+            <div>
+              <p>Document Version:</p>
+              <p className="font-bold text-[#12324D]">v{report.version}</p>
+              <p className="text-[11px]">
+                {report.status === 'approved'
+                  ? 'Finalized approved record'
+                  : report.status === 'returned'
+                    ? 'Returned for correction & resubmission'
+                    : 'Working version'}
               </p>
             </div>
           </div>

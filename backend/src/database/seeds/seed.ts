@@ -83,12 +83,13 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'notifications:view', 'notifications:update',
   ],
   [CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT]: [
-    'strategic_plans:view', 'strategic_plans:approve', 'strategic_plans:export',
-    'objectives:view', 'action_plans:view', 'kpis:view', 'kpis:export',
-    'reports:view', 'reports:approve', 'reports:export',
+    'strategic_plans:view', 'strategic_plans:review', 'strategic_plans:approve', 'strategic_plans:export',
+    'pillars:view', 'objectives:view', 'action_plans:view', 'kpis:view', 'kpis:export',
+    'reports:view', 'reports:review', 'reports:approve', 'reports:export',
     'org_units:view', 'donor_projects:view', 'donor_projects:export',
-    'decision_support:view', 'decision_support:create', 'decision_support:approve',
-    'announcements:view', 'announcements:create', 'notifications:view',
+    'decision_support:view', 'decision_support:create', 'decision_support:update', 'decision_support:approve', 'decision_support:export',
+    'announcements:view', 'announcements:create', 'announcements:update',
+    'notifications:view', 'notifications:update',
   ],
   [CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE]: [
     'strategic_plans:view', 'strategic_plans:create', 'strategic_plans:update', 'strategic_plans:submit', 'strategic_plans:approve', 'strategic_plans:export',
@@ -664,6 +665,9 @@ async function runSeed() {
           isAiAssisted: true,
           assignedUnitId: ictUnit.id,
           status: 'PENDING_REVIEW',
+          meetingReference: 'Senate Executive Committee — 12 Dec 2026',
+          assignedAction: 'Deliver HRIS and IFMIS API connector sprint',
+          dueDate: '2027-02-15',
         }));
 
         const survey = await em.save(em.create(SurveyEntity, {
@@ -699,6 +703,10 @@ async function runSeed() {
           content: 'Submit verified Q2 accomplishment reports before Jan 10, 2027.',
           publishedById: userByRole.get(CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE)!.id,
           isPinned: true,
+          status: 'PUBLISHED',
+          createdAt: new Date(),
+          publishedAt: new Date(),
+          scheduledAt: null,
         }));
 
         await em.save(em.create(NotificationEntity, {

@@ -109,6 +109,48 @@ export class HttpClient {
     return json as T;
   }
 
+  async getBlob(path: string, params?: RequestOptions['params']): Promise<Blob> {
+    if (!this.baseUrl && ENV.USE_MOCK_API) {
+      throw {
+        status: 503,
+        message: 'Backend API URL (VITE_API_BASE_URL) is not configured.',
+        code: 'API_NOT_CONFIGURED',
+      } satisfies ApiError;
+    }
+    const token = getStoredToken();
+    const response = await fetch(this.buildUrl(path, params), {
+      method: 'GET',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+    if (response.status === 401) {
+      onUnauthorizedCallback?.();
+      throw {
+        status: 401,
+        message: 'Session expired. Please sign in again.',
+        code: 'SESSION_EXPIRED',
+      } satisfies ApiError;
+    }
+
+    if (!response.ok) {
+      let errorMessage = `Request failed with status ${response.status}`;
+      try {
+        const errPayload = (await response.json()) as { message?: string; error?: string };
+        errorMessage = errPayload.message || errPayload.error || errorMessage;
+      } catch {
+        // Use HTTP status message fallback
+      }
+      throw {
+        status: response.status,
+        message: errorMessage,
+      } satisfies ApiError;
+    }
+
+    return response.blob();
+  }
+
   get<T>(path: string, params?: RequestOptions['params']) {
     return this.request<T>(path, { method: 'GET', params });
   }

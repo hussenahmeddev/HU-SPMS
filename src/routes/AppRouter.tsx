@@ -22,6 +22,7 @@ import {
   SpdoDashboard,
   StudentDashboard,
 } from '@/pages/dashboards/AllActorDashboards';
+import { RiskAlertsWorkspace } from '@/pages/dashboards/RiskAlertsWorkspace';
 import {
   OrgStructureWorkspace,
   ReportingCyclesWorkspace,
@@ -45,13 +46,13 @@ import {
 } from '@/pages/modules/ReportingModules';
 import {
   AuditWorkspace,
-  DecisionSupportWorkspace,
   DonorProjectsWorkspace,
   IntegrationsWorkspace,
   NotificationsWorkspace,
   ProfileWorkspace,
   StudentEngagementWorkspace,
 } from '@/pages/modules/DonorAuditDecisionModules';
+import { DecisionSupportWorkspace } from '@/pages/dashboards/DecisionSupportWorkspace';
 
 const HomeRedirect: React.FC = () => {
   const { isAuthenticated, getHomePath } = useAuth();
@@ -127,7 +128,7 @@ export const AppRouter: React.FC = () => {
       <Route element={<ProtectedRoute allowedRoles={['PRESIDENT']} />}>
         <Route path="/executive" element={<PortalShell />}>
           <Route index element={<ExecutiveDashboard />} />
-          <Route path="strategic-plan" element={<StrategicPlansWorkspace filterStatus="published" />} />
+          <Route path="strategic-plan" element={<StrategicPlansWorkspace filterStatus="all" />} />
           <Route path="pillars" element={<PillarsWorkspace />} />
           <Route path="objectives" element={<ObjectivesWorkspace />} />
           <Route path="priorities" element={<StrategicPlansWorkspace filterStatus="priorities" />} />
@@ -147,6 +148,7 @@ export const AppRouter: React.FC = () => {
           <Route path="donor/progress" element={<DonorProjectsWorkspace mode="physical" />} />
           <Route path="donor/budget" element={<DonorProjectsWorkspace mode="budget" />} />
           <Route path="donor/risks" element={<DonorProjectsWorkspace mode="risks" />} />
+          <Route path="risks" element={<RiskAlertsWorkspace />} />
           <Route path="decision/insights" element={<DecisionSupportWorkspace mode="insights" />} />
           <Route path="decision/trends" element={<DecisionSupportWorkspace mode="trends" />} />
           <Route path="decision/ai-summaries" element={<DecisionSupportWorkspace mode="ai-summaries" />} />

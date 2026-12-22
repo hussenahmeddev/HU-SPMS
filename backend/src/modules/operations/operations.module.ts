@@ -37,6 +37,7 @@ import {
   VerificationStatus,
 } from '../../common/enums/domain.enums';
 import { AuditTrailService } from '../../common/utilities/audit-trail.service';
+import { filterAnnouncementsForUser } from '../../common/utilities/announcement-access';
 import { LoginHistoryEntity } from '../../database/entities/identity.entities';
 import {
   AnnouncementEntity,
@@ -109,6 +110,49 @@ export class CreateCorrectiveActionDto {
   @IsString() title: string;
   @IsString() assignedToName: string;
   @IsString() dueDate: string;
+}
+
+export class CreateDecisionDto {
+  @IsString() title: string;
+  @IsString() category: string;
+  @IsString() summary: string;
+  @IsString() recommendation: string;
+  @IsString() assignedUnitId: string;
+  @IsOptional() @IsBoolean() isAiAssisted?: boolean;
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsString() meetingReference?: string;
+  @IsOptional() @IsString() assignedAction?: string;
+  @IsOptional() @IsString() dueDate?: string;
+}
+
+export class RecordDecisionDto {
+  @IsString() status: string;
+  @IsString() decisionNote: string;
+  @IsOptional() @IsString() meetingReference?: string;
+  @IsOptional() @IsString() assignedAction?: string;
+  @IsOptional() @IsString() dueDate?: string;
+}
+
+export class CreateAnnouncementDto {
+  @IsString() title: string;
+  @IsOptional() @IsString() audience?: string;
+  @IsString() category: string;
+  @IsString() content: string;
+  @IsOptional() @IsBoolean() isPinned?: boolean;
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsString() scheduledAt?: string;
+}
+
+export class UpdateAnnouncementDto {
+  @IsString() title: string;
+  @IsOptional() @IsString() audience?: string;
+  @IsString() category: string;
+  @IsString() content: string;
+  @IsOptional() @IsBoolean() isPinned?: boolean;
+}
+
+export class AnnouncementActionDto {
+  @IsOptional() @IsString() scheduledAt?: string;
 }
 
 @Injectable()
@@ -579,14 +623,108 @@ export class OperationsService {
     return this.decRepo.find({ order: { createdAt: 'DESC' } });
   }
 
-  async recordDecision(id: string, status: string, decisionNote: string, actor: AuthenticatedUser) {
+  private normalizeOptionalDueDate(value?: string): string | null {
+    const dueDate = value?.trim() || null;
+    if (!dueDate) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dueDate);
+    if (!match) throw new BadRequestException('Due date must use ISO format YYYY-MM-DD.');
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      throw new BadRequestException('Due date must be a valid calendar date (YYYY-MM-DD).');
+    }
+    return dueDate;
+  }
+
+  async recordDecision(id: string, dto: RecordDecisionDto, actor: AuthenticatedUser) {
     const dec = await this.decRepo.findOne({ where: { id } });
     if (!dec) throw new NotFoundException('Decision brief not found');
+    const status = (dto.status || '').trim().toUpperCase();
+    if (!['DECIDED', 'IN_EXECUTION', 'CLOSED'].includes(status)) {
+      throw new BadRequestException('Decision status must be DECIDED, IN_EXECUTION or CLOSED.');
+    }
+    const note = (dto.decisionNote || '').trim();
+    if (!note) throw new BadRequestException('Decision rationale / comment is required.');
+    const dueDate = this.normalizeOptionalDueDate(dto.dueDate);
     dec.status = status;
-    dec.decisionNote = decisionNote;
+    dec.decisionNote = note;
     dec.decidedById = actor.userId;
     dec.decidedAt = new Date();
-    return this.decRepo.save(dec);
+    if (dto.meetingReference !== undefined) dec.meetingReference = dto.meetingReference.trim() || null;
+    if (dto.assignedAction !== undefined) dec.assignedAction = dto.assignedAction.trim() || null;
+    if (dto.dueDate !== undefined) dec.dueDate = dueDate;
+    const saved = await this.decRepo.save(dec);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'DECISION_RECORDED',
+      resourceType: 'DecisionRecord',
+      resourceId: dec.id,
+      summary: `Decision ${dec.id} set to ${status} by ${actor.fullName}.`,
+    });
+    return saved;
+  }
+
+  async createDecision(body: CreateDecisionDto, actor: AuthenticatedUser) {
+    const title = body.title.trim();
+    const summary = body.summary.trim();
+    const recommendation = body.recommendation.trim();
+    if (!title) throw new BadRequestException('Decision title is required.');
+    if (!summary) throw new BadRequestException('Decision summary / verified evidence is required.');
+    if (!recommendation) throw new BadRequestException('Recommended action is required.');
+    if (!body.assignedUnitId) throw new BadRequestException('Responsible organizational unit is required.');
+    const dueDate = this.normalizeOptionalDueDate(body.dueDate);
+
+    const saved = await this.decRepo.save(
+      this.decRepo.create({
+        id: uuid(),
+        title,
+        category: body.category || 'RISK_MITIGATION',
+        summary,
+        recommendation,
+        isAiAssisted: Boolean(body.isAiAssisted),
+        assignedUnitId: body.assignedUnitId,
+        status: (body.status || 'PENDING_REVIEW').toUpperCase(),
+        meetingReference: body.meetingReference?.trim() || null,
+        assignedAction: body.assignedAction?.trim() || null,
+        dueDate,
+      })
+    );
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'DECISION_CREATED',
+      resourceType: 'DecisionRecord',
+      resourceId: saved.id,
+      summary: `Executive decision brief "${title}" created and assigned to ${body.assignedUnitId}.`,
+    });
+    return saved;
+  }
+
+  async commentDecision(id: string, comment: string, actor: AuthenticatedUser) {
+    const dec = await this.decRepo.findOne({ where: { id } });
+    if (!dec) throw new NotFoundException('Decision brief not found');
+    const trimmed = comment.trim();
+    if (!trimmed) throw new BadRequestException('Comment cannot be empty.');
+    const timestamp = new Date().toISOString();
+    const prefix = dec.decisionNote ? `${dec.decisionNote}\n\n` : '';
+    dec.decisionNote = `${prefix}[${timestamp}] ${actor.fullName}: ${trimmed}`;
+    const saved = await this.decRepo.save(dec);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'DECISION_COMMENT_ADDED',
+      resourceType: 'DecisionRecord',
+      resourceId: dec.id,
+      summary: `Comment added to decision ${dec.id}.`,
+    });
+    return saved;
   }
 
   // Student Engagement & Notifications
@@ -635,25 +773,167 @@ export class OperationsService {
     return this.sugRepo.save(sug);
   }
 
-  listAnnouncements() {
-    return this.annRepo.find({ order: { publishedAt: 'DESC' } });
+  listAnnouncements(actor: AuthenticatedUser) {
+    return this.annRepo.find({ order: { createdAt: 'DESC' } }).then((announcements) =>
+      filterAnnouncementsForUser(announcements, actor),
+    );
+  }
+
+  private async announcementAudienceRoles(audience: string): Promise<CoreActorRole[]> {
+    const normalized = (audience || 'ALL').toUpperCase();
+    if (normalized === 'STUDENTS') return [CoreActorRole.STUDENT];
+    if (normalized === 'EXECUTIVES') {
+      return [
+        CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT,
+        CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE,
+        CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD,
+        CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+      ];
+    }
+    if (normalized === 'STAFF') {
+      return [
+        CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT,
+        CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE,
+        CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD,
+        CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+        CoreActorRole.DONOR_PROJECT_COORDINATOR,
+        CoreActorRole.INTERNAL_AUDITOR_EVALUATOR,
+      ];
+    }
+    return Object.values(CoreActorRole);
+  }
+
+  private async notifyAnnouncementAudience(
+    announcement: AnnouncementEntity,
+    action: 'PUBLISHED' | 'SCHEDULED',
+  ) {
+    const roles = await this.announcementAudienceRoles(announcement.audience);
+    const title =
+      announcement.title.length > 180 ? `${announcement.title.slice(0, 177)}...` : announcement.title;
+    const message =
+      action === 'SCHEDULED'
+        ? `“${announcement.title}” is scheduled for ${new Date(announcement.scheduledAt || Date.now()).toLocaleString()}.`
+        : `“${announcement.title}” has been published.`;
+    const linkPath =
+      announcement.audience === 'STUDENTS' ? '/student/announcements' : '/executive/announcements';
+
+    await Promise.all(
+      roles.map((role) =>
+        this.notifRepo.save(
+          this.notifRepo.create({
+            id: uuid(),
+            targetRole: role,
+            title,
+            message,
+            type: 'INFO',
+            linkPath,
+            isRead: false,
+          }),
+        ),
+      ),
+    );
   }
 
   async createAnnouncement(
-    body: { title: string; audience?: string; category: string; content: string; isPinned?: boolean },
-    actor: AuthenticatedUser
+    body: CreateAnnouncementDto,
+    actor: AuthenticatedUser,
   ) {
+    const status = ((body.status || 'PUBLISHED') as string).toUpperCase();
+    if (!['DRAFT', 'PUBLISHED', 'SCHEDULED'].includes(status)) {
+      throw new BadRequestException('Invalid announcement status.');
+    }
+    if (!body.title.trim()) throw new BadRequestException('Announcement title is required.');
+    if (!body.category.trim()) throw new BadRequestException('Announcement category is required.');
+    if (!body.content.trim()) throw new BadRequestException('Announcement content is required.');
+
+    const scheduledAt = body.scheduledAt ? new Date(body.scheduledAt) : null;
+    if (status === 'SCHEDULED' && (!scheduledAt || Number.isNaN(scheduledAt.getTime()))) {
+      throw new BadRequestException('A valid scheduled date is required.');
+    }
+    if (status === 'SCHEDULED' && scheduledAt!.getTime() <= Date.now()) {
+      throw new BadRequestException('Scheduled date must be in the future.');
+    }
+
     const saved = await this.annRepo.save(
       this.annRepo.create({
         id: uuid(),
-        title: body.title,
+        title: body.title.trim(),
         audience: (body.audience || 'ALL').toUpperCase(),
-        category: body.category,
-        content: body.content,
+        category: body.category.trim(),
+        content: body.content.trim(),
         publishedById: actor.userId,
         isPinned: Boolean(body.isPinned),
-      })
+        status,
+        createdAt: new Date(),
+        publishedAt: status === 'PUBLISHED' ? new Date() : null,
+        scheduledAt: status === 'SCHEDULED' ? scheduledAt : null,
+      }),
     );
+
+    const action =
+      status === 'DRAFT'
+        ? 'ANNOUNCEMENT_CREATED'
+        : status === 'SCHEDULED'
+          ? 'ANNOUNCEMENT_SCHEDULED'
+          : 'ANNOUNCEMENT_PUBLISHED';
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action,
+      resourceType: 'Announcement',
+      resourceId: saved.id,
+      summary: `${status === 'DRAFT' ? 'Created' : status === 'SCHEDULED' ? 'Scheduled' : 'Published'} announcement ${saved.title}.`,
+    });
+    if (status !== 'DRAFT') {
+      await this.notifyAnnouncementAudience(saved, status === 'SCHEDULED' ? 'SCHEDULED' : 'PUBLISHED');
+    }
+    return saved;
+  }
+
+  async updateAnnouncement(
+    id: string,
+    body: UpdateAnnouncementDto,
+    actor: AuthenticatedUser,
+  ) {
+    const announcement = await this.annRepo.findOne({ where: { id } });
+    if (!announcement) throw new NotFoundException('Announcement not found');
+    if (announcement.status === 'ARCHIVED') {
+      throw new BadRequestException('Archived announcements cannot be edited.');
+    }
+    if (!body.title.trim()) throw new BadRequestException('Announcement title is required.');
+    if (!body.category.trim()) throw new BadRequestException('Announcement category is required.');
+    if (!body.content.trim()) throw new BadRequestException('Announcement content is required.');
+
+    announcement.title = body.title.trim();
+    announcement.audience = (body.audience || announcement.audience || 'ALL').toUpperCase();
+    announcement.category = body.category.trim();
+    announcement.content = body.content.trim();
+    if (body.isPinned !== undefined) announcement.isPinned = Boolean(body.isPinned);
+
+    const saved = await this.annRepo.save(announcement);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'ANNOUNCEMENT_UPDATED',
+      resourceType: 'Announcement',
+      resourceId: saved.id,
+      summary: `Updated announcement ${saved.title}.`,
+    });
+    return saved;
+  }
+
+  async publishAnnouncement(id: string, actor: AuthenticatedUser) {
+    const announcement = await this.annRepo.findOne({ where: { id } });
+    if (!announcement) throw new NotFoundException('Announcement not found');
+    if (announcement.status === 'ARCHIVED') {
+      throw new BadRequestException('Archived announcements cannot be published.');
+    }
+    if (announcement.status === 'PUBLISHED' && !announcement.scheduledAt) return announcement;
+
+    announcement.status = 'PUBLISHED';
+    announcement.publishedAt = new Date();
+    announcement.scheduledAt = null;
+    const saved = await this.annRepo.save(announcement);
     await this.auditTrail.log({
       userId: actor.userId,
       actorName: actor.fullName,
@@ -661,6 +941,57 @@ export class OperationsService {
       resourceType: 'Announcement',
       resourceId: saved.id,
       summary: `Published announcement ${saved.title}.`,
+    });
+    await this.notifyAnnouncementAudience(saved, 'PUBLISHED');
+    return saved;
+  }
+
+  async scheduleAnnouncement(
+    id: string,
+    body: AnnouncementActionDto,
+    actor: AuthenticatedUser,
+  ) {
+    if (!body.scheduledAt) throw new BadRequestException('Scheduled date is required.');
+    const scheduledAt = new Date(body.scheduledAt);
+    if (Number.isNaN(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+      throw new BadRequestException('Scheduled date must be in the future.');
+    }
+    const announcement = await this.annRepo.findOne({ where: { id } });
+    if (!announcement) throw new NotFoundException('Announcement not found');
+    if (announcement.status === 'ARCHIVED') {
+      throw new BadRequestException('Archived announcements cannot be scheduled.');
+    }
+
+    announcement.status = 'SCHEDULED';
+    announcement.scheduledAt = scheduledAt;
+    announcement.publishedAt = null;
+    const saved = await this.annRepo.save(announcement);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'ANNOUNCEMENT_SCHEDULED',
+      resourceType: 'Announcement',
+      resourceId: saved.id,
+      summary: `Scheduled announcement ${saved.title} for ${scheduledAt.toISOString()}.`,
+    });
+    await this.notifyAnnouncementAudience(saved, 'SCHEDULED');
+    return saved;
+  }
+
+  async archiveAnnouncement(id: string, actor: AuthenticatedUser) {
+    const announcement = await this.annRepo.findOne({ where: { id } });
+    if (!announcement) throw new NotFoundException('Announcement not found');
+    if (announcement.status === 'ARCHIVED') return announcement;
+
+    announcement.status = 'ARCHIVED';
+    const saved = await this.annRepo.save(announcement);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'ANNOUNCEMENT_ARCHIVED',
+      resourceType: 'Announcement',
+      resourceId: saved.id,
+      summary: `Archived announcement ${saved.title}.`,
     });
     return saved;
   }
@@ -939,14 +1270,33 @@ export class OperationsController {
     return this.service.listDecisions();
   }
 
+  @Post('decision-support/decisions')
+  @RequirePermissions({ resource: 'decision_support', action: 'create' })
+  createDecision(
+    @Body() body: CreateDecisionDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.createDecision(body, user);
+  }
+
   @Post('decision-support/decisions/:id')
   @RequirePermissions({ resource: 'decision_support', action: 'approve' })
   recordDecision(
     @Param('id') id: string,
-    @Body() body: { status: string; decisionNote: string },
+    @Body() body: RecordDecisionDto,
     @CurrentUser() user: AuthenticatedUser
   ) {
-    return this.service.recordDecision(id, body.status, body.decisionNote, user);
+    return this.service.recordDecision(id, body, user);
+  }
+
+  @Patch('decision-support/decisions/:id')
+  @RequirePermissions({ resource: 'decision_support', action: 'update' })
+  commentDecision(
+    @Param('id') id: string,
+    @Body() body: { comment: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.commentDecision(id, body.comment, user);
   }
 
   @Get('surveys')
@@ -989,17 +1339,49 @@ export class OperationsController {
   }
 
   @Get('announcements')
-  listAnnouncements() {
-    return this.service.listAnnouncements();
+  listAnnouncements(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listAnnouncements(user);
   }
 
   @Post('announcements')
   @RequirePermissions({ resource: 'announcements', action: 'create' })
   createAnnouncement(
-    @Body() body: { title: string; audience?: string; category: string; content: string; isPinned?: boolean },
+    @Body() body: CreateAnnouncementDto,
     @CurrentUser() user: AuthenticatedUser
   ) {
     return this.service.createAnnouncement(body, user);
+  }
+
+  @Patch('announcements/:id')
+  @RequirePermissions({ resource: 'announcements', action: 'update' })
+  updateAnnouncement(
+    @Param('id') id: string,
+    @Body() body: UpdateAnnouncementDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.updateAnnouncement(id, body, user);
+  }
+
+  @Post('announcements/:id/publish')
+  @RequirePermissions({ resource: 'announcements', action: 'update' })
+  publishAnnouncement(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.publishAnnouncement(id, user);
+  }
+
+  @Post('announcements/:id/schedule')
+  @RequirePermissions({ resource: 'announcements', action: 'update' })
+  scheduleAnnouncement(
+    @Param('id') id: string,
+    @Body() body: AnnouncementActionDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.scheduleAnnouncement(id, body, user);
+  }
+
+  @Post('announcements/:id/archive')
+  @RequirePermissions({ resource: 'announcements', action: 'update' })
+  archiveAnnouncement(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.archiveAnnouncement(id, user);
   }
 
   @Get('notifications')

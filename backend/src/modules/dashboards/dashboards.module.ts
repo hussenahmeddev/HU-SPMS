@@ -3,10 +3,12 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AuthenticatedUser, CurrentUser, Roles } from '../../common/decorators/auth.decorators';
+import { filterAnnouncementsForUser } from '../../common/utilities/announcement-access';
 import {
   AccountStatus,
   CoreActorRole,
   FindingStatus,
+  OrgUnitType,
   ReportStatus,
   StrategicPlanStatus,
   VerificationStatus,
@@ -193,6 +195,448 @@ export class DashboardsService {
     };
   }
 
+  async getExecutiveAnalytics() {
+    const [
+      kpis,
+      objectives,
+      pillars,
+      plans,
+      actionPlans,
+      reports,
+      projects,
+      donors,
+      decisions,
+      orgUnits,
+      measurements,
+    ] = await Promise.all([
+      this.kpiRepo.find(),
+      this.objRepo.find(),
+      this.pillarRepo.find(),
+      this.planRepo.find(),
+      this.apRepo.find(),
+      this.reportRepo.find(),
+      this.projRepo.find(),
+      this.donorRepo.find(),
+      this.decRepo.find({ order: { createdAt: 'DESC' } }),
+      this.orgRepo.find(),
+      this.measRepo.find({ order: { recordedAt: 'DESC' }, take: 500 }),
+    ]);
+
+    const num = (value: unknown): number => Number(value || 0);
+    const avg = (values: number[]): number =>
+      values.length ? Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(2)) : 0;
+    const round1 = (value: number): number => Number(value.toFixed(1));
+    const groupBy = <T,>(items: T[], key: (item: T) => string): Map<string, T[]> => {
+      const map = new Map<string, T[]>();
+      for (const item of items) {
+        const k = key(item);
+        map.set(k, [...(map.get(k) || []), item]);
+      }
+      return map;
+    };
+
+    const kpisByObjective = groupBy(kpis, (k) => String(k.objectiveId));
+    const reportsByUnit = groupBy(reports, (r) => String(r.orgUnitId));
+    const plansByObjective = groupBy(actionPlans, (p) => String(p.objectiveId));
+    const plansByUnit = groupBy(actionPlans, (p) => String(p.orgUnitId));
+
+    const childrenByParent = new Map<string, string[]>();
+    for (const unit of orgUnits) {
+      if (unit.parentId) childrenByParent.set(unit.parentId, [...(childrenByParent.get(unit.parentId) || []), unit.id]);
+    }
+    const unitAndDescendants = (rootId: string): Set<string> => {
+      const ids = new Set<string>([rootId]);
+      const queue = [rootId];
+      while (queue.length) {
+        const current = queue.pop() as string;
+        for (const child of childrenByParent.get(current) || []) {
+          if (!ids.has(child)) {
+            ids.add(child);
+            queue.push(child);
+          }
+        }
+      }
+      return ids;
+    };
+
+    const objectiveAchievement = (objectiveId: string): number => {
+      const related = kpisByObjective.get(objectiveId) || [];
+      return related.length ? avg(related.map((k) => num(k.achievementPercent))) : 0;
+    };
+
+    const enrichedObjectives = objectives.map((objective) => {
+      const relatedKpis = kpisByObjective.get(String(objective.id)) || [];
+      const relatedPlans = plansByObjective.get(String(objective.id)) || [];
+      const achievement = objectiveAchievement(String(objective.id));
+      let status = '';
+      if (relatedKpis.length === 0) status = 'delayed';
+      else if (achievement >= 100) status = 'completed';
+      else if (achievement >= 85) status = 'on_track';
+      else if (achievement >= 70) status = 'at_risk';
+      else status = 'delayed';
+      return {
+        ...objective,
+        achievementPercent: achievement,
+        kpiCount: relatedKpis.length,
+        actionPlanCount: relatedPlans.length,
+        status,
+      };
+    });
+
+    const objectivesByPillar = groupBy(enrichedObjectives, (o) => String(o.pillarId));
+    const enrichedPillars = pillars.map((pillar) => {
+      const related = objectivesByPillar.get(String(pillar.id)) || [];
+      const achievement = related.length ? avg(related.map((o) => num(o.achievementPercent))) : 0;
+      return {
+        ...pillar,
+        achievementPercent: achievement,
+        objectiveCount: related.length,
+        kpiCount: related.reduce((sum, o) => sum + num(o.kpiCount), 0),
+        status: achievement >= 85 ? 'on_track' : achievement >= 70 ? 'at_risk' : 'delayed',
+      };
+    });
+
+    const orgUnitName = (unitId: string): string =>
+      orgUnits.find((u) => u.id === unitId)?.name || 'Haramaya University';
+
+    const orgPerformance = (unitId: string): number => {
+      const relatedUnitIds = unitAndDescendants(unitId);
+      const unitKpis = kpis.filter((k) => relatedUnitIds.has(k.orgUnitId));
+      if (unitKpis.length) return avg(unitKpis.map((k) => num(k.achievementPercent)));
+      const unitReports = (reportsByUnit.get(unitId) || []).filter((r) => r.status === ReportStatus.APPROVED);
+      if (unitReports.length) return avg(unitReports.map((r) => num(r.achievementPercent)));
+      return 0;
+    };
+
+    const orgDetails = (unitId: string) => {
+      const relatedUnitIds = unitAndDescendants(unitId);
+      const unitKpis = kpis.filter((k) => relatedUnitIds.has(k.orgUnitId));
+      const unitReports = reports.filter((r) => relatedUnitIds.has(r.orgUnitId));
+      const unitPlans = actionPlans.filter((p) => relatedUnitIds.has(p.orgUnitId));
+      const approvedReports = unitReports.filter((r) => r.status === ReportStatus.APPROVED);
+      return {
+        performanceScore: round1(orgPerformance(unitId)),
+        kpiCount: unitKpis.length,
+        reportCount: unitReports.length,
+        approvedReportCount: approvedReports.length,
+        actionPlanCount: unitPlans.length,
+        actionPlanProgress: unitPlans.length ? avg(unitPlans.map((p) => num(p.progressPercent))) : 0,
+      };
+    };
+
+    const colleges = orgUnits
+      .filter((u) => u.type === OrgUnitType.COLLEGE)
+      .map((u) => ({ id: u.id, code: u.code, name: u.name, type: u.type, headName: u.headName, ...orgDetails(u.id) }));
+    const directorates = orgUnits
+      .filter((u) => u.type === OrgUnitType.DIRECTORATE)
+      .map((u) => ({ id: u.id, code: u.code, name: u.name, type: u.type, headName: u.headName, ...orgDetails(u.id) }));
+    const departments = orgUnits
+      .filter((u) => u.type === OrgUnitType.DEPARTMENT)
+      .map((u) => ({ id: u.id, code: u.code, name: u.name, type: u.type, headName: u.headName, ...orgDetails(u.id) }));
+
+    const totalApprovedBudget = projects.reduce((sum, p) => sum + num(p.approvedBudgetEtb), 0);
+    const totalExpenditure = projects.reduce((sum, p) => sum + num(p.expenditureEtb), 0);
+    const budgetUtilization = totalApprovedBudget ? round1((totalExpenditure / totalApprovedBudget) * 100) : 0;
+
+    const donorProjects = projects.map((project) => {
+      const donor = donors.find((d) => d.id === project.donorId);
+      const approvedBudget = num(project.approvedBudgetEtb);
+      const expenditure = num(project.expenditureEtb);
+      const utilization = approvedBudget ? round1((expenditure / approvedBudget) * 100) : 0;
+      const physicalVariance = num(project.physicalActualPercent) - num(project.physicalTargetPercent);
+      const financialVariance = approvedBudget - expenditure;
+      const riskLevel =
+        project.status === 'SUSPENDED' || expenditure > approvedBudget || physicalVariance < -20
+          ? 'critical'
+          : project.status === 'DELAYED' || utilization > 90 || physicalVariance < 0
+            ? 'high'
+            : 'medium';
+      return {
+        id: project.id,
+        code: project.code,
+        title: project.title,
+        donorId: project.donorId,
+        donorName: donor?.name || 'Partner Donor',
+        orgUnitId: project.orgUnitId,
+        orgUnitName: orgUnits.find((u) => u.id === project.orgUnitId)?.name || 'Haramaya University',
+        coordinatorId: project.coordinatorId,
+        status: project.status,
+        approvedBudgetEtb: approvedBudget,
+        allocatedBudgetEtb: num(project.allocatedBudgetEtb),
+        expenditureEtb: expenditure,
+        budgetUtilizationPercent: utilization,
+        budgetVarianceEtb: financialVariance,
+        physicalTargetPercent: num(project.physicalTargetPercent),
+        physicalActualPercent: num(project.physicalActualPercent),
+        physicalVariancePercent: round1(physicalVariance),
+        milestonesCompleted: project.milestonesCompleted,
+        totalMilestones: project.totalMilestones,
+        startDate: project.startDate,
+        endDate: project.endDate,
+        riskLevel,
+      };
+    });
+
+    const trendsMap = new Map<string, number[]>();
+    for (const measurement of measurements) {
+      const label = String(measurement.periodLabel || 'Unspecified');
+      trendsMap.set(label, [...(trendsMap.get(label) || []), num(measurement.achievementPercent)]);
+    }
+    const annualTrends = Array.from(trendsMap.entries())
+      .map(([period, values]) => ({ period, kpiAchievement: avg(values), measurementCount: values.length }))
+      .sort((a, b) => a.period.localeCompare(b.period));
+    if (annualTrends.length === 0) {
+      annualTrends.push({ period: 'Current', kpiAchievement: avg(kpis.map((k) => num(k.achievementPercent))), measurementCount: kpis.length });
+    }
+
+    const severityRank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+    const alerts: Array<{
+      id: string;
+      type: string;
+      severity: 'critical' | 'high' | 'medium' | 'low';
+      title: string;
+      description: string;
+      entityType: string;
+      entityId: string;
+      orgUnitName: string;
+      value: number | null;
+      threshold: number | null;
+      status: 'open' | 'acknowledged' | 'resolved';
+      createdAt: string;
+    }> = [];
+
+    for (const kpi of kpis) {
+      const achievement = num(kpi.achievementPercent);
+      if (achievement < 80) {
+        alerts.push({
+          id: `kpi-${kpi.id}`,
+          type: 'KPI_DEVIATION',
+          severity: achievement < 60 ? 'critical' : 'high',
+          title: `${kpi.code} missed its institutional target`,
+          description: `${kpi.name} is at ${round1(achievement)}% achievement against a target of ${num(kpi.annualTarget)}. Requires corrective action from the responsible unit.`,
+          entityType: 'kpi',
+          entityId: kpi.id,
+          orgUnitName: orgUnits.find((u) => u.id === kpi.orgUnitId)?.name || 'Haramaya University',
+          value: achievement,
+          threshold: 80,
+          status: 'open',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    for (const objective of enrichedObjectives) {
+      if (objective.status === 'at_risk' || objective.status === 'delayed') {
+        alerts.push({
+          id: `objective-${objective.id}`,
+          type: 'UNDERPERFORMING_OBJECTIVE',
+          severity: objective.status === 'delayed' ? 'critical' : 'high',
+          title: `${objective.code} is ${objective.status.replace('_', ' ')}`,
+          description: `${objective.title} is at ${round1(num(objective.achievementPercent))}% against a target of ${num(objective.targetPercent)}% in ${orgUnitName(objective.assignedUnitId)}.`,
+          entityType: 'objective',
+          entityId: objective.id,
+          orgUnitName: orgUnitName(objective.assignedUnitId),
+          value: num(objective.achievementPercent),
+          threshold: num(objective.targetPercent),
+          status: 'open',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    for (const plan of actionPlans) {
+      if (String(plan.status).toUpperCase() === 'OVERDUE') {
+        alerts.push({
+          id: `action-plan-${plan.id}`,
+          type: 'OVERDUE_ACTION_PLAN',
+          severity: 'high',
+          title: `Overdue action plan: ${plan.title}`,
+          description: `The plan for ${orgUnitName(plan.orgUnitId)} is past its planned end date and stands at ${round1(num(plan.progressPercent))}% completion.`,
+          entityType: 'action_plan',
+          entityId: plan.id,
+          orgUnitName: orgUnitName(plan.orgUnitId),
+          value: num(plan.progressPercent),
+          threshold: 100,
+          status: 'open',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    for (const project of donorProjects) {
+      const isDelayed =
+        project.status === 'DELAYED' ||
+        project.status === 'SUSPENDED' ||
+        project.physicalVariancePercent < 0 ||
+        project.expenditureEtb > project.approvedBudgetEtb;
+      if (isDelayed) {
+        alerts.push({
+          id: `donor-${project.id}`,
+          type: 'DONOR_PROJECT_RISK',
+          severity: project.riskLevel === 'critical' ? 'critical' : 'high',
+          title: `Donor project risk: ${project.code}`,
+          description: `${project.title} is at ${round1(project.physicalActualPercent)}% physical completion against a ${round1(project.physicalTargetPercent)}% target, with ${round1(project.budgetUtilizationPercent)}% budget utilization.`,
+          entityType: 'donor_project',
+          entityId: project.id,
+          orgUnitName: project.orgUnitName,
+          value: project.physicalActualPercent,
+          threshold: project.physicalTargetPercent,
+          status: 'open',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    if (budgetUtilization > 90 && totalApprovedBudget > 0) {
+      alerts.push({
+        id: 'budget-portfolio',
+        type: 'BUDGET_WARNING',
+        severity: 'high',
+        title: 'Donor portfolio budget utilization is above 90%',
+        description: `Total expenditure of ${totalExpenditure.toLocaleString()} ETB against ${totalApprovedBudget.toLocaleString()} ETB approved budget (${round1(budgetUtilization)}%).`,
+        entityType: 'portfolio',
+        entityId: 'portfolio',
+        orgUnitName: 'Haramaya University',
+        value: budgetUtilization,
+        threshold: 90,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    alerts.sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || a.title.localeCompare(b.title));
+
+    const approvedReports = reports
+      .filter((r) => r.status === ReportStatus.APPROVED)
+      .sort((a, b) => String(b.reviewedAt || b.createdAt).localeCompare(String(a.reviewedAt || a.createdAt)));
+
+    const pendingDecisions = decisions.filter((d) => String(d.status).toUpperCase() === 'PENDING_REVIEW');
+
+    return {
+      generatedAt: new Date().toISOString(),
+      metrics: {
+        institutionalPerformancePercent: avg(kpis.map((k) => num(k.achievementPercent))),
+        strategicObjectivesTotal: objectives.length,
+        strategicObjectivesOnTrack: enrichedObjectives.filter((o) => o.status === 'on_track' || o.status === 'completed').length,
+        kpiAchievementRate: avg(kpis.map((k) => num(k.achievementPercent))),
+        totalKpis: kpis.length,
+        underperformingKpis: kpis.filter((k) => num(k.achievementPercent) < 80).length,
+        annualActionPlanProgress: avg(actionPlans.map((p) => num(p.progressPercent))),
+        actionPlansTotal: actionPlans.length,
+        overdueActionPlans: actionPlans.filter((p) => String(p.status).toUpperCase() === 'OVERDUE').length,
+        collegePerformanceAverage: avg(colleges.map((c) => c.performanceScore)),
+        directoratePerformanceAverage: avg(directorates.map((d) => d.performanceScore)),
+        departmentPerformanceAverage: avg(departments.map((d) => d.performanceScore)),
+        budgetUtilizationPercent: budgetUtilization,
+        approvedBudgetEtb: totalApprovedBudget,
+        expenditureEtb: totalExpenditure,
+        donorProjectsTotal: projects.length,
+        delayedDonorProjects: donorProjects.filter((p) => p.riskLevel !== 'low').length,
+        approvedReportsCount: approvedReports.length,
+        pendingDecisionsCount: pendingDecisions.length,
+        totalStrategicPlans: plans.length,
+      },
+      pillars: enrichedPillars,
+      objectives: enrichedObjectives,
+      colleges,
+      directorates,
+      departments,
+      kpis: kpis.map((k) => ({
+        id: k.id,
+        code: k.code,
+        title: k.name,
+        orgUnitId: k.orgUnitId,
+        orgUnitName: orgUnits.find((u) => u.id === k.orgUnitId)?.name || 'Haramaya University',
+        measurementType: k.measurementType,
+        measurementUnit: k.measurementUnit,
+        baselineValue: num(k.baselineValue),
+        annualTarget: num(k.annualTarget),
+        q1Target: num(k.q1Target),
+        q2Target: num(k.q2Target),
+        q3Target: num(k.q3Target),
+        q4Target: num(k.q4Target),
+        currentActual: num(k.currentActual),
+        achievementPercent: num(k.achievementPercent),
+        status:
+          num(k.achievementPercent) >= 100
+            ? 'exceeding'
+            : num(k.achievementPercent) >= 80
+              ? 'on_track'
+              : num(k.achievementPercent) >= 60
+                ? 'warning'
+                : 'critical',
+        updatedAt: k.updatedAt,
+      })),
+      actionPlans: actionPlans.map((p) => ({
+        id: p.id,
+        title: p.title,
+        objectiveId: p.objectiveId,
+        orgUnitId: p.orgUnitId,
+        orgUnitName: orgUnits.find((u) => u.id === p.orgUnitId)?.name || 'Haramaya University',
+        periodType: p.periodType,
+        status: p.status,
+        completionPercent: num(p.progressPercent),
+        budgetAllocatedEtb: num(p.budgetAllocatedEtb),
+        startDate: p.plannedStart,
+        endDate: p.plannedEnd,
+      })),
+      reports: reports.map((r) => ({
+        id: r.id,
+        code: r.code,
+        title: r.title,
+        reportType: r.reportType,
+        reportingPeriod: r.reportingPeriodLabel,
+        orgUnitId: r.orgUnitId,
+        orgUnitName: orgUnits.find((u) => u.id === r.orgUnitId)?.name || 'Haramaya University',
+        objectiveId: r.objectiveId,
+        kpiId: r.kpiId,
+        plannedTarget: num(r.plannedTarget),
+        actualAchievement: num(r.actualAchievement),
+        achievementPercent: num(r.achievementPercent),
+        status: r.status,
+        submittedAt: r.submittedAt,
+        reviewedAt: r.reviewedAt,
+        reviewerComment: r.reviewerComment,
+        versionNumber: r.versionNumber,
+      })),
+      strategicPlans: plans.map((p) => ({
+        id: p.id,
+        code: p.code,
+        title: p.title,
+        periodLabel: p.periodLabel,
+        startYear: p.startYear,
+        endYear: p.endYear,
+        status: p.status,
+        version: p.versionLabel,
+        ownerUnitId: p.ownerUnitId,
+        summary: p.summary,
+        progressPercent: 0,
+        approvedById: p.approvedById,
+        publishedAt: p.publishedAt,
+        createdAt: p.createdAt,
+      })),
+      annualTrends,
+      donorProjects,
+      alerts,
+      decisionSummary: {
+        pending: pendingDecisions,
+        recent: decisions.slice(0, 10),
+      },
+      recentlyApprovedReports: approvedReports.slice(0, 10).map((r) => ({
+        id: r.id,
+        code: r.code,
+        title: r.title,
+        reportType: r.reportType,
+        reportingPeriod: r.reportingPeriodLabel,
+        orgUnitName: orgUnits.find((u) => u.id === r.orgUnitId)?.name || 'Haramaya University',
+        achievementPercent: num(r.achievementPercent),
+        reviewedBy: r.reviewedById,
+        reviewedAt: r.reviewedAt,
+        versionNumber: r.versionNumber,
+      })),
+    };
+  }
+
   async getSpdoDashboard() {
     const [plans, pillars, objectives, kpis, reports, cycles] = await Promise.all([
       this.planRepo.count(),
@@ -297,7 +741,7 @@ export class DashboardsService {
       publishedPlans,
       activeSurveysCount: activeSurveys.length,
       mySuggestionsCount: mySuggestions.length,
-      announcements,
+      announcements: filterAnnouncementsForUser(announcements, user),
     };
   }
 
@@ -385,7 +829,7 @@ export class DashboardsService {
       surveyQuestions,
       mySurveyResponseIds: mySurveyResponses.map((r) => r.surveyId),
       suggestions,
-      announcements,
+      announcements: filterAnnouncementsForUser(announcements, user),
       notifications,
       userNamesById: Object.fromEntries(users.map((u) => [u.id, u.fullName])),
     };
@@ -413,6 +857,12 @@ export class DashboardsController {
   @Roles(CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT)
   executive() {
     return this.service.getExecutiveDashboard();
+  }
+
+  @Get('executive/analytics')
+  @Roles(CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT)
+  executiveAnalytics() {
+    return this.service.getExecutiveAnalytics();
   }
 
   @Get('strategic-planning')

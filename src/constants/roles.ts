@@ -132,7 +132,7 @@ export const DEFAULT_PERMISSION_MATRIX: Record<ActorRole, RolePermissionMatrix> 
     objectives: ['view'],
     action_plans: ['view'],
     kpis: ['view', 'export'],
-    reports: ['view', 'approve', 'export'],
+    reports: ['view', 'review', 'approve', 'export'],
     org_units: ['view'],
     donor_projects: ['view', 'export'],
     decision_support: ['view', 'create', 'update', 'approve', 'export'],

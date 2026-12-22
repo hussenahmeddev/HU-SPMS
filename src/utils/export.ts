@@ -30,7 +30,7 @@ export function exportToExcel(filename: string, sheetName: string, rows: Record<
   triggerDownload(blob, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 
-function triggerDownload(blob: Blob, filename: string) {
+export function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

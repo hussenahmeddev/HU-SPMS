@@ -402,6 +402,15 @@ export class DecisionRecordEntity {
   @Column({ name: 'decision_note', type: 'text', nullable: true })
   decisionNote: string | null;
 
+  @Column({ name: 'meeting_reference', type: 'varchar', length: 160, nullable: true })
+  meetingReference: string | null;
+
+  @Column({ name: 'assigned_action', type: 'text', nullable: true })
+  assignedAction: string | null;
+
+  @Column({ name: 'due_date', type: 'varchar', length: 20, nullable: true })
+  dueDate: string | null;
+
   @Column({ name: 'decided_by_id', type: 'varchar', length: 36, nullable: true })
   decidedById: string | null;
 
@@ -525,8 +534,17 @@ export class AnnouncementEntity {
   @Column({ name: 'is_pinned', type: 'boolean', default: false })
   isPinned: boolean;
 
-  @CreateDateColumn({ name: 'published_at' })
-  publishedAt: Date;
+  @Column({ name: 'created_at', type: 'datetime', nullable: true })
+  createdAt: Date | null;
+
+  @Column({ name: 'status', type: 'varchar', length: 20, default: 'DRAFT' })
+  status: string;
+
+  @Column({ name: 'scheduled_at', type: 'datetime', nullable: true })
+  scheduledAt: Date | null;
+
+  @Column({ name: 'published_at', type: 'datetime', nullable: true })
+  publishedAt: Date | null;
 }
 
 @Entity('notifications')

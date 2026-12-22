@@ -316,11 +316,57 @@ export class KpiReportingService {
       throw new BadRequestException('Invalid review decision');
     }
 
+    // Defence-in-depth authorization: the controller guard checks reports:review,
+    // but approval/rejection decisions must additionally require reports:approve.
+    const permissions = actor.permissions || [];
+    const canApprove = permissions.includes('reports:approve');
+    const canReview = canApprove || permissions.includes('reports:review');
+    if (dto.decision === ReportStatus.APPROVED || dto.decision === ReportStatus.REJECTED) {
+      if (!canApprove) {
+        throw new ForbiddenException(
+          `Setting a report to ${dto.decision} requires the reports:approve permission.`
+        );
+      }
+    } else if (!canReview) {
+      throw new ForbiddenException('Reviewing a report requires the reports:review or reports:approve permission.');
+    }
+
+    const comment = (dto.comment || '').trim();
+    if ((dto.decision === ReportStatus.RETURNED || dto.decision === ReportStatus.REJECTED) && comment.length < 5) {
+      throw new BadRequestException(
+        'A review comment (at least 5 characters) is required when returning or rejecting a report.'
+      );
+    }
+
+    const reviewableStatuses: ReportStatus[] = [
+      ReportStatus.SUBMITTED,
+      ReportStatus.UNDER_REVIEW,
+      ReportStatus.RESUBMITTED,
+    ];
+    if (!reviewableStatuses.includes(report.status)) {
+      throw new BadRequestException(`Report cannot be reviewed from status ${report.status}`);
+    }
+
+    // Organizational scope: college/directorate heads may only review reports
+    // submitted by their own unit or subordinate units.
+    const isGlobalReviewer =
+      actor.roles.includes(CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT) ||
+      actor.roles.includes(CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE) ||
+      actor.roles.includes(CoreActorRole.SYSTEM_ADMINISTRATOR);
+    if (actor.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD) && !isGlobalReviewer) {
+      const allowedUnits = [actor.orgUnitId, ...(actor.subordinateOrgUnitIds || [])].filter(Boolean);
+      if (allowedUnits.length && !allowedUnits.includes(report.orgUnitId)) {
+        throw new ForbiddenException(
+          'You can only review reports submitted by your college, directorate or subordinate units.'
+        );
+      }
+    }
+
     return this.dataSource.transaction(async (em) => {
       report.status = dto.decision;
       report.reviewedById = actor.userId;
       report.reviewedAt = new Date();
-      report.reviewerComment = dto.comment || null;
+      report.reviewerComment = comment || null;
       await em.save(report);
 
       await em.save(
@@ -329,7 +375,7 @@ export class KpiReportingService {
           reportId: report.id,
           reviewerId: actor.userId,
           decision: dto.decision,
-          comment: dto.comment || null,
+          comment: comment || null,
         })
       );
 

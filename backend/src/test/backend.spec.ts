@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, ExecutionContext } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ExecutionContext,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
   AccountStatus,
@@ -6,11 +12,18 @@ import {
   KpiDirection,
   KpiMeasurementType,
   PeriodStatus,
+  ReportStatus,
   ReportingPeriodType,
 } from '../common/enums/domain.enums';
 import { OrgScopeGuard, PermissionsGuard, RolesGuard } from '../common/guards/auth.guards';
 import { calculateKpiAchievement } from '../common/utilities/kpi-calculator';
+import {
+  filterAnnouncementsForUser,
+  isAnnouncementVisible,
+} from '../common/utilities/announcement-access';
 import { AuthService } from '../modules/auth/auth.module';
+import { KpiReportingService } from '../modules/kpi-reporting/kpi-reporting.module';
+import { OperationsService } from '../modules/operations/operations.module';
 import { UsersOrgService } from '../modules/users-org/users-org.module';
 
 function mockContext(user: any, params: any = {}, query: any = {}, body: any = {}): ExecutionContext {
@@ -703,5 +716,514 @@ describe('HU-SPMS Profile Picture Validation', () => {
     expect(userRepo.rows[0].profileImage).toBe(before);
     expect(userRepo.save).not.toHaveBeenCalled();
     expect(auditTrail.log).not.toHaveBeenCalled();
+  });
+});
+
+function buildOperationsService(seed: { decisions?: Row[]; announcements?: Row[] } = {}) {
+  const repos = {
+    decRepo: createMockRepo(seed.decisions ?? []),
+    annRepo: createMockRepo(seed.announcements ?? []),
+    notifRepo: createMockRepo(),
+  };
+  const auditTrail = { log: jest.fn(async () => undefined) };
+  const unused = {} as any;
+  const service = new OperationsService(
+    unused, // dataSource
+    unused, // donorRepo
+    unused, // projectRepo
+    unused, // expRepo
+    unused, // physRepo
+    unused, // docRepo
+    unused, // findingRepo
+    unused, // caRepo
+    unused, // logRepo
+    unused, // intRepo
+    unused, // intLogRepo
+    repos.decRepo as any,
+    unused, // surveyRepo
+    unused, // surveyRespRepo
+    unused, // sugRepo
+    repos.annRepo as any,
+    repos.notifRepo as any,
+    unused, // loginHistoryRepo
+    unused, // settingRepo
+    auditTrail as any
+  );
+  return { service, auditTrail, ...repos };
+}
+
+describe('HU-SPMS Executive Decision Support', () => {
+  const president = {
+    userId: 'u-pres',
+    fullName: 'Prof. Jemal Yousuf',
+    roles: [CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT],
+    permissions: ['decision_support:view', 'decision_support:create', 'decision_support:update', 'decision_support:approve'],
+  } as any;
+
+  it('creates validated decision briefs with responsible unit, follow-up fields and audit trail', async () => {
+    const { service, auditTrail, decRepo } = buildOperationsService();
+    const base = {
+      title: 'Accelerate ICT ERP Gateway Integration',
+      category: 'RISK_MITIGATION',
+      summary: 'Verified KPI-GOV-01 stands at 33.3% against the Q2 target.',
+      recommendation: 'Reallocate Q2 contingency to complete API connectors.',
+      assignedUnitId: 'org-ict',
+    };
+
+    await expect(service.createDecision({ ...base, title: '   ' }, president)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+    await expect(
+      service.createDecision({ ...base, assignedUnitId: '' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createDecision({ ...base, dueDate: '15/02/2027' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(decRepo.save).not.toHaveBeenCalled();
+
+    const created = await service.createDecision(
+      {
+        ...base,
+        isAiAssisted: true,
+        meetingReference: ' Senate Executive Committee — 12 Dec 2026 ',
+        assignedAction: ' Deliver HRIS and IFMIS API connectors ',
+        dueDate: '2027-02-15',
+      },
+      president
+    );
+    expect(created).toMatchObject({
+      title: base.title,
+      assignedUnitId: 'org-ict',
+      status: 'PENDING_REVIEW',
+      isAiAssisted: true,
+      meetingReference: 'Senate Executive Committee — 12 Dec 2026',
+      assignedAction: 'Deliver HRIS and IFMIS API connectors',
+      dueDate: '2027-02-15',
+    });
+    expect(decRepo.rows).toHaveLength(1);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'DECISION_CREATED',
+        resourceType: 'DecisionRecord',
+        resourceId: created.id,
+      })
+    );
+  });
+
+  it('records decisions with required rationale, status and follow-up metadata and appends comments', async () => {
+    const { service, auditTrail, decRepo } = buildOperationsService({
+      decisions: [
+        {
+          id: 'dec-1',
+          title: 'Existing brief',
+          category: 'RISK_MITIGATION',
+          summary: 'Summary',
+          recommendation: 'Recommendation',
+          assignedUnitId: 'org-ict',
+          status: 'PENDING_REVIEW',
+          decisionNote: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.recordDecision('missing', { status: 'DECIDED', decisionNote: 'ok' }, president)
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.recordDecision('dec-1', { status: 'PENDING', decisionNote: 'Rationale' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.recordDecision('dec-1', { status: 'DECIDED', decisionNote: '   ' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.recordDecision(
+        'dec-1',
+        { status: 'DECIDED', decisionNote: 'Rationale', dueDate: '2027-13-40' },
+        president
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(decRepo.save).not.toHaveBeenCalled();
+
+    const recorded = await service.recordDecision(
+      'dec-1',
+      {
+        status: 'in_execution',
+        decisionNote: ' Approved with conditions ',
+        meetingReference: 'Academic Council — 14 Dec 2026',
+        assignedAction: 'Launch clinic by March',
+        dueDate: '2027-03-01',
+      },
+      president
+    );
+    expect(recorded).toMatchObject({
+      status: 'IN_EXECUTION',
+      decisionNote: 'Approved with conditions',
+      decidedById: 'u-pres',
+      meetingReference: 'Academic Council — 14 Dec 2026',
+      assignedAction: 'Launch clinic by March',
+      dueDate: '2027-03-01',
+    });
+    expect(recorded.decidedAt).toBeInstanceOf(Date);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DECISION_RECORDED', resourceId: 'dec-1' })
+    );
+
+    await expect(service.commentDecision('dec-1', '   ', president)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+    const commented = await service.commentDecision('dec-1', 'Request weekly progress note', president);
+    expect(commented.decisionNote).toContain('Approved with conditions');
+    expect(commented.decisionNote).toContain('Prof. Jemal Yousuf: Request weekly progress note');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DECISION_COMMENT_ADDED', resourceId: 'dec-1' })
+    );
+  });
+});
+
+describe('HU-SPMS Announcement Lifecycle, Visibility & Notifications', () => {
+  const president = {
+    userId: 'u-pres',
+    fullName: 'Prof. Jemal Yousuf',
+    roles: [CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT],
+    permissions: ['announcements:view', 'announcements:create', 'announcements:update'],
+  } as any;
+
+  it('manages draft -> schedule -> publish -> archive lifecycle with validation, audit and audience notifications', async () => {
+    const { service, auditTrail, annRepo, notifRepo } = buildOperationsService();
+    const base = {
+      title: 'Annual Performance Review Briefing',
+      audience: 'STUDENTS',
+      category: 'Academic',
+      content: 'All students are invited to the annual review briefing.',
+      isPinned: false,
+    };
+
+    await expect(
+      service.createAnnouncement({ ...base, title: '  ' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createAnnouncement({ ...base, status: 'ARCHIVED' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createAnnouncement({ ...base, status: 'SCHEDULED' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createAnnouncement(
+        { ...base, status: 'SCHEDULED', scheduledAt: '2020-01-01T00:00:00.000Z' },
+        president
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(annRepo.save).not.toHaveBeenCalled();
+
+    const draft = await service.createAnnouncement({ ...base, status: 'DRAFT' }, president);
+    expect(draft).toMatchObject({ status: 'DRAFT', publishedAt: null, scheduledAt: null });
+    expect(notifRepo.save).not.toHaveBeenCalled();
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ANNOUNCEMENT_CREATED', resourceId: draft.id })
+    );
+
+    const updated = await service.updateAnnouncement(
+      draft.id,
+      { ...base, title: 'Annual Performance Review Briefing (Updated)', isPinned: true },
+      president
+    );
+    expect(updated).toMatchObject({ title: 'Annual Performance Review Briefing (Updated)', isPinned: true });
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ANNOUNCEMENT_UPDATED', resourceId: draft.id })
+    );
+
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    await expect(
+      service.scheduleAnnouncement(draft.id, { scheduledAt: '2020-01-01T00:00:00.000Z' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    const scheduled = await service.scheduleAnnouncement(draft.id, { scheduledAt: future }, president);
+    expect(scheduled.status).toBe('SCHEDULED');
+    expect(scheduled.publishedAt).toBeNull();
+    expect(scheduled.scheduledAt?.toISOString()).toBe(future);
+    expect(notifRepo.rows.some((n) => n.targetRole === CoreActorRole.STUDENT && n.type === 'INFO')).toBe(true);
+    expect(notifRepo.rows.every((n) => String(n.message).includes('scheduled'))).toBe(true);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ANNOUNCEMENT_SCHEDULED', resourceId: draft.id })
+    );
+
+    notifRepo.save.mockClear();
+    const published = await service.publishAnnouncement(draft.id, president);
+    expect(published.status).toBe('PUBLISHED');
+    expect(published.scheduledAt).toBeNull();
+    expect(published.publishedAt).toBeInstanceOf(Date);
+    expect(notifRepo.rows.some((n) => n.targetRole === CoreActorRole.STUDENT)).toBe(true);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ANNOUNCEMENT_PUBLISHED', resourceId: draft.id })
+    );
+
+    // Publishing an already published announcement is idempotent and does not re-notify
+    const notificationCount = notifRepo.rows.length;
+    await service.publishAnnouncement(draft.id, president);
+    expect(notifRepo.rows.length).toBe(notificationCount);
+
+    const archived = await service.archiveAnnouncement(draft.id, president);
+    expect(archived.status).toBe('ARCHIVED');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ANNOUNCEMENT_ARCHIVED', resourceId: draft.id })
+    );
+    await expect(
+      service.updateAnnouncement(draft.id, base, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.publishAnnouncement(draft.id, president)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+    await expect(
+      service.scheduleAnnouncement(draft.id, { scheduledAt: future }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('enforces audience and lifecycle visibility for students, staff and announcement editors', () => {
+    const now = new Date('2026-12-22T12:00:00.000Z');
+    const past = new Date('2026-12-20T12:00:00.000Z');
+    const future = new Date('2026-12-25T12:00:00.000Z');
+    const announcements = [
+      { id: 'a-pub-all', audience: 'ALL', status: 'PUBLISHED', scheduledAt: null },
+      { id: 'a-pub-students', audience: 'STUDENTS', status: 'PUBLISHED', scheduledAt: null },
+      { id: 'a-pub-staff', audience: 'STAFF', status: 'PUBLISHED', scheduledAt: null },
+      { id: 'a-pub-exec', audience: 'EXECUTIVES', status: 'PUBLISHED', scheduledAt: null },
+      { id: 'a-draft', audience: 'ALL', status: 'DRAFT', scheduledAt: null },
+      { id: 'a-sched-past', audience: 'ALL', status: 'SCHEDULED', scheduledAt: past },
+      { id: 'a-sched-future', audience: 'ALL', status: 'SCHEDULED', scheduledAt: future },
+      { id: 'a-archived', audience: 'ALL', status: 'ARCHIVED', scheduledAt: null },
+    ];
+    const student = { roles: [CoreActorRole.STUDENT], permissions: ['announcements:view'] };
+    const dean = {
+      roles: [CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD],
+      permissions: ['announcements:view'],
+    };
+    const editor = {
+      roles: [CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT],
+      permissions: ['announcements:view', 'announcements:update'],
+    };
+
+    expect(filterAnnouncementsForUser(announcements, student, now).map((a) => a.id)).toEqual([
+      'a-pub-all',
+      'a-pub-students',
+      'a-sched-past',
+    ]);
+    expect(filterAnnouncementsForUser(announcements, dean, now).map((a) => a.id)).toEqual([
+      'a-pub-all',
+      'a-pub-staff',
+      'a-pub-exec',
+      'a-sched-past',
+    ]);
+    expect(filterAnnouncementsForUser(announcements, editor, now).map((a) => a.id)).toEqual([
+      'a-pub-all',
+      'a-pub-students',
+      'a-pub-staff',
+      'a-pub-exec',
+      'a-draft',
+      'a-sched-past',
+      'a-sched-future',
+      'a-archived',
+    ]);
+    expect(
+      isAnnouncementVisible(
+        { audience: 'ALL', status: 'SCHEDULED', scheduledAt: future },
+        student,
+        new Date('2026-12-26T00:00:00.000Z')
+      )
+    ).toBe(true);
+    expect(
+      isAnnouncementVisible(
+        { audience: 'ALL', status: 'DRAFT', scheduledAt: null },
+        student,
+        now
+      )
+    ).toBe(false);
+  });
+});
+
+describe('HU-SPMS Report Review Authorization & Versioning', () => {
+  function buildReportingService(reports: Row[]) {
+    const reportRepo = createMockRepo(reports);
+    const reviewRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const em = {
+      save: jest.fn(async (entity: Row) => {
+        if (entity && entity.id) {
+          const existing = reportRepo.rows.find((row) => row.id === entity.id);
+          if (existing) Object.assign(existing, entity);
+        }
+        return entity;
+      }),
+      create: jest.fn((_entity: unknown, data: Row) => {
+        const created = { ...data };
+        reviewRepo.rows.push(created);
+        return created;
+      }),
+    };
+    const dataSource = {
+      transaction: jest.fn(async (cb: (manager: typeof em) => Promise<unknown>) => cb(em)),
+    };
+    const service = new KpiReportingService(
+      dataSource as any,
+      createMockRepo() as any,
+      createMockRepo() as any,
+      reportRepo as any,
+      createMockRepo() as any,
+      reviewRepo as any,
+      createMockRepo() as any,
+      auditTrail as any
+    );
+    return { service, reportRepo, reviewRepo, auditTrail, em, dataSource };
+  }
+
+  const submittedReport = () => ({
+    id: 'rep-1',
+    code: 'RPT-Q2-001',
+    title: 'Q2 Software Engineering Report',
+    status: ReportStatus.SUBMITTED,
+    orgUnitId: 'org-se',
+    reviewedById: null,
+    reviewedAt: null,
+    reviewerComment: null,
+  });
+
+  it('requires reports:approve for approval/rejection and reports:review for review actions', async () => {
+    const { service, reportRepo, reviewRepo, auditTrail } = buildReportingService([submittedReport()]);
+    const reviewerOnly = {
+      userId: 'u-spdo',
+      fullName: 'SPDO Reviewer',
+      roles: [CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE],
+      permissions: ['reports:view', 'reports:review'],
+      orgUnitId: 'org-spdo',
+    } as any;
+
+    await expect(
+      service.reviewReport('rep-1', { decision: ReportStatus.APPROVED, comment: 'Looks good' }, reviewerOnly)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.reviewReport('rep-1', { decision: ReportStatus.REJECTED, comment: 'Insufficient evidence' }, reviewerOnly)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reportRepo.rows[0].status).toBe(ReportStatus.SUBMITTED);
+
+    const readOnly = { ...reviewerOnly, permissions: ['reports:view'] };
+    await expect(
+      service.reviewReport('rep-1', { decision: ReportStatus.UNDER_REVIEW }, readOnly)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Returning requires a substantive comment
+    await expect(
+      service.reviewReport('rep-1', { decision: ReportStatus.RETURNED, comment: ' fix ' }, reviewerOnly)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.reviewReport('rep-1', { decision: ReportStatus.RETURNED }, reviewerOnly)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(reviewRepo.rows).toHaveLength(0);
+
+    const returned = await service.reviewReport(
+      'rep-1',
+      { decision: ReportStatus.RETURNED, comment: '  Attach signed attendance log  ' },
+      reviewerOnly
+    );
+    expect(returned).toMatchObject({
+      status: ReportStatus.RETURNED,
+      reviewedById: 'u-spdo',
+      reviewerComment: 'Attach signed attendance log',
+    });
+    expect(returned.reviewedAt).toBeInstanceOf(Date);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'REPORT_RETURNED',
+        resourceType: 'PerformanceReport',
+        resourceId: 'rep-1',
+      })
+    );
+    expect(reviewRepo.rows).toHaveLength(1);
+    expect(reviewRepo.rows[0]).toMatchObject({
+      reportId: 'rep-1',
+      reviewerId: 'u-spdo',
+      decision: ReportStatus.RETURNED,
+      comment: 'Attach signed attendance log',
+    });
+  });
+
+  it('lets the President approve submitted/resubmitted reports globally with review history', async () => {
+    const { service, reportRepo, reviewRepo, auditTrail } = buildReportingService([
+      { ...submittedReport(), id: 'rep-1', status: ReportStatus.RESUBMITTED },
+      { ...submittedReport(), id: 'rep-2', orgUnitId: 'org-cs', status: ReportStatus.SUBMITTED },
+    ]);
+    const president = {
+      userId: 'u-pres',
+      fullName: 'Prof. Jemal Yousuf',
+      roles: [CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT],
+      permissions: ['reports:view', 'reports:review', 'reports:approve', 'reports:export'],
+      orgUnitId: 'org-hu',
+    } as any;
+
+    const approved = await service.reviewReport(
+      'rep-1',
+      { decision: ReportStatus.APPROVED, comment: ' Verified against evidence ' },
+      president
+    );
+    expect(approved.status).toBe(ReportStatus.APPROVED);
+    expect(approved.reviewerComment).toBe('Verified against evidence');
+    expect(approved.reviewedById).toBe('u-pres');
+    expect(reviewRepo.rows[0]).toMatchObject({
+      reportId: 'rep-1',
+      reviewerId: 'u-pres',
+      decision: ReportStatus.APPROVED,
+    });
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_APPROVED', resourceId: 'rep-1' })
+    );
+
+    // Finalized reports cannot be reviewed again (versioning/correction workflow required)
+    await expect(
+      service.reviewReport('rep-1', { decision: ReportStatus.RETURNED, comment: 'Reopen please' }, president)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // President has global scope and can approve another college's report
+    const otherCollege = await service.reviewReport(
+      'rep-2',
+      { decision: ReportStatus.APPROVED, comment: 'Approved at executive level' },
+      president
+    );
+    expect(otherCollege.status).toBe(ReportStatus.APPROVED);
+    expect(reportRepo.rows.find((r) => r.id === 'rep-2')?.status).toBe(ReportStatus.APPROVED);
+  });
+
+  it('enforces organizational scope for college-level approvers and validates report state', async () => {
+    const { service, reportRepo } = buildReportingService([
+      { ...submittedReport(), id: 'rep-se', orgUnitId: 'org-se' },
+      { ...submittedReport(), id: 'rep-other', orgUnitId: 'org-other' },
+      { ...submittedReport(), id: 'rep-draft', status: ReportStatus.DRAFT },
+    ]);
+    const dean = {
+      userId: 'u-dean',
+      fullName: 'Dr. Dean',
+      roles: [CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD],
+      permissions: ['reports:view', 'reports:review', 'reports:approve'],
+      orgUnitId: 'org-cci',
+      subordinateOrgUnitIds: ['org-se'],
+    } as any;
+
+    await expect(
+      service.reviewReport('rep-other', { decision: ReportStatus.APPROVED, comment: 'Out of scope' }, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reportRepo.rows.find((r) => r.id === 'rep-other')?.status).toBe(ReportStatus.SUBMITTED);
+
+    const approved = await service.reviewReport(
+      'rep-se',
+      { decision: ReportStatus.APPROVED, comment: 'Verified within college' },
+      dean
+    );
+    expect(approved.status).toBe(ReportStatus.APPROVED);
+
+    await expect(
+      service.reviewReport('rep-draft', { decision: ReportStatus.APPROVED }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.reviewReport('missing', { decision: ReportStatus.APPROVED }, dean)
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.reviewReport('rep-draft', { decision: 'PUBLISHED' as ReportStatus }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

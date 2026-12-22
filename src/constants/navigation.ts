@@ -182,7 +182,7 @@ export const ROLE_NAVIGATION: Record<ActorRole, NavItem[]> = {
         { label: 'Funded Projects', path: '/executive/donor/projects' },
         { label: 'Project Progress', path: '/executive/donor/progress' },
         { label: 'Budget Utilization', path: '/executive/donor/budget' },
-        { label: 'Risk & Alerts', path: '/executive/donor/risks' },
+        { label: 'Risk & Alerts', path: '/executive/risks' },
       ],
     },
     {
