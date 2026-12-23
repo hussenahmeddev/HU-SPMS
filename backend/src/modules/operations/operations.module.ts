@@ -15,7 +15,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { diskStorage } from 'multer';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -55,6 +56,7 @@ import {
   ProjectPhysicalAccomplishmentEntity,
   SuggestionEntity,
   SurveyEntity,
+  SurveyQuestionEntity,
   SurveyResponseEntity,
   SystemSettingEntity,
 } from '../../database/entities/donor-audit-engagement.entities';
@@ -153,6 +155,32 @@ export class UpdateAnnouncementDto {
 
 export class AnnouncementActionDto {
   @IsOptional() @IsString() scheduledAt?: string;
+}
+
+export class SurveyQuestionDto {
+  @IsString() prompt: string;
+  @IsOptional() @IsString() type?: string;
+}
+
+export class CreateSurveyDto {
+  @IsString() title: string;
+  @IsString() description: string;
+  @IsString() reportingPeriod: string;
+  @IsString() deadline: string;
+  @IsOptional() @IsString() status?: string;
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SurveyQuestionDto)
+  questions: SurveyQuestionDto[];
+}
+
+export class UpdateSurveyStatusDto {
+  @IsString() status: string;
+}
+
+export class UpdateSuggestionStatusDto {
+  @IsString() status: string;
+  @IsOptional() @IsString() officialResponse?: string;
 }
 
 @Injectable()
@@ -732,7 +760,159 @@ export class OperationsService {
     return this.surveyRepo.find();
   }
 
+  async createSurvey(dto: CreateSurveyDto, actor: AuthenticatedUser) {
+    const title = (dto.title || '').trim();
+    const description = (dto.description || '').trim();
+    const reportingPeriod = (dto.reportingPeriod || '').trim();
+    const deadline = (dto.deadline || '').trim();
+    if (title.length < 5) throw new BadRequestException('Survey title must be at least 5 characters.');
+    if (description.length < 10) throw new BadRequestException('Survey description must be at least 10 characters.');
+    if (!reportingPeriod) throw new BadRequestException('Reporting period is required.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) || Number.isNaN(new Date(deadline).getTime())) {
+      throw new BadRequestException('Deadline must be a valid date (YYYY-MM-DD).');
+    }
+    const status = (dto.status || 'ACTIVE').toUpperCase();
+    if (!['ACTIVE', 'CLOSED'].includes(status)) {
+      throw new BadRequestException('Survey status must be ACTIVE or CLOSED.');
+    }
+    const questions = (dto.questions || [])
+      .map((question) => ({
+        prompt: (question.prompt || '').trim(),
+        type: (question.type || 'rating').toLowerCase() === 'text' ? 'TEXT' : 'RATING',
+      }))
+      .filter((question) => question.prompt.length > 0);
+    if (questions.length === 0) throw new BadRequestException('At least one survey question is required.');
+    if (questions.some((question) => question.prompt.length < 5)) {
+      throw new BadRequestException('Each survey question must be at least 5 characters.');
+    }
+    const duplicate = await this.surveyRepo.findOne({
+      where: { title, reportingPeriodLabel: reportingPeriod },
+    });
+    if (duplicate) {
+      throw new BadRequestException('A survey with this title already exists for the selected reporting period.');
+    }
+    const survey = await this.surveyRepo.save(
+      this.surveyRepo.create({
+        id: uuid(),
+        title,
+        description,
+        reportingPeriodLabel: reportingPeriod,
+        status,
+        deadline,
+        createdById: actor.userId,
+      })
+    );
+    const questionRepo = this.dataSource.getRepository(SurveyQuestionEntity);
+    const savedQuestions: SurveyQuestionEntity[] = [];
+    for (const question of questions) {
+      savedQuestions.push(
+        await questionRepo.save(
+          questionRepo.create({
+            id: uuid(),
+            surveyId: survey.id,
+            prompt: question.prompt,
+            questionType: question.type,
+          })
+        )
+      );
+    }
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'SURVEY_CREATED',
+      resourceType: 'Survey',
+      resourceId: survey.id,
+      summary: `Survey "${title}" created with ${savedQuestions.length} question(s) for ${reportingPeriod}.`,
+    });
+    return { ...survey, questions: savedQuestions };
+  }
+
+  async updateSurveyStatus(id: string, statusInput: string, actor: AuthenticatedUser) {
+    const survey = await this.surveyRepo.findOne({ where: { id } });
+    if (!survey) throw new NotFoundException('Survey not found');
+    const status = (statusInput || '').toUpperCase();
+    if (!['ACTIVE', 'CLOSED'].includes(status)) {
+      throw new BadRequestException('Survey status must be ACTIVE or CLOSED.');
+    }
+    if (survey.status === status) {
+      throw new BadRequestException(`Survey is already ${status.toLowerCase()}.`);
+    }
+    survey.status = status;
+    const saved = await this.surveyRepo.save(survey);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: status === 'CLOSED' ? 'SURVEY_CLOSED' : 'SURVEY_REOPENED',
+      resourceType: 'Survey',
+      resourceId: survey.id,
+      summary: `Survey "${survey.title}" ${status === 'CLOSED' ? 'closed' : 'reopened'}.`,
+    });
+    return saved;
+  }
+
+  async getSurveyResults(id: string) {
+    const survey = await this.surveyRepo.findOne({ where: { id } });
+    if (!survey) throw new NotFoundException('Survey not found');
+    const questionRepo = this.dataSource.getRepository(SurveyQuestionEntity);
+    const [questions, responses] = await Promise.all([
+      questionRepo.find({ where: { surveyId: id } }),
+      this.surveyRespRepo.find({ where: { surveyId: id } }),
+    ]);
+    const aggregated = questions.map((question) => {
+      const values = responses
+        .map((response) => {
+          const answers = (response.answersJson || {}) as Record<string, unknown>;
+          return answers[question.id] ?? answers[question.prompt];
+        })
+        .filter((value) => value !== undefined && value !== null && value !== '');
+      if ((question.questionType || '').toUpperCase() === 'TEXT') {
+        return {
+          id: question.id,
+          prompt: question.prompt,
+          type: 'text' as const,
+          responseCount: values.length,
+          textResponses: values
+            .map((value) => String(value).trim())
+            .filter((value) => value.length > 0)
+            .slice(0, 20),
+        };
+      }
+      const distribution: Record<string, number> = { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
+      let total = 0;
+      let count = 0;
+      values.forEach((value) => {
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric) || numeric < 1 || numeric > 5) return;
+        const bucket = String(Math.round(numeric));
+        distribution[bucket] = (distribution[bucket] || 0) + 1;
+        total += numeric;
+        count += 1;
+      });
+      return {
+        id: question.id,
+        prompt: question.prompt,
+        type: 'rating' as const,
+        responseCount: count,
+        averageRating: count ? Number((total / count).toFixed(2)) : 0,
+        distribution,
+      };
+    });
+    return {
+      surveyId: survey.id,
+      title: survey.title,
+      status: survey.status,
+      deadline: survey.deadline,
+      totalResponses: responses.length,
+      questions: aggregated,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
   async submitSurveyResponse(surveyId: string, answers: Record<string, unknown>, actor: AuthenticatedUser) {
+    const survey = await this.surveyRepo.findOne({ where: { id: surveyId } });
+    if (survey && (survey.status || '').toUpperCase() !== 'ACTIVE') {
+      throw new BadRequestException('This survey is closed and no longer accepts responses.');
+    }
     const existing = await this.surveyRespRepo.findOne({
       where: { surveyId, studentId: actor.userId },
     });
@@ -767,10 +947,63 @@ export class OperationsService {
   async respondToSuggestion(id: string, officialResponse: string, actor: AuthenticatedUser) {
     const sug = await this.sugRepo.findOne({ where: { id } });
     if (!sug) throw new NotFoundException('Suggestion not found');
+    const trimmed = (officialResponse || '').trim();
+    if (trimmed.length < 10) {
+      throw new BadRequestException('Official response must be at least 10 characters.');
+    }
     sug.status = 'RESPONDED';
-    sug.officialResponse = officialResponse;
+    sug.officialResponse = trimmed;
     sug.respondedById = actor.userId;
-    return this.sugRepo.save(sug);
+    const saved = await this.sugRepo.save(sug);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'SUGGESTION_RESPONDED',
+      resourceType: 'Suggestion',
+      resourceId: sug.id,
+      summary: `Official response recorded for student suggestion "${sug.title}".`,
+    });
+    return saved;
+  }
+
+  async updateSuggestionStatus(
+    id: string,
+    body: UpdateSuggestionStatusDto,
+    actor: AuthenticatedUser
+  ) {
+    const sug = await this.sugRepo.findOne({ where: { id } });
+    if (!sug) throw new NotFoundException('Suggestion not found');
+    const status = (body.status || '').toUpperCase();
+    if (!['SUBMITTED', 'UNDER_REVIEW', 'RESPONDED', 'IMPLEMENTED'].includes(status)) {
+      throw new BadRequestException('Invalid suggestion status.');
+    }
+    if (body.officialResponse !== undefined && body.officialResponse.trim().length < 10) {
+      throw new BadRequestException('Official response must be at least 10 characters.');
+    }
+    if (status === 'RESPONDED' && !(body.officialResponse || sug.officialResponse || '').trim()) {
+      throw new BadRequestException('An official response is required before marking a suggestion as responded.');
+    }
+    if (status === 'IMPLEMENTED' && !(sug.officialResponse || body.officialResponse || '').trim()) {
+      throw new BadRequestException('Record an official response before marking a suggestion as implemented.');
+    }
+    sug.status = status;
+    if (body.officialResponse && body.officialResponse.trim()) {
+      sug.officialResponse = body.officialResponse.trim();
+      sug.respondedById = actor.userId;
+    }
+    if ((status === 'RESPONDED' || status === 'IMPLEMENTED') && !sug.respondedById) {
+      sug.respondedById = actor.userId;
+    }
+    const saved = await this.sugRepo.save(sug);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'SUGGESTION_STATUS_UPDATED',
+      resourceType: 'Suggestion',
+      resourceId: sug.id,
+      summary: `Suggestion "${sug.title}" status changed to ${status}.`,
+    });
+    return saved;
   }
 
   listAnnouncements(actor: AuthenticatedUser) {
@@ -1304,6 +1537,31 @@ export class OperationsController {
     return this.service.listSurveys();
   }
 
+  @Post('surveys')
+  @RequirePermissions({ resource: 'surveys', action: 'create' })
+  createSurvey(
+    @Body() body: CreateSurveyDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.createSurvey(body, user);
+  }
+
+  @Get('surveys/:id/results')
+  @RequirePermissions({ resource: 'surveys', action: 'view' })
+  getSurveyResults(@Param('id') id: string) {
+    return this.service.getSurveyResults(id);
+  }
+
+  @Patch('surveys/:id/status')
+  @RequirePermissions({ resource: 'surveys', action: 'create' })
+  updateSurveyStatus(
+    @Param('id') id: string,
+    @Body() body: UpdateSurveyStatusDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.updateSurveyStatus(id, body.status, user);
+  }
+
   @Post('surveys/:id/responses')
   @RequirePermissions({ resource: 'surveys', action: 'submit' })
   submitSurvey(
@@ -1336,6 +1594,16 @@ export class OperationsController {
     @CurrentUser() user: AuthenticatedUser
   ) {
     return this.service.respondToSuggestion(id, body.officialResponse, user);
+  }
+
+  @Patch('suggestions/:id/status')
+  @RequirePermissions({ resource: 'suggestions', action: 'review' })
+  updateSuggestionStatus(
+    @Param('id') id: string,
+    @Body() body: UpdateSuggestionStatusDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.updateSuggestionStatus(id, body, user);
   }
 
   @Get('announcements')

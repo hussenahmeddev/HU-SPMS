@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -52,6 +53,8 @@ import {
   NotificationPreferences,
   SecurityEventEntry,
   StudentSuggestion,
+  StudentSurvey,
+  SurveyResultsPayload,
 } from '@/types/domain';
 import { exportToCsv } from '@/utils/export';
 
@@ -59,7 +62,7 @@ import { exportToCsv } from '@/utils/export';
 // DONOR PROJECT MONITORING WORKSPACE (Requirement 8)
 // ------------------------------------------------------------------
 export const DonorProjectsWorkspace: React.FC<{
-  mode?: 'projects' | 'register' | 'donors' | 'add-donor' | 'budget' | 'physical' | 'risks';
+  mode?: 'projects' | 'register' | 'donors' | 'add-donor' | 'budget' | 'physical' | 'risks' | 'reports';
 }> = ({ mode = 'projects' }) => {
   const { data: store, isLoading, error, refetch } = useSpmsData();
   const { user, canCreate, canUpdate, canExport } = useAuth();
@@ -542,6 +545,155 @@ export const DonorProjectsWorkspace: React.FC<{
     actionsColumn(true),
   ];
 
+  const projectReportNarrative = (p: DonorProject): { readiness: 'ready' | 'attention' | 'overdue'; summary: string; nextStep: string } => {
+    const risk = assessRisk(p);
+    const latestExp = store.donorExpenditures
+      .filter((e) => e.projectId === p.id)
+      .sort((a, b) => (b.recordedAt || '').localeCompare(a.recordedAt || ''))[0];
+    const budgetPct = risk.budgetUtilization;
+    const milestonePct = p.totalMilestones ? Math.round((p.milestonesCompleted / p.totalMilestones) * 100) : 0;
+    const base = `${p.title} (${p.code}) is implemented by ${p.orgUnitName} with ${p.donorName} funding. Physical accomplishment stands at ${p.physicalActualPercent}% against a ${p.physicalTargetPercent}% target, ${p.milestonesCompleted}/${p.totalMilestones} milestones (${milestonePct}%) are complete, and financial expenditure is ${budgetPct}% of the approved ${(p.approvedBudgetEtb / 1_000_000).toFixed(1)}M ETB budget (${(p.expenditureEtb / 1_000_000).toFixed(1)}M ETB spent).`;
+    if (risk.riskLevel === 'high') {
+      return {
+        readiness: 'overdue',
+        summary: `${base} The project is flagged high risk: ${risk.reasons[0]}`,
+        nextStep: `Submit a revised implementation and budget absorption plan for ${p.code} within 14 days; latest expenditure record: ${latestExp ? `${latestExp.periodLabel} (${latestExp.category})` : 'none logged'}.`,
+      };
+    }
+    if (risk.riskLevel === 'medium' || p.status === 'completed') {
+      return {
+        readiness: p.status === 'completed' ? 'ready' : 'attention',
+        summary: `${base} ${p.status === 'completed' ? 'The project is completed and the final narrative report can be compiled.' : `Attention is required: ${risk.reasons[0]}`}`,
+        nextStep: p.status === 'completed'
+          ? 'Archive final project report with verified completion evidence.'
+          : `Provide a brief variance explanation and corrective action in the next progress report; latest expenditure record: ${latestExp ? latestExp.periodLabel : 'none logged'}.`,
+      };
+    }
+    return {
+      readiness: 'ready',
+      summary: `${base} Implementation is on track with no material schedule or absorption variance.`,
+      nextStep: `Consolidate verified milestone evidence for the next donor progress report; latest expenditure record: ${latestExp ? latestExp.periodLabel : 'none logged'}.`,
+    };
+  };
+
+  const exportProjectReport = (p: DonorProject) => {
+    const narrative = projectReportNarrative(p);
+    const risk = assessRisk(p);
+    exportToCsv(`hu-donor-project-report-${p.code}`, [
+      {
+        Project_Code: p.code,
+        Project_Title: p.title,
+        Donor: p.donorName,
+        Implementing_Unit: p.orgUnitName,
+        Coordinator: p.coordinatorName,
+        Status: p.status,
+        Start_Date: p.startDate,
+        End_Date: p.endDate,
+        Approved_Budget_ETB: p.approvedBudgetEtb,
+        Expenditure_ETB: p.expenditureEtb,
+        Budget_Utilization_Percent: risk.budgetUtilization,
+        Physical_Target_Percent: p.physicalTargetPercent,
+        Physical_Actual_Percent: p.physicalActualPercent,
+        Milestones: `${p.milestonesCompleted}/${p.totalMilestones}`,
+        Risk_Level: risk.riskLevel,
+        Report_Readiness: narrative.readiness,
+        Narrative_Summary: narrative.summary,
+        Recommended_Next_Step: narrative.nextStep,
+        Generated_At: new Date().toISOString(),
+      },
+    ]);
+    notify({ type: 'success', title: 'Project Report Exported', message: `${p.code} report narrative exported to CSV.` });
+  };
+
+  const reportReadinessBadge = (readiness: 'ready' | 'attention' | 'overdue') => {
+    const styles =
+      readiness === 'ready'
+        ? 'bg-emerald-50 text-[#16A36A] border-emerald-200'
+        : readiness === 'attention'
+          ? 'bg-amber-50 text-amber-700 border-amber-200'
+          : 'bg-rose-50 text-[#DC4652] border-rose-200';
+    const label = readiness === 'ready' ? 'Report ready' : readiness === 'attention' ? 'Needs explanation' : 'Action required';
+    return (
+      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${styles}`}>
+        {label}
+      </span>
+    );
+  };
+
+  const reportColumns: TableColumn<DonorProject>[] = [
+    { key: 'code', header: 'Code', accessor: (r) => r.code },
+    {
+      key: 'title',
+      header: 'Project & Donor',
+      accessor: (r) => `${r.title} ${r.donorName}`,
+      render: (r) => (
+        <div>
+          <p className="font-bold text-[#12324D]">{r.title}</p>
+          <p className="text-[11px] text-[#64748B]">{r.donorName} · {r.orgUnitName}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'readiness',
+      header: 'Report Readiness',
+      accessor: (r) => projectReportNarrative(r).readiness,
+      render: (r) => {
+        const narrative = projectReportNarrative(r);
+        return (
+          <div className="space-y-1">
+            {reportReadinessBadge(narrative.readiness)}
+            <p className="max-w-64 text-[10px] leading-snug text-[#64748B]">{narrative.nextStep}</p>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'narrative',
+      header: 'Progress Narrative',
+      sortable: false,
+      accessor: (r) => r.id,
+      render: (r) => (
+        <p className="max-w-80 text-[11px] leading-relaxed text-[#12324D]">{projectReportNarrative(r).summary}</p>
+      ),
+    },
+    {
+      key: 'physical',
+      header: 'Physical vs Financial',
+      accessor: (r) => r.physicalActualPercent,
+      render: (r) => {
+        const risk = assessRisk(r);
+        return (
+          <div className="text-[11px]">
+            <p className="font-semibold text-[#12324D]">Physical {r.physicalActualPercent}% / Target {r.physicalTargetPercent}%</p>
+            <p className="text-[#64748B]">Financial {risk.budgetUtilization}% · {r.milestonesCompleted}/{r.totalMilestones} milestones</p>
+          </div>
+        );
+      },
+    },
+    { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
+    {
+      key: 'actions',
+      header: 'Actions',
+      sortable: false,
+      accessor: (r) => r.id,
+      render: (r) => (
+        <div className="flex flex-wrap gap-1.5">
+          {viewButton(r)}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              exportProjectReport(r);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
+          >
+            <Download className="h-3 w-3" /> Report CSV
+          </button>
+        </div>
+      ),
+    },
+  ];
+
   const donorColumns: TableColumn<DonorOrganization>[] = [
     { key: 'code', header: 'Code', accessor: (r) => r.code },
     { key: 'name', header: 'Donor Organization', accessor: (r) => r.name, render: (r) => <span className="font-bold text-[#12324D]">{r.name}</span> },
@@ -561,7 +713,9 @@ export const DonorProjectsWorkspace: React.FC<{
           ? 'Donor Project Physical Implementation & Milestones'
           : mode === 'risks'
             ? 'Donor Project Funding & Implementation Risks'
-            : 'Donor-Funded Project Monitoring (Planned vs Actual Implementation)';
+            : mode === 'reports'
+              ? 'Donor Project Progress Reports & Reporting Readiness'
+              : 'Donor-Funded Project Monitoring (Planned vs Actual Implementation)';
   const description =
     mode === 'budget'
       ? 'Approved budgets, allocations, expenditures, absorption rates and budget variances computed from verified project expenditure records.'
@@ -569,7 +723,9 @@ export const DonorProjectsWorkspace: React.FC<{
         ? 'Planned versus actual physical implementation, schedule variance and milestone completion across donor-funded projects.'
         : mode === 'risks'
           ? 'Delayed projects, financial absorption gaps, schedule slippage and funding risks requiring executive follow-up.'
-          : 'Side-by-side tracking of physical deliverables, milestones, approved budgets & expenditures. Financial spend is tracked independently from physical progress.';
+          : mode === 'reports'
+            ? 'Auto-compiled project progress narratives combining physical accomplishments, budget absorption, milestones, risks and recommended next steps for donor reporting.'
+            : 'Side-by-side tracking of physical deliverables, milestones, approved budgets & expenditures. Financial spend is tracked independently from physical progress.';
 
   const activeProjects =
     mode === 'budget' ? [...projects].sort((a, b) => assessRisk(b).budgetUtilization - assessRisk(a).budgetUtilization) : projects;
@@ -587,6 +743,43 @@ export const DonorProjectsWorkspace: React.FC<{
           <h2 className="text-lg font-bold text-[#12324D]">{heading}</h2>
           <p className="text-xs text-[#64748B]">{description}</p>
         </div>
+        {mode === 'reports' && (
+          <button
+            type="button"
+            onClick={() => {
+              const rows = activeProjects.map((p) => {
+                const risk = assessRisk(p);
+                const narrative = projectReportNarrative(p);
+                return {
+                  Project_Code: p.code,
+                  Project_Title: p.title,
+                  Donor: p.donorName,
+                  Implementing_Unit: p.orgUnitName,
+                  Status: p.status,
+                  Approved_Budget_ETB: p.approvedBudgetEtb,
+                  Expenditure_ETB: p.expenditureEtb,
+                  Budget_Utilization_Percent: risk.budgetUtilization,
+                  Physical_Target_Percent: p.physicalTargetPercent,
+                  Physical_Actual_Percent: p.physicalActualPercent,
+                  Milestones: `${p.milestonesCompleted}/${p.totalMilestones}`,
+                  Risk_Level: risk.riskLevel,
+                  Report_Readiness: narrative.readiness,
+                  Narrative_Summary: narrative.summary,
+                  Recommended_Next_Step: narrative.nextStep,
+                };
+              });
+              if (!rows.length) {
+                notify({ type: 'warning', title: 'Nothing to Export', message: 'No donor projects match the current view.' });
+                return;
+              }
+              exportToCsv('hu-donor-portfolio-progress-report', rows);
+              notify({ type: 'success', title: 'Portfolio Report Exported', message: `${rows.length} project report(s) exported to CSV.` });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+          >
+            <Download className="h-4 w-4 text-[#1166A5]" /> Export Portfolio Report
+          </button>
+        )}
         {canCreate('donor_projects') && (
           <div className="flex gap-2">
             <button type="button" onClick={() => setDonorModal(true)} className="inline-flex items-center gap-1.5 rounded-xl border border-[#1166A5] px-3.5 py-2 text-xs font-semibold text-[#1166A5]">
@@ -670,7 +863,9 @@ export const DonorProjectsWorkspace: React.FC<{
                   ? physicalColumns
                   : mode === 'risks'
                     ? riskColumns
-                    : projectColumns
+                    : mode === 'reports'
+                      ? reportColumns
+                      : projectColumns
             }
             rowKey={(r) => r.id}
             filters={projectFilters}
@@ -821,6 +1016,26 @@ export const DonorProjectsWorkspace: React.FC<{
                   <li key={reason}>{reason}</li>
                 ))}
               </ul>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">Project Progress Report Narrative</h4>
+                <div className="flex items-center gap-2">
+                  {reportReadinessBadge(projectReportNarrative(detailProject).readiness)}
+                  <button
+                    type="button"
+                    onClick={() => exportProjectReport(detailProject)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
+                  >
+                    <Download className="h-3 w-3" /> Export Report CSV
+                  </button>
+                </div>
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-[#12324D]">{projectReportNarrative(detailProject).summary}</p>
+              <p className="mt-2 rounded-lg bg-slate-50 p-3 text-xs leading-relaxed text-[#64748B]">
+                <strong className="text-[#12324D]">Recommended next step:</strong> {projectReportNarrative(detailProject).nextStep}
+              </p>
             </div>
 
             <div>
@@ -2149,65 +2364,602 @@ export const StudentEngagementWorkspace: React.FC<{
   const [surveyBusyId, setSurveyBusyId] = useState<string | null>(null);
   const [sugSaving, setSugSaving] = useState(false);
   const [responseSaving, setResponseSaving] = useState(false);
+  const [surveyOpen, setSurveyOpen] = useState(false);
+  const [surveySaving, setSurveySaving] = useState(false);
+  const [surveyError, setSurveyError] = useState('');
+  const [surveyForm, setSurveyForm] = useState<{
+    title: string;
+    description: string;
+    reportingPeriod: string;
+    deadline: string;
+    questions: Array<{ prompt: string; type: 'rating' | 'text' }>;
+  }>({ title: '', description: '', reportingPeriod: '', deadline: '', questions: [{ prompt: '', type: 'rating' }] });
+  const [resultsSurvey, setResultsSurvey] = useState<StudentSurvey | null>(null);
+  const [resultsPayload, setResultsPayload] = useState<SurveyResultsPayload | null>(null);
+  const [resultsLoading, setResultsLoading] = useState(false);
+  const [resultsError, setResultsError] = useState('');
+  const [suggestionStatusFilter, setSuggestionStatusFilter] = useState<'all' | StudentSuggestion['status']>('all');
+  const [suggestionBusyId, setSuggestionBusyId] = useState<string | null>(null);
 
   if (error) return <ErrorState message="Unable to load student engagement records." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
 
   if (mode === 'surveys' || mode === 'survey-results') {
+    const canManageSurveys = canCreate('surveys');
+    const isResultsMode = mode === 'survey-results';
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const surveys = [...store.surveys].sort((a, b) => (a.deadline || '').localeCompare(b.deadline || ''));
+    const totalResponses = surveys.reduce((sum, srv) => sum + srv.totalResponses, 0);
+    const activeSurveys = surveys.filter((srv) => srv.status === 'active');
+    const closedSurveys = surveys.filter((srv) => srv.status === 'closed');
+    const avgResponses = surveys.length ? Math.round(totalResponses / surveys.length) : 0;
+
+    const openSurveyCreate = () => {
+      setSurveyError('');
+      setSurveyForm({
+        title: '',
+        description: '',
+        reportingPeriod: store.settings.currentAcademicYear || '',
+        deadline: '',
+        questions: [{ prompt: '', type: 'rating' }],
+      });
+      setSurveyOpen(true);
+    };
+
+    const submitSurvey = async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (surveySaving) return;
+      const title = surveyForm.title.trim();
+      const description = surveyForm.description.trim();
+      const reportingPeriod = surveyForm.reportingPeriod.trim();
+      const deadline = surveyForm.deadline.trim();
+      const questions = surveyForm.questions
+        .map((question) => ({ prompt: question.prompt.trim(), type: question.type }))
+        .filter((question) => question.prompt.length > 0);
+      if (title.length < 5) {
+        setSurveyError('Survey title must be at least 5 characters.');
+        return;
+      }
+      if (description.length < 10) {
+        setSurveyError('Survey description must be at least 10 characters.');
+        return;
+      }
+      if (!reportingPeriod) {
+        setSurveyError('Reporting period is required.');
+        return;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+        setSurveyError('Choose a valid survey deadline.');
+        return;
+      }
+      if (questions.length === 0) {
+        setSurveyError('Add at least one survey question.');
+        return;
+      }
+      if (questions.some((question) => question.prompt.length < 5)) {
+        setSurveyError('Each survey question must be at least 5 characters.');
+        return;
+      }
+      if (store.surveys.some((srv) => srv.title === title && srv.reportingPeriod === reportingPeriod)) {
+        setSurveyError('A survey with this title already exists for the selected reporting period.');
+        return;
+      }
+      setSurveySaving(true);
+      setSurveyError('');
+      try {
+        await spmsService.createSurvey({
+          title,
+          description,
+          reportingPeriod,
+          deadline,
+          status: 'active',
+          questions,
+        });
+        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+        notify({ type: 'success', title: 'Survey Published', message: title });
+        setSurveyOpen(false);
+      } catch (err) {
+        setSurveyError(err instanceof Error ? err.message : 'Unable to create survey.');
+      } finally {
+        setSurveySaving(false);
+      }
+    };
+
+    const toggleSurveyStatus = async (srv: StudentSurvey) => {
+      if (surveyBusyId) return;
+      const nextStatus: StudentSurvey['status'] = srv.status === 'active' ? 'closed' : 'active';
+      const confirmed = window.confirm(
+        nextStatus === 'closed'
+          ? `Close "${srv.title}"? Students will no longer be able to submit responses.`
+          : `Reopen "${srv.title}" for student responses?`
+      );
+      if (!confirmed) return;
+      setSurveyBusyId(srv.id);
+      try {
+        await spmsService.updateSurveyStatus(srv.id, nextStatus);
+        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+        notify({
+          type: 'success',
+          title: nextStatus === 'closed' ? 'Survey Closed' : 'Survey Reopened',
+          message: srv.title,
+        });
+      } catch (err) {
+        notify({
+          type: 'error',
+          title: 'Unable to Update Survey',
+          message: err instanceof Error ? err.message : 'Please try again.',
+        });
+      } finally {
+        setSurveyBusyId(null);
+      }
+    };
+
+    const openSurveyResults = async (srv: StudentSurvey) => {
+      setResultsSurvey(srv);
+      setResultsPayload(null);
+      setResultsError('');
+      setResultsLoading(true);
+      try {
+        setResultsPayload(await spmsService.getSurveyResults(srv.id));
+      } catch (err) {
+        setResultsError(err instanceof Error ? err.message : 'Unable to load survey results.');
+      } finally {
+        setResultsLoading(false);
+      }
+    };
+
+    const exportSurveyResults = () => {
+      if (!resultsPayload) return;
+      const rows: Record<string, unknown>[] = resultsPayload.questions.flatMap((question): Record<string, unknown>[] =>
+        question.type === 'rating'
+          ? Object.entries(question.distribution || {}).map(([rating, count]) => ({
+              Survey: resultsPayload.title,
+              Question: question.prompt,
+              Question_Type: 'Rating',
+              Response_Count: question.responseCount,
+              Average_Rating: question.averageRating ?? '',
+              Rating_Value: rating,
+              Rating_Count: count,
+            }))
+          : [
+              {
+                Survey: resultsPayload.title,
+                Question: question.prompt,
+                Question_Type: 'Text',
+                Response_Count: question.responseCount,
+                Average_Rating: '',
+                Rating_Value: '',
+                Rating_Count: '',
+              },
+            ]
+      );
+      if (!rows.length) {
+        notify({ type: 'warning', title: 'No Results to Export', message: 'This survey has no questions to export.' });
+        return;
+      }
+      exportToCsv(`hu-survey-results-${resultsPayload.surveyId}`, rows);
+      notify({ type: 'success', title: 'Survey Results Exported', message: 'Anonymised aggregate results exported to CSV.' });
+    };
+
     return (
       <div className="space-y-5">
-        <div>
-          <h2 className="text-lg font-bold text-[#12324D]">
-            {mode === 'survey-results' ? 'Student Survey Analytics & Participation' : 'Active University Surveys'}
-          </h2>
-          <p className="text-xs text-[#64748B]">Collect structured student feedback on strategic priorities and campus services.</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">
+              {isResultsMode ? 'Student Survey Results & Participation Analytics' : 'Student Engagement Surveys'}
+            </h2>
+            <p className="text-xs text-[#64748B]">
+              {isResultsMode
+                ? 'Analyse response volumes, participation rates and per-question results. Responses are reported in aggregate only.'
+                : 'Collect structured student feedback on strategic priorities and campus services.'}
+            </p>
+          </div>
+          {canManageSurveys && (
+            <button
+              type="button"
+              onClick={openSurveyCreate}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+            >
+              <Plus className="h-4 w-4" /> New Survey
+            </button>
+          )}
         </div>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {store.surveys.map((srv) => (
-            <div key={srv.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#1166A5]">{srv.reportingPeriod}</span>
-                <StatusBadge status={srv.userResponded ? 'completed' : srv.status} />
+
+        <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-[11px] text-[#12324D]">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#1166A5]" />
+          <p>
+            <strong>Privacy notice:</strong> student identities are never attached to survey results. SPDO only sees aggregate
+            participation counts and anonymised per-question summaries; free-text comments are displayed without respondent
+            details.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Total Surveys</p>
+            <p className="mt-1 text-2xl font-bold text-[#12324D]">{surveys.length}</p>
+            <p className="text-[10px] text-[#64748B]">{closedSurveys.length} closed</p>
+          </div>
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-card">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#16A36A]">Active Surveys</p>
+            <p className="mt-1 text-2xl font-bold text-[#16A36A]">{activeSurveys.length}</p>
+            <p className="text-[10px] text-[#64748B]">Accepting responses</p>
+          </div>
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/60 p-4 shadow-card">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1166A5]">Total Responses</p>
+            <p className="mt-1 text-2xl font-bold text-[#1166A5]">{totalResponses}</p>
+            <p className="text-[10px] text-[#64748B]">Anonymised submissions</p>
+          </div>
+          <div className="rounded-2xl border border-violet-200 bg-violet-50/60 p-4 shadow-card">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-violet-700">Avg Responses / Survey</p>
+            <p className="mt-1 text-2xl font-bold text-violet-700">{avgResponses}</p>
+            <p className="text-[10px] text-[#64748B]">Participation benchmark</p>
+          </div>
+        </div>
+
+        {isResultsMode && (
+          <ChartCard
+            title="Survey Participation"
+            subtitle="Number of anonymised responses received per survey"
+            unit="Responses"
+          >
+            <ComparisonBarChart
+              data={surveys.map((srv) => ({
+                name: srv.title.length > 28 ? `${srv.title.slice(0, 26)}…` : srv.title,
+                responses: srv.totalResponses,
+              }))}
+              xKey="name"
+              bars={[{ key: 'responses', name: 'Responses', color: '#1166A5' }]}
+              height={240}
+            />
+          </ChartCard>
+        )}
+
+        {surveys.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-card">
+            <p className="text-sm font-semibold text-[#12324D]">No surveys available</p>
+            <p className="mt-1 text-xs text-[#64748B]">
+              {canManageSurveys ? 'Create a survey to start collecting student feedback.' : 'Check back soon for new surveys.'}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {surveys.map((srv) => {
+              const deadlinePassed = Boolean(srv.deadline) && srv.deadline < todayIso;
+              return (
+                <div key={srv.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#1166A5]">{srv.reportingPeriod}</span>
+                    <div className="flex items-center gap-2">
+                      {deadlinePassed && srv.status === 'active' && (
+                        <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">Deadline passed</span>
+                      )}
+                      <StatusBadge status={srv.status === 'active' ? 'active' : 'closed'} />
+                    </div>
+                  </div>
+                  <h3 className="mt-2 text-sm font-bold text-[#12324D]">{srv.title}</h3>
+                  <p className="mt-1 text-xs text-[#64748B]">{srv.description}</p>
+                  <div className="mt-3 space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
+                    {srv.questions.map((q) => (
+                      <p key={q.id} className="text-[#12324D]">
+                        • {q.prompt}{' '}
+                        <span className="text-[10px] uppercase text-[#64748B]">({q.type})</span>
+                      </p>
+                    ))}
+                  </div>
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[#64748B]">
+                      {srv.totalResponses} responses · Closes {srv.deadline || '—'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void openSurveyResults(srv)}
+                        className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+                      >
+                        View Results
+                      </button>
+                      {canManageSurveys && (
+                        <button
+                          type="button"
+                          disabled={surveyBusyId === srv.id}
+                          onClick={() => void toggleSurveyStatus(srv)}
+                          className={`rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-60 ${
+                            srv.status === 'active'
+                              ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                              : 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {surveyBusyId === srv.id ? 'Updating...' : srv.status === 'active' ? 'Close Survey' : 'Reopen Survey'}
+                        </button>
+                      )}
+                      {user?.role === 'STUDENT' && srv.status === 'active' && !srv.userResponded && (
+                        <button
+                          type="button"
+                          disabled={Boolean(surveyBusyId)}
+                          onClick={async () => {
+                            if (surveyBusyId) return;
+                            setSurveyBusyId(srv.id);
+                            try {
+                              await spmsService.submitSurveyResponse(srv.id);
+                              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                              notify({ type: 'success', title: 'Survey Response Submitted', message: 'Thank you for participating!' });
+                            } catch (err) {
+                              notify({
+                                type: 'error',
+                                title: 'Unable to Submit Response',
+                                message: err instanceof Error ? err.message : 'Please try again.',
+                              });
+                            } finally {
+                              setSurveyBusyId(null);
+                            }
+                          }}
+                          className="rounded-xl bg-[#1166A5] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                        >
+                          {surveyBusyId === srv.id ? 'Submitting...' : 'Submit Feedback'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <Modal
+          open={surveyOpen}
+          onClose={() => {
+            if (surveySaving) return;
+            setSurveyOpen(false);
+            setSurveyError('');
+          }}
+          title="Create Student Engagement Survey"
+          subtitle="Published surveys are immediately visible to students until their deadline."
+          size="lg"
+        >
+          <form onSubmit={submitSurvey} className="space-y-4">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Survey Title *</label>
+              <input
+                value={surveyForm.title}
+                onChange={(e) => setSurveyForm((prev) => ({ ...prev, title: e.target.value }))}
+                placeholder="e.g. FY 2026/27 Student Services Feedback Survey"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Description *</label>
+              <textarea
+                rows={2}
+                value={surveyForm.description}
+                onChange={(e) => setSurveyForm((prev) => ({ ...prev, description: e.target.value }))}
+                placeholder="Purpose of the survey and how results will be used..."
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Reporting Period *</label>
+                <select
+                  value={surveyForm.reportingPeriod}
+                  onChange={(e) => setSurveyForm((prev) => ({ ...prev, reportingPeriod: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="">Select reporting period...</option>
+                  {Array.from(new Set(store.reportingCycles.map((cycle) => cycle.name))).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
               </div>
-              <h3 className="mt-2 text-sm font-bold text-[#12324D]">{srv.title}</h3>
-              <p className="mt-1 text-xs text-[#64748B]">{srv.description}</p>
-              <div className="mt-3 space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
-                {srv.questions.map((q) => (
-                  <p key={q.id} className="text-[#12324D]">• {q.prompt}</p>
-                ))}
-              </div>
-              <div className="mt-4 flex items-center justify-between">
-                <span className="text-xs text-[#64748B]">{srv.totalResponses} responses · Closes {srv.deadline}</span>
-                {user?.role === 'STUDENT' && !srv.userResponded && (
-                  <button
-                    type="button"
-                    disabled={Boolean(surveyBusyId)}
-                    onClick={async () => {
-                      if (surveyBusyId) return;
-                      setSurveyBusyId(srv.id);
-                      try {
-                        await spmsService.submitSurveyResponse(srv.id);
-                        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
-                        notify({ type: 'success', title: 'Survey Response Submitted', message: 'Thank you for participating!' });
-                      } catch (err) {
-                        notify({
-                          type: 'error',
-                          title: 'Unable to Submit Response',
-                          message: err instanceof Error ? err.message : 'Please try again.',
-                        });
-                      } finally {
-                        setSurveyBusyId(null);
-                      }
-                    }}
-                    className="rounded-xl bg-[#1166A5] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-                  >
-                    {surveyBusyId === srv.id ? 'Submitting...' : 'Submit Feedback'}
-                  </button>
-                )}
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Response Deadline *</label>
+                <input
+                  type="date"
+                  value={surveyForm.deadline}
+                  onChange={(e) => setSurveyForm((prev) => ({ ...prev, deadline: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
               </div>
             </div>
-          ))}
-        </div>
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <label className="text-xs font-semibold">Survey Questions *</label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSurveyForm((prev) => ({
+                      ...prev,
+                      questions: [...prev.questions, { prompt: '', type: 'rating' }],
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-50"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Question
+                </button>
+              </div>
+              <div className="space-y-2">
+                {surveyForm.questions.map((question, index) => (
+                  <div key={index} className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 p-2">
+                    <span className="text-[11px] font-bold text-[#64748B]">Q{index + 1}</span>
+                    <input
+                      value={question.prompt}
+                      onChange={(e) =>
+                        setSurveyForm((prev) => ({
+                          ...prev,
+                          questions: prev.questions.map((q, idx) => (idx === index ? { ...q, prompt: e.target.value } : q)),
+                        }))
+                      }
+                      placeholder="Enter question text..."
+                      className="min-w-48 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                    />
+                    <select
+                      value={question.type}
+                      onChange={(e) =>
+                        setSurveyForm((prev) => ({
+                          ...prev,
+                          questions: prev.questions.map((q, idx) =>
+                            idx === index ? { ...q, type: e.target.value as 'rating' | 'text' } : q
+                          ),
+                        }))
+                      }
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                    >
+                      <option value="rating">Rating (1–5)</option>
+                      <option value="text">Open text</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={surveyForm.questions.length <= 1}
+                      onClick={() =>
+                        setSurveyForm((prev) => ({
+                          ...prev,
+                          questions: prev.questions.filter((_, idx) => idx !== index),
+                        }))
+                      }
+                      className="rounded-lg border border-rose-200 px-2 py-1.5 text-[11px] font-semibold text-rose-700 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+            {surveyError && (
+              <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-[#DC4652]">
+                {surveyError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={surveySaving}
+                onClick={() => {
+                  setSurveyOpen(false);
+                  setSurveyError('');
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={surveySaving}
+                className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {surveySaving ? 'Publishing...' : 'Publish Survey'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+
+        <Modal
+          open={Boolean(resultsSurvey)}
+          onClose={() => {
+            setResultsSurvey(null);
+            setResultsPayload(null);
+            setResultsError('');
+          }}
+          title={resultsSurvey ? `Survey Results — ${resultsSurvey.title}` : 'Survey Results'}
+          subtitle={resultsSurvey ? `${resultsSurvey.reportingPeriod} · Deadline ${resultsSurvey.deadline} · Aggregate & anonymised` : undefined}
+          size="xl"
+        >
+          {resultsLoading && (
+            <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+              Loading anonymised survey results...
+            </p>
+          )}
+          {resultsError && (
+            <div className="space-y-3">
+              <p className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-[#DC4652]">{resultsError}</p>
+              <button
+                type="button"
+                onClick={() => resultsSurvey && void openSurveyResults(resultsSurvey)}
+                className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {resultsPayload && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <div>
+                    <p className="text-[10px] uppercase text-[#64748B]">Total Responses</p>
+                    <p className="text-lg font-bold text-[#1166A5]">{resultsPayload.totalResponses}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-[#64748B]">Status</p>
+                    <p className="mt-1"><StatusBadge status={resultsPayload.status === 'active' ? 'active' : 'closed'} /></p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-[#64748B]">Generated</p>
+                    <p className="mt-1 text-xs font-semibold text-[#12324D]">{new Date(resultsPayload.generatedAt).toLocaleString()}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={exportSurveyResults}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#1166A5]" /> Export Results CSV
+                </button>
+              </div>
+
+              {resultsPayload.questions.map((question, index) => (
+                <div key={question.id} className="rounded-xl border border-slate-200 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="text-xs font-bold text-[#12324D]">
+                      Q{index + 1}. {question.prompt}
+                    </p>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-[#64748B]">
+                      {question.responseCount} response(s)
+                    </span>
+                  </div>
+                  {question.type === 'rating' ? (
+                    <div className="mt-3 space-y-2">
+                      <p className="text-xs text-[#64748B]">
+                        Average rating:{' '}
+                        <strong className="text-[#1166A5]">{question.averageRating ?? 0} / 5</strong>
+                      </p>
+                      {['5', '4', '3', '2', '1'].map((rating) => {
+                        const count = Number(question.distribution?.[rating] || 0);
+                        const pct = question.responseCount ? Math.round((count / question.responseCount) * 100) : 0;
+                        return (
+                          <div key={rating} className="flex items-center gap-2 text-[11px]">
+                            <span className="w-8 font-semibold text-[#12324D]">{rating}★</span>
+                            <div className="h-2 flex-1 rounded-full bg-slate-100">
+                              <div className="h-full rounded-full bg-[#1166A5]" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="w-20 text-right text-[#64748B]">{count} ({pct}%)</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="mt-3">
+                      {question.textResponses && question.textResponses.length > 0 ? (
+                        <ul className="space-y-1.5 text-xs text-[#12324D]">
+                          {question.textResponses.map((response, idx) => (
+                            <li key={idx} className="rounded-lg bg-slate-50 px-3 py-2">
+                              “{response}” <span className="text-[10px] text-[#64748B]">— Anonymous respondent</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="rounded-lg border border-dashed border-slate-200 p-3 text-[11px] text-[#64748B]">
+                          Open-text responses are collected anonymously and summarised qualitatively. No respondent
+                          identities are stored or displayed.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
       </div>
     );
   }
@@ -2640,11 +3392,97 @@ export const StudentEngagementWorkspace: React.FC<{
     );
   }
 
+  const suggestionStatuses: StudentSuggestion['status'][] = ['submitted', 'under_review', 'responded', 'implemented'];
+  const visibleSuggestions =
+    suggestionStatusFilter === 'all'
+      ? store.suggestions
+      : store.suggestions.filter((suggestion) => suggestion.status === suggestionStatusFilter);
+  const changeSuggestionStatus = async (suggestion: StudentSuggestion, status: StudentSuggestion['status']) => {
+    if (suggestionBusyId) return;
+    if (
+      status === 'implemented' &&
+      !window.confirm(`Mark "${suggestion.title}" as implemented? Students will see it as completed.`)
+    ) {
+      return;
+    }
+    setSuggestionBusyId(suggestion.id);
+    try {
+      await spmsService.updateSuggestionStatus(
+        suggestion.id,
+        status,
+        suggestion.officialResponse,
+        user?.fullName || 'SPDO'
+      );
+      await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+      notify({
+        type: 'success',
+        title: 'Suggestion Updated',
+        message: `Status changed to ${status.replace(/_/g, ' ')}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Unable to Update Suggestion',
+        message: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setSuggestionBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
         <h2 className="text-lg font-bold text-[#12324D]">Student Suggestions & Institutional Responses</h2>
-        <p className="text-xs text-[#64748B]">Submit campus suggestions and track official review status.</p>
+        <p className="text-xs text-[#64748B]">
+          {canReview('suggestions')
+            ? 'Review student suggestions, track response status and publish official institutional responses.'
+            : 'Submit campus suggestions and track official review status.'}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {suggestionStatuses.map((status) => (
+          <button
+            key={status}
+            type="button"
+            onClick={() => setSuggestionStatusFilter(status)}
+            className={`rounded-2xl border p-4 text-left shadow-card transition ${
+              suggestionStatusFilter === status ? 'border-[#1166A5] bg-sky-50/70' : 'border-slate-200 bg-white hover:bg-slate-50'
+            }`}
+          >
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+              {status.replace(/_/g, ' ')}
+            </p>
+            <p className="mt-1 text-2xl font-bold text-[#12324D]">
+              {store.suggestions.filter((suggestion) => suggestion.status === status).length}
+            </p>
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-2 text-xs font-semibold">
+        <button
+          type="button"
+          onClick={() => setSuggestionStatusFilter('all')}
+          className={`rounded-xl px-3 py-1.5 ${
+            suggestionStatusFilter === 'all' ? 'bg-[#1166A5] text-white' : 'bg-white text-[#64748B] hover:bg-slate-100'
+          }`}
+        >
+          All ({store.suggestions.length})
+        </button>
+        {suggestionStatuses.map((status) => (
+          <button
+            key={status}
+            type="button"
+            onClick={() => setSuggestionStatusFilter(status)}
+            className={`rounded-xl px-3 py-1.5 ${
+              suggestionStatusFilter === status ? 'bg-[#1166A5] text-white' : 'bg-white text-[#64748B] hover:bg-slate-100'
+            }`}
+          >
+            {status.replace(/_/g, ' ')} ({store.suggestions.filter((suggestion) => suggestion.status === status).length})
+          </button>
+        ))}
       </div>
 
       {canCreate('suggestions') && (
@@ -2712,7 +3550,12 @@ export const StudentEngagementWorkspace: React.FC<{
       )}
 
       <div className="space-y-3">
-        {store.suggestions.map((s) => (
+        {visibleSuggestions.length === 0 && (
+          <p className="rounded-2xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-[#64748B]">
+            No suggestions match the selected status filter.
+          </p>
+        )}
+        {visibleSuggestions.map((s) => (
           <div key={s.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-[#1166A5]">{s.category}</span>
@@ -2720,19 +3563,49 @@ export const StudentEngagementWorkspace: React.FC<{
             </div>
             <h4 className="mt-1.5 text-sm font-bold text-[#12324D]">{s.title}</h4>
             <p className="mt-1 text-xs text-[#64748B]">{s.description}</p>
+            <p className="mt-2 text-[11px] text-[#64748B]">
+              Submitted by <strong className="text-[#12324D]">{s.submittedBy}</strong> on {s.submittedAt}
+            </p>
             {s.officialResponse && (
               <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-[#12324D]">
                 <strong className="text-[#16A36A]">Official Response ({s.respondedBy}):</strong> {s.officialResponse}
               </div>
             )}
-            {canReview('suggestions') && s.status !== 'responded' && s.status !== 'implemented' && (
-              <button
-                type="button"
-                onClick={() => setRespondTarget(s)}
-                className="mt-3 rounded-xl bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#1166A5]"
-              >
-                Respond to Student
-              </button>
+            {canReview('suggestions') && s.status !== 'implemented' && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {s.status === 'submitted' && (
+                  <button
+                    type="button"
+                    disabled={suggestionBusyId === s.id}
+                    onClick={() => void changeSuggestionStatus(s, 'under_review')}
+                    className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
+                  >
+                    {suggestionBusyId === s.id ? 'Updating...' : 'Start Review'}
+                  </button>
+                )}
+                {s.status !== 'responded' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResponseNote(s.officialResponse || '');
+                      setRespondTarget(s);
+                    }}
+                    className="rounded-xl bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#1166A5]"
+                  >
+                    {s.status === 'under_review' ? 'Respond to Student' : 'Record Response'}
+                  </button>
+                )}
+                {(s.status === 'responded' || (s.status === 'under_review' && s.officialResponse)) && (
+                  <button
+                    type="button"
+                    disabled={suggestionBusyId === s.id}
+                    onClick={() => void changeSuggestionStatus(s, 'implemented')}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                  >
+                    {suggestionBusyId === s.id ? 'Updating...' : 'Mark Implemented'}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ))}
@@ -2743,6 +3616,14 @@ export const StudentEngagementWorkspace: React.FC<{
           onSubmit={async (e) => {
             e.preventDefault();
             if (!respondTarget || responseSaving) return;
+            if (responseNote.trim().length < 10) {
+              notify({
+                type: 'error',
+                title: 'Response Too Short',
+                message: 'Official responses must be at least 10 characters.',
+              });
+              return;
+            }
             setResponseSaving(true);
             try {
               await spmsService.respondToSuggestion(respondTarget.id, responseNote.trim(), user?.fullName || 'SPDO');
@@ -2782,6 +3663,7 @@ export const StudentEngagementWorkspace: React.FC<{
 export const NotificationsWorkspace: React.FC = () => {
   const { user } = useAuth();
   const { notify } = useToast();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: store, isLoading, error, refetch } = useSpmsData();
   const [tab, setTab] = useState<'all' | 'unread' | 'preferences'>('all');
@@ -2789,6 +3671,8 @@ export const NotificationsWorkspace: React.FC = () => {
   const [markingAll, setMarkingAll] = useState(false);
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [notifSearch, setNotifSearch] = useState('');
+  const [notifType, setNotifType] = useState<'all' | AppNotification['type']>('all');
 
   const {
     data: prefs,
@@ -2816,9 +3700,87 @@ export const NotificationsWorkspace: React.FC = () => {
   }
   if (isLoading || !store || !user) return <DashboardSkeleton />;
 
+  const roleBasePath: Partial<Record<typeof user.role, string>> = {
+    SPDO: '/planning',
+    PRESIDENT: '/executive',
+    DEAN: '/dean',
+    DEPARTMENT_HEAD: '/department',
+    DONOR_COORDINATOR: '/donor',
+    AUDITOR: '/audit',
+    STUDENT: '/student',
+    SYSTEM_ADMIN: '/admin',
+  };
+  const resolveNotificationPath = (notification: AppNotification): string | null => {
+    const link = (notification.linkPath || '').trim();
+    if (!link) return null;
+    const base = roleBasePath[user.role];
+    if (!base) return null;
+    if (link === base || link.startsWith(`${base}/`)) return link;
+    if (user.role === 'SPDO') {
+      const lower = link.toLowerCase();
+      if (lower.includes('report')) {
+        if (lower.includes('returned')) return '/planning/reports/returned';
+        if (lower.includes('pending') || lower.includes('review')) return '/planning/reports/pending';
+        if (lower.includes('approved')) return '/planning/reports/approved';
+        return '/planning/reports';
+      }
+      if (lower.includes('cycle') || lower.includes('period') || lower.includes('deadline')) return '/planning/cycles';
+      if (lower.includes('survey') || lower.includes('engagement')) return '/planning/engagement/surveys';
+      if (lower.includes('suggestion')) return '/planning/engagement/suggestions';
+      if (lower.includes('donor')) return '/planning/donor/projects';
+      if (lower.includes('kpi') || lower.includes('analytics') || lower.includes('decision')) return '/planning/analytics/kpis';
+      if (lower.includes('plan')) return '/planning/plans';
+      if (lower.includes('objective')) return '/planning/objectives';
+    }
+    return null;
+  };
+  const openNotificationTarget = (notification: AppNotification) => {
+    const target = resolveNotificationPath(notification);
+    if (!target) {
+      notify({
+        type: 'info',
+        title: 'No Linked Page in Your Workspace',
+        message: 'This alert belongs to another actor workspace and has no direct equivalent page here.',
+      });
+      return;
+    }
+    setSelectedNotif(null);
+    navigate(target);
+  };
+
   const myNotifs = store.notifications.filter((n) => n.targetRoles.includes(user.role));
   const unreadNotifs = myNotifs.filter((n) => !n.isRead);
-  const visibleNotifs = tab === 'unread' ? unreadNotifs : myNotifs;
+  const notifTypeOptions: Array<{ value: 'all' | AppNotification['type']; label: string }> = [
+    { value: 'all', label: 'All Types' },
+    { value: 'action_required', label: 'Action Required' },
+    { value: 'warning', label: 'Warnings' },
+    { value: 'info', label: 'Information' },
+    { value: 'success', label: 'Success' },
+  ];
+  const visibleNotifs = myNotifs
+    .filter((n) => (tab === 'unread' ? !n.isRead : true))
+    .filter((n) => (notifType === 'all' ? true : n.type === notifType))
+    .filter((n) => {
+      const query = notifSearch.trim().toLowerCase();
+      if (!query) return true;
+      return `${n.title} ${n.message} ${n.type}`.toLowerCase().includes(query);
+    });
+
+  const exportNotifications = () => {
+    if (!visibleNotifs.length) {
+      notify({ type: 'warning', title: 'Nothing to Export', message: 'No notifications match the current filters.' });
+      return;
+    }
+    exportToCsv('hu-notifications-history', visibleNotifs.map((n) => ({
+      Title: n.title,
+      Type: n.type,
+      Message: n.message,
+      Status: n.isRead ? 'Read' : 'Unread',
+      Created_At: n.createdAt,
+      Linked_Page: n.linkPath || '',
+    })));
+    notify({ type: 'success', title: 'Notification History Exported', message: `${visibleNotifs.length} notification(s) exported to CSV.` });
+  };
 
   const handleMarkAllRead = async () => {
     if (markingAll || unreadNotifs.length === 0) return;
@@ -2864,14 +3826,23 @@ export const NotificationsWorkspace: React.FC = () => {
             Real-time alerts tailored for {ACTOR_ROLES[user.role].label} ({unreadNotifs.length} unread).
           </p>
         </div>
-        <button
-          type="button"
-          disabled={markingAll || unreadNotifs.length === 0}
-          onClick={handleMarkAllRead}
-          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#1166A5] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {markingAll ? 'Marking...' : 'Mark All Read'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={exportNotifications}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+          >
+            Export History
+          </button>
+          <button
+            type="button"
+            disabled={markingAll || unreadNotifs.length === 0}
+            onClick={handleMarkAllRead}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#1166A5] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {markingAll ? 'Marking...' : 'Mark All Read'}
+          </button>
+        </div>
       </div>
 
       <div className="flex gap-2 border-b border-slate-200 pb-2 text-xs font-semibold">
@@ -2892,6 +3863,38 @@ export const NotificationsWorkspace: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {tab !== 'preferences' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={notifSearch}
+            onChange={(e) => setNotifSearch(e.target.value)}
+            placeholder="Search notifications by title or message..."
+            className="min-w-56 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+          />
+          <select
+            value={notifType}
+            onChange={(e) => setNotifType(e.target.value as typeof notifType)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+          >
+            {notifTypeOptions.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+          {(notifSearch || notifType !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setNotifSearch('');
+                setNotifType('all');
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-slate-50"
+            >
+              Clear Filters
+            </button>
+          )}
+        </div>
+      )}
 
       {tab === 'preferences' ? (
         prefsError ? (
@@ -2972,14 +3975,29 @@ export const NotificationsWorkspace: React.FC = () => {
               }`}
             >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Bell className="h-4 w-4 text-[#1166A5]" />
                   <p className="text-sm font-bold text-[#12324D]">{n.title}</p>
+                  <StatusBadge status={n.type} />
                 </div>
                 <StatusBadge status={n.isRead ? 'closed' : 'open'} />
               </div>
               <p className="mt-1 text-xs text-[#64748B]">{n.message}</p>
-              <p className="mt-1.5 text-[11px] text-slate-400">{n.createdAt}</p>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-400">{n.createdAt}</p>
+                {resolveNotificationPath(n) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleMarkRead(n).then(() => openNotificationTarget(n));
+                    }}
+                    className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-[#1166A5] hover:bg-sky-100"
+                  >
+                    Open Related Page
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -2998,6 +4016,32 @@ export const NotificationsWorkspace: React.FC = () => {
               <span className="text-[#64748B]">{selectedNotif.createdAt}</span>
             </div>
             <p className="rounded-xl bg-slate-50 p-4 text-sm text-[#12324D]">{selectedNotif.message}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-[#64748B]">
+                {resolveNotificationPath(selectedNotif)
+                  ? `Linked page: ${resolveNotificationPath(selectedNotif)}`
+                  : 'No linked page in your workspace for this alert.'}
+              </span>
+              <div className="flex gap-2">
+                {!selectedNotif.isRead && (
+                  <button
+                    type="button"
+                    disabled={markingId === selectedNotif.id}
+                    onClick={() => void handleMarkRead(selectedNotif)}
+                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-[#12324D] hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {markingId === selectedNotif.id ? 'Marking...' : 'Mark as Read'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openNotificationTarget(selectedNotif)}
+                  className="rounded-xl bg-[#1166A5] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#07518C]"
+                >
+                  Open Related Page
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </Modal>

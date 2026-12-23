@@ -441,6 +441,9 @@ export class SurveyEntity {
   @Column({ type: 'date' })
   deadline: string;
 
+  @Column({ name: 'created_by_id', type: 'varchar', length: 36, nullable: true })
+  createdById: string | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 }

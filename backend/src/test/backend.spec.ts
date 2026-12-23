@@ -24,6 +24,7 @@ import {
 import { AuthService } from '../modules/auth/auth.module';
 import { KpiReportingService } from '../modules/kpi-reporting/kpi-reporting.module';
 import { OperationsService } from '../modules/operations/operations.module';
+import { SurveyQuestionEntity } from '../database/entities/donor-audit-engagement.entities';
 import { UsersOrgService } from '../modules/users-org/users-org.module';
 
 function mockContext(user: any, params: any = {}, query: any = {}, body: any = {}): ExecutionContext {
@@ -1225,5 +1226,229 @@ describe('HU-SPMS Report Review Authorization & Versioning', () => {
     await expect(
       service.reviewReport('rep-draft', { decision: 'PUBLISHED' as ReportStatus }, dean)
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('HU-SPMS Student Engagement Lifecycle', () => {
+  function buildEngagementService(
+    seed: {
+      surveys?: Row[];
+      questions?: Row[];
+      responses?: Row[];
+      suggestions?: Row[];
+    } = {}
+  ) {
+    const surveyRepo = createMockRepo(seed.surveys ?? []);
+    const questionRepo = createMockRepo(seed.questions ?? []);
+    const surveyRespRepo = createMockRepo(seed.responses ?? []);
+    const sugRepo = createMockRepo(seed.suggestions ?? []);
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const unused = {} as any;
+    const dataSource = {
+      getRepository: jest.fn((entity: unknown) => {
+        if (entity === SurveyQuestionEntity) return questionRepo;
+        throw new Error('Unexpected repository request');
+      }),
+    };
+    const service = new OperationsService(
+      dataSource as any,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      surveyRepo as any,
+      surveyRespRepo as any,
+      sugRepo as any,
+      unused,
+      unused,
+      unused,
+      unused,
+      auditTrail as any
+    );
+    return { service, surveyRepo, questionRepo, surveyRespRepo, sugRepo, auditTrail };
+  }
+
+  const spdo = {
+    userId: 'u-spdo',
+    fullName: 'SPDO Analyst',
+    roles: [CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE],
+    permissions: ['surveys:create', 'suggestions:review'],
+  } as any;
+
+  const surveyDto = () => ({
+    title: 'FY 2026/27 Student Advising Experience Survey',
+    description: 'Collect structured feedback on academic advising quality and response times.',
+    reportingPeriod: 'FY 2026/27 Quarter 2',
+    deadline: '2027-01-15',
+    questions: [
+      { prompt: 'How satisfied are you with academic advising?', type: 'rating' },
+      { prompt: 'What improvement should the university prioritise?', type: 'text' },
+    ],
+  });
+
+  it('creates validated surveys with questions, rejects duplicates and audits the action', async () => {
+    const { service, surveyRepo, questionRepo, auditTrail } = buildEngagementService();
+
+    await expect(
+      service.createSurvey({ ...surveyDto(), title: 'Hi' }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createSurvey({ ...surveyDto(), deadline: '15/01/2027' }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createSurvey({ ...surveyDto(), questions: [] }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createSurvey({ ...surveyDto(), questions: [{ prompt: 'abc', type: 'rating' }] }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(surveyRepo.save).not.toHaveBeenCalled();
+
+    const created = await service.createSurvey(surveyDto(), spdo);
+    expect(created).toMatchObject({
+      title: surveyDto().title,
+      reportingPeriodLabel: 'FY 2026/27 Quarter 2',
+      status: 'ACTIVE',
+      createdById: 'u-spdo',
+    });
+    expect(created.questions).toHaveLength(2);
+    expect(questionRepo.rows.map((q) => q.questionType)).toEqual(['RATING', 'TEXT']);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SURVEY_CREATED', resourceType: 'Survey' })
+    );
+
+    await expect(service.createSurvey(surveyDto(), spdo)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('closes and reopens surveys with lifecycle validation and audit logging', async () => {
+    const { service, surveyRepo, auditTrail } = buildEngagementService({
+      surveys: [
+        {
+          id: 'srv-1',
+          title: 'Existing survey',
+          description: 'Description text',
+          reportingPeriodLabel: 'FY 2026/27 Q2',
+          status: 'ACTIVE',
+          deadline: '2027-01-05',
+        },
+      ],
+    });
+
+    await expect(service.updateSurveyStatus('missing', 'CLOSED', spdo)).rejects.toBeInstanceOf(
+      NotFoundException
+    );
+    await expect(service.updateSurveyStatus('srv-1', 'ARCHIVED', spdo)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+    await expect(service.updateSurveyStatus('srv-1', 'ACTIVE', spdo)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+
+    const closed = await service.updateSurveyStatus('srv-1', 'closed', spdo);
+    expect(closed.status).toBe('CLOSED');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SURVEY_CLOSED', resourceId: 'srv-1' })
+    );
+
+    const reopened = await service.updateSurveyStatus('srv-1', 'ACTIVE', spdo);
+    expect(reopened.status).toBe('ACTIVE');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SURVEY_REOPENED', resourceId: 'srv-1' })
+    );
+    expect(surveyRepo.rows[0].status).toBe('ACTIVE');
+  });
+
+  it('returns anonymised aggregate survey results without respondent identities', async () => {
+    const { service } = buildEngagementService({
+      surveys: [
+        {
+          id: 'srv-1',
+          title: 'Student survey',
+          status: 'ACTIVE',
+          deadline: '2027-01-05',
+        },
+      ],
+      questions: [
+        { id: 'q1', surveyId: 'srv-1', prompt: 'Satisfaction?', questionType: 'RATING' },
+        { id: 'q2', surveyId: 'srv-1', prompt: 'Suggestions?', questionType: 'TEXT' },
+      ],
+      responses: [
+        { id: 'r1', surveyId: 'srv-1', studentId: 'stu-1', answersJson: { q1: 5, q2: 'More labs' } },
+        { id: 'r2', surveyId: 'srv-1', studentId: 'stu-2', answersJson: { q1: 3, q2: 'Longer library hours' } },
+        { id: 'r3', surveyId: 'srv-1', studentId: 'stu-3', answersJson: { q1: 4 } },
+      ],
+    });
+
+    await expect(service.getSurveyResults('missing')).rejects.toBeInstanceOf(NotFoundException);
+    const results = await service.getSurveyResults('srv-1');
+    expect(results.totalResponses).toBe(3);
+    expect(results.title).toBe('Student survey');
+    expect(results.questions[0]).toMatchObject({
+      id: 'q1',
+      type: 'rating',
+      responseCount: 3,
+      averageRating: 4,
+    });
+    expect(results.questions[0].distribution).toMatchObject({ '3': 1, '4': 1, '5': 1 });
+    expect(results.questions[1]).toMatchObject({ id: 'q2', type: 'text', responseCount: 2 });
+    expect(results.questions[1].textResponses).toEqual(['More labs', 'Longer library hours']);
+    expect(JSON.stringify(results)).not.toContain('stu-1');
+    expect(JSON.stringify(results)).not.toContain('studentId');
+  });
+
+  it('manages suggestion review status with response requirements and audit trail', async () => {
+    const { service, sugRepo, auditTrail } = buildEngagementService({
+      suggestions: [
+        {
+          id: 'sug-1',
+          title: 'Extend library hours',
+          description: 'Students need evening access during exams.',
+          status: 'SUBMITTED',
+          officialResponse: null,
+          respondedById: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.updateSuggestionStatus('missing', { status: 'UNDER_REVIEW' }, spdo)
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.updateSuggestionStatus('sug-1', { status: 'CLOSED' }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateSuggestionStatus('sug-1', { status: 'IMPLEMENTED' }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const underReview = await service.updateSuggestionStatus('sug-1', { status: 'under_review' }, spdo);
+    expect(underReview.status).toBe('UNDER_REVIEW');
+
+    await expect(
+      service.updateSuggestionStatus('sug-1', { status: 'RESPONDED', officialResponse: 'short' }, spdo)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const responded = await service.updateSuggestionStatus(
+      'sug-1',
+      { status: 'RESPONDED', officialResponse: 'Library hours extended to 10 PM during exam weeks.' },
+      spdo
+    );
+    expect(responded).toMatchObject({
+      status: 'RESPONDED',
+      respondedById: 'u-spdo',
+      officialResponse: 'Library hours extended to 10 PM during exam weeks.',
+    });
+
+    const implemented = await service.updateSuggestionStatus('sug-1', { status: 'IMPLEMENTED' }, spdo);
+    expect(implemented.status).toBe('IMPLEMENTED');
+    expect(sugRepo.rows[0].status).toBe('IMPLEMENTED');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SUGGESTION_STATUS_UPDATED', resourceId: 'sug-1' })
+    );
   });
 });

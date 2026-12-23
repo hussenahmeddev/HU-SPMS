@@ -177,16 +177,41 @@ export interface StrategicPlan {
   periodLabel: string;
   startYear: number;
   endYear: number;
-  status: 'draft' | 'under_review' | 'approved' | 'published' | 'archived';
+  status: 'draft' | 'returned' | 'under_review' | 'approved' | 'published' | 'archived';
   version: string;
   ownerUnit: string;
   progressPercent: number;
   summary: string;
+  vision?: string;
+  mission?: string;
+  goals?: string[];
   priorities: string[];
   outcomes: string[];
+  reviewComment?: string;
+  submittedAt?: string;
+  publishedAt?: string;
   createdAt: string;
   updatedAt: string;
   approvedBy?: string;
+}
+
+export interface StrategicPlanVersion {
+  id: string;
+  planId: string;
+  version: string;
+  status: StrategicPlan['status'];
+  changedBy: string;
+  changedAt: string;
+  remarks: string;
+  snapshot?: {
+    title: string;
+    summary: string;
+    priorities: string[];
+    outcomes: string[];
+    vision?: string;
+    mission?: string;
+    goals?: string[];
+  };
 }
 
 export interface StrategicPillar {
@@ -197,6 +222,7 @@ export interface StrategicPillar {
   description: string;
   weightPercent: number;
   achievementPercent: number;
+  leadUnitId?: string;
   leadUnitName: string;
 }
 
@@ -210,6 +236,8 @@ export interface StrategicObjective {
   expectedOutcome: string;
   assignedUnitId: string;
   assignedUnitName: string;
+  baselinePercent?: number;
+  deadline?: string;
   targetPercent: number;
   achievementPercent: number;
   status: 'on_track' | 'at_risk' | 'delayed' | 'completed';
@@ -228,6 +256,7 @@ export interface ActionPlan {
   budgetAllocatedEtb: number;
   startDate: string;
   endDate: string;
+  evidenceIds?: string[];
 }
 
 export interface PlanActivity {
@@ -243,18 +272,28 @@ export interface PlanActivity {
   dueDate: string;
   status: 'pending' | 'in_progress' | 'completed' | 'overdue';
   ownerName: string;
+  progressPercent?: number;
+  evidenceIds?: string[];
+  verifiedBy?: string;
+  verifiedAt?: string;
 }
+
+export type KpiDirection = 'higher_is_better' | 'lower_is_better';
 
 export interface KPIDefinition {
   id: string;
   code: string;
   title: string;
+  description?: string;
+  measurementMethod?: string;
   category: 'Academic Excellence' | 'Research & Innovation' | 'Community Engagement' | 'Institutional Governance' | 'Finance & Infrastructure';
   objectiveId: string;
   orgUnitId: string;
   orgUnitName: string;
   unitType: 'percentage' | 'number' | 'currency' | 'binary' | 'milestone';
   unitLabel: string;
+  direction?: KpiDirection;
+  isActive?: boolean;
   baselineValue: number;
   annualTarget: number;
   q1Target: number;
@@ -478,6 +517,28 @@ export interface StudentSurvey {
   deadline: string;
   questions: SurveyQuestion[];
   userResponded?: boolean;
+  createdBy?: string;
+  createdAt?: string;
+}
+
+export interface SurveyQuestionResult {
+  id: string;
+  prompt: string;
+  type: 'rating' | 'text';
+  responseCount: number;
+  averageRating?: number;
+  distribution?: Record<string, number>;
+  textResponses?: string[];
+}
+
+export interface SurveyResultsPayload {
+  surveyId: string;
+  title: string;
+  status: string;
+  deadline: string;
+  totalResponses: number;
+  questions: SurveyQuestionResult[];
+  generatedAt: string;
 }
 
 export interface StudentSuggestion {

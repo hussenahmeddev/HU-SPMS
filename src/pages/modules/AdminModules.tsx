@@ -2221,9 +2221,9 @@ export const OrgStructureWorkspace: React.FC<{
 // =========================================================================
 export const ReportingCyclesWorkspace: React.FC<{
   filterType?: ReportingCycle['periodType'] | 'all';
-  viewMode?: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines';
+  viewMode?: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines' | 'progress';
 }> = ({ filterType = 'all', viewMode }) => {
-  const inferredTab: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines' =
+  const inferredTab: 'academic_years' | 'strategic_periods' | 'cycles' | 'deadlines' | 'progress' =
     viewMode || (filterType === 'strategic' ? 'strategic_periods' : 'cycles');
 
   const { data: store, isLoading, error, refetch } = useSpmsData();
@@ -2267,6 +2267,9 @@ export const ReportingCyclesWorkspace: React.FC<{
     { kind: 'academic' | 'strategic' | 'cycle'; id: string; name: string } | null
   >(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [extensionTarget, setExtensionTarget] = useState<ReportingCycle | null>(null);
+  const [extensionDate, setExtensionDate] = useState('');
+  const [extensionBusy, setExtensionBusy] = useState(false);
 
   if (error) {
     return <ErrorState message="Unable to load academic and reporting configuration." onRetry={() => refetch()} />;
@@ -2282,6 +2285,115 @@ export const ReportingCyclesWorkspace: React.FC<{
       : cycles;
   const academicYearLabels = store.academicYears.map((a) => a.label).filter(Boolean);
   const cycleAcademicOptions = Array.from(new Set([...academicYearLabels, cycleForm.academicYear])).filter(Boolean);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const daysUntil = (date: string): number => {
+    const start = new Date(`${todayIso}T00:00:00Z`).getTime();
+    const end = new Date(`${date}T00:00:00Z`).getTime();
+    if (Number.isNaN(end)) return 0;
+    return Math.round((end - start) / 86400000);
+  };
+  const deadlineLabel = (date: string): { text: string; tone: string } => {
+    const diff = daysUntil(date);
+    if (diff < 0) return { text: `${Math.abs(diff)} day(s) overdue`, tone: 'text-[#DC4652]' };
+    if (diff === 0) return { text: 'Due today', tone: 'text-amber-600' };
+    if (diff <= 14) return { text: `${diff} day(s) left`, tone: 'text-amber-600' };
+    return { text: `${diff} day(s) left`, tone: 'text-[#64748B]' };
+  };
+  const expectedUnits = store.orgUnits.filter((u) => u.type === 'college' || u.type === 'directorate' || u.type === 'department');
+  const progressRows = cycles.map((cycle) => {
+    const matchingReports = store.reports.filter(
+      (r) =>
+        r.reportingPeriod === cycle.name ||
+        cycle.name.includes(r.reportingPeriod) ||
+        r.reportingPeriod.includes(cycle.name)
+    );
+    const submittedUnitIds = new Set(matchingReports.map((r) => r.orgUnitId));
+    const approved = matchingReports.filter((r) => r.status === 'approved').length;
+    const pendingReview = matchingReports.filter((r) =>
+      ['submitted', 'under_review', 'returned'].includes(r.status)
+    ).length;
+    const expected = Math.max(expectedUnits.length, submittedUnitIds.size, 1);
+    const completion = Math.min(100, Math.round((submittedUnitIds.size / expected) * 100));
+    const missingUnits = expectedUnits.filter((u) => !submittedUnitIds.has(u.id));
+    return {
+      cycle,
+      reports: matchingReports,
+      submittedUnits: submittedUnitIds.size,
+      expectedUnits: expected,
+      approved,
+      pendingReview,
+      completion,
+      missingUnits,
+    };
+  });
+
+  const handleSendReminder = async (cycle: ReportingCycle) => {
+    if (busyKey) return;
+    setBusyKey(`cycle-remind-${cycle.id}`);
+    try {
+      await spmsService.sendReportingCycleReminder(cycle.id);
+      await invalidate();
+      notify({
+        type: 'success',
+        title: 'Reminder Sent',
+        message: `Submission reminder for ${cycle.name} was sent to deans, directorate heads and department focal persons.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Reminder Failed',
+        message: err instanceof Error ? err.message : 'Unable to send reminder.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleExtendDeadline = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extensionTarget || extensionBusy) return;
+    if (!extensionDate || Number.isNaN(new Date(extensionDate).getTime())) {
+      notify({ type: 'error', title: 'Invalid Deadline', message: 'Select a valid extension date.' });
+      return;
+    }
+    if (extensionDate <= extensionTarget.submissionDeadline) {
+      notify({
+        type: 'error',
+        title: 'Invalid Extension',
+        message: `The new deadline must be later than the current deadline (${extensionTarget.submissionDeadline}).`,
+      });
+      return;
+    }
+    if (extensionDate < extensionTarget.startDate) {
+      notify({
+        type: 'error',
+        title: 'Invalid Extension',
+        message: 'The deadline cannot precede the reporting period start date.',
+      });
+      return;
+    }
+    setExtensionBusy(true);
+    try {
+      await spmsService.updateReportingCycle(extensionTarget.id, { submissionDeadline: extensionDate });
+      await invalidate();
+      notify({
+        type: 'success',
+        title: 'Deadline Extended',
+        message: `${extensionTarget.name} submission deadline is now ${extensionDate}.`,
+      });
+      setExtensionTarget(null);
+      setExtensionDate('');
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Extension Failed',
+        message: err instanceof Error ? err.message : 'Unable to extend deadline.',
+      });
+    } finally {
+      setExtensionBusy(false);
+    }
+  };
 
   const runRowAction = async (key: string, action: () => Promise<void>) => {
     if (busyKey) return;
@@ -2398,6 +2510,7 @@ export const ReportingCyclesWorkspace: React.FC<{
           { key: 'strategic_periods', label: 'Strategic Periods' },
           { key: 'cycles', label: 'Reporting Periods' },
           { key: 'deadlines', label: 'Submission Deadlines' },
+          { key: 'progress', label: 'Submission Progress' },
         ].map((t) => (
           <button
             key={t.key}
@@ -2539,6 +2652,122 @@ export const ReportingCyclesWorkspace: React.FC<{
         />
       )}
 
+      {activeTab === 'progress' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Reporting Periods</p>
+              <p className="mt-1 text-2xl font-bold text-[#12324D]">{progressRows.length}</p>
+            </div>
+            <div className="rounded-2xl border border-sky-200 bg-sky-50/60 p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1166A5]">Open Periods</p>
+              <p className="mt-1 text-2xl font-bold text-[#1166A5]">
+                {progressRows.filter((r) => r.cycle.status === 'open').length}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#16A36A]">Approved Reports</p>
+              <p className="mt-1 text-2xl font-bold text-[#16A36A]">
+                {progressRows.reduce((sum, r) => sum + r.approved, 0)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-4 shadow-card">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#DC4652]">Overdue Periods</p>
+              <p className="mt-1 text-2xl font-bold text-[#DC4652]">
+                {progressRows.filter((r) => r.cycle.status === 'open' && daysUntil(r.cycle.submissionDeadline) < 0).length}
+              </p>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+            <h3 className="mb-3 text-sm font-bold text-[#12324D]">Submission Progress by Reporting Period</h3>
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] uppercase text-[#64748B]">
+                  <tr>
+                    <th className="px-3 py-2">Reporting Period</th>
+                    <th className="px-3 py-2">Frequency</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Deadline</th>
+                    <th className="px-3 py-2 text-right">Units Submitted</th>
+                    <th className="px-3 py-2 text-right">Approved</th>
+                    <th className="px-3 py-2 text-right">In Review</th>
+                    <th className="px-3 py-2">Completion</th>
+                    <th className="px-3 py-2">Outstanding Units</th>
+                    <th className="px-3 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {progressRows.map((row) => {
+                    const countdown = deadlineLabel(row.cycle.submissionDeadline);
+                    return (
+                      <tr key={row.cycle.id} className="border-t border-slate-100 align-top">
+                        <td className="px-3 py-2 font-semibold text-[#12324D]">{row.cycle.name}</td>
+                        <td className="px-3 py-2"><StatusBadge status={row.cycle.periodType} /></td>
+                        <td className="px-3 py-2"><StatusBadge status={row.cycle.status} /></td>
+                        <td className="px-3 py-2">
+                          <p className="font-semibold text-[#12324D]">{row.cycle.submissionDeadline}</p>
+                          <p className={`text-[10px] font-semibold ${countdown.tone}`}>{countdown.text}</p>
+                        </td>
+                        <td className="px-3 py-2 text-right">{row.submittedUnits} / {row.expectedUnits}</td>
+                        <td className="px-3 py-2 text-right font-semibold text-[#16A36A]">{row.approved}</td>
+                        <td className="px-3 py-2 text-right font-semibold text-amber-600">{row.pendingReview}</td>
+                        <td className="px-3 py-2">
+                          <div className="min-w-28">
+                            <p className="font-bold text-[#1166A5]">{row.completion}%</p>
+                            <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100">
+                              <div
+                                className={`h-full rounded-full ${row.completion >= 80 ? 'bg-[#16A36A]' : row.completion >= 50 ? 'bg-amber-500' : 'bg-[#DC4652]'}`}
+                                style={{ width: `${row.completion}%` }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.missingUnits.length === 0 ? (
+                            <span className="text-[11px] font-semibold text-[#16A36A]">All units submitted</span>
+                          ) : (
+                            <span className="text-[11px] text-[#64748B]">
+                              {row.missingUnits.slice(0, 3).map((u) => u.code).join(', ')}
+                              {row.missingUnits.length > 3 ? ` +${row.missingUnits.length - 3} more` : ''}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {canUpdate('reporting_cycles') && row.cycle.status === 'open' ? (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={Boolean(busyKey)}
+                                onClick={() => void handleSendReminder(row.cycle)}
+                                className="rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700 disabled:opacity-50"
+                              >
+                                {busyKey === `cycle-remind-${row.cycle.id}` ? 'Sending...' : 'Send Reminder'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExtensionTarget(row.cycle);
+                                  setExtensionDate(row.cycle.submissionDeadline);
+                                }}
+                                className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold text-[#1166A5]"
+                              >
+                                Extend
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-[#64748B]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {(activeTab === 'cycles' || activeTab === 'deadlines') && (
         <DataTable<ReportingCycle>
           data={displayedCycles}
@@ -2553,12 +2782,18 @@ export const ReportingCyclesWorkspace: React.FC<{
               key: 'submissionDeadline',
               header: 'Submission Deadline',
               accessor: (r) => r.submissionDeadline,
-              render: (r) => (
-                <span className="inline-flex items-center gap-1 font-semibold text-[#12324D]">
-                  <Calendar className="h-3.5 w-3.5 text-[#E99A21]" />
-                  {r.submissionDeadline}
-                </span>
-              ),
+              render: (r) => {
+                const countdown = deadlineLabel(r.submissionDeadline);
+                return (
+                  <div>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#12324D]">
+                      <Calendar className="h-3.5 w-3.5 text-[#E99A21]" />
+                      {r.submissionDeadline}
+                    </span>
+                    <p className={`text-[10px] font-semibold ${countdown.tone}`}>{countdown.text}</p>
+                  </div>
+                );
+              },
             },
             { key: 'status', header: 'Status', accessor: (r) => r.status, render: (r) => <StatusBadge status={r.status} /> },
             {
@@ -2568,7 +2803,7 @@ export const ReportingCyclesWorkspace: React.FC<{
               accessor: (r) => r.id,
               render: (r) =>
                 canUpdate('reporting_cycles') ? (
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -2588,6 +2823,28 @@ export const ReportingCyclesWorkspace: React.FC<{
                       title="Edit Period & Deadline"
                     >
                       <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    {r.status === 'open' && (
+                      <button
+                        type="button"
+                        title="Send Submission Reminder"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleSendReminder(r)}
+                        className="rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 disabled:opacity-50"
+                      >
+                        {busyKey === `cycle-remind-${r.id}` ? 'Sending...' : 'Remind'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="Extend Submission Deadline"
+                      onClick={() => {
+                        setExtensionTarget(r);
+                        setExtensionDate(r.submissionDeadline);
+                      }}
+                      className="rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700"
+                    >
+                      Extend
                     </button>
                     <button
                       type="button"
@@ -2618,6 +2875,55 @@ export const ReportingCyclesWorkspace: React.FC<{
           ]}
         />
       )}
+
+      <Modal
+        open={Boolean(extensionTarget)}
+        onClose={() => {
+          if (!extensionBusy) {
+            setExtensionTarget(null);
+            setExtensionDate('');
+          }
+        }}
+        title="Extend Submission Deadline"
+        subtitle={extensionTarget ? `${extensionTarget.name} · Current deadline: ${extensionTarget.submissionDeadline}` : undefined}
+      >
+        <form onSubmit={handleExtendDeadline} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-semibold">New Submission Deadline *</label>
+            <input
+              type="date"
+              required
+              min={extensionTarget?.submissionDeadline || undefined}
+              value={extensionDate}
+              onChange={(e) => setExtensionDate(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              The new deadline must be later than the current deadline. An updated deadline notification is sent to reporting units.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={extensionBusy}
+              onClick={() => {
+                setExtensionTarget(null);
+                setExtensionDate('');
+              }}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={extensionBusy}
+              className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+            >
+              {extensionBusy ? 'Extending...' : 'Extend Deadline'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Academic Year Modal */}
       <Modal

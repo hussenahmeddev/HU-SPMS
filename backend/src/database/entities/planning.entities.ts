@@ -42,6 +42,18 @@ export class StrategicPlanEntity {
   @Column({ type: 'text' })
   summary: string;
 
+  @Column({ type: 'text', nullable: true })
+  vision: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  mission: string | null;
+
+  @Column({ type: 'json', nullable: true })
+  goals: string[] | null;
+
+  @Column({ name: 'review_comment', type: 'text', nullable: true })
+  reviewComment: string | null;
+
   @Column({ name: 'approved_by_id', type: 'varchar', length: 36, nullable: true })
   approvedById: string | null;
 
@@ -78,6 +90,9 @@ export class StrategicPlanVersionEntity {
 
   @Column({ type: 'text', nullable: true })
   remarks: string | null;
+
+  @Column({ name: 'snapshot_json', type: 'json', nullable: true })
+  snapshotJson: Record<string, unknown> | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
@@ -139,6 +154,12 @@ export class StrategicObjectiveEntity {
 
   @Column({ name: 'target_percent', type: 'decimal', precision: 5, scale: 2, default: 85 })
   targetPercent: number;
+
+  @Column({ name: 'baseline_percent', type: 'decimal', precision: 5, scale: 2, nullable: true })
+  baselinePercent: number | null;
+
+  @Column({ type: 'date', nullable: true })
+  deadline: string | null;
 }
 
 @Entity('strategic_priorities')
@@ -256,4 +277,16 @@ export class ActionPlanActivityEntity {
 
   @Column({ name: 'corrective_actions', type: 'text', nullable: true })
   correctiveActions: string | null;
+
+  @Column({ name: 'progress_percent', type: 'decimal', precision: 5, scale: 2, default: 0 })
+  progressPercent: number;
+
+  @Column({ name: 'evidence_json', type: 'json', nullable: true })
+  evidenceJson: string[] | null;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
 }

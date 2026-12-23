@@ -28,6 +28,7 @@ import {
   StrategicPeriod,
   StrategicPillar,
   StrategicPlan,
+  StrategicPlanVersion,
   StudentSuggestion,
   StudentSurvey,
   SystemSettings,
@@ -45,6 +46,7 @@ export interface MockStoreState {
   loginHistory: LoginHistoryEntry[];
   notificationPreferences: NotificationPreferences;
   strategicPlans: StrategicPlan[];
+  strategicPlanVersions: StrategicPlanVersion[];
   pillars: StrategicPillar[];
   objectives: StrategicObjective[];
   actionPlans: ActionPlan[];
@@ -562,6 +564,14 @@ const INITIAL_STATE: MockStoreState = {
       progressPercent: 84,
       summary:
         'Transformative 5-year institutional roadmap focused on research-led education, digital campus modernization, agricultural innovation, and sustainable university governance.',
+      vision: 'To be a premier African university recognized for research excellence, innovation and community transformation by 2030.',
+      mission: 'To advance knowledge, skills and attitudes through quality education, problem-solving research and demand-driven community engagement.',
+      goals: [
+        'Modernize outcome-based teaching, learning and assessment across all colleges',
+        'Expand problem-solving research output and technology transfer',
+        'Digitize institutional governance and performance management workflows',
+        'Strengthen diversified revenue mobilization and accountability',
+      ],
       priorities: [
         'Digital Transformation & Smart Campus Infrastructure',
         'Problem-Solving Agricultural & Health Research',
@@ -590,6 +600,13 @@ const INITIAL_STATE: MockStoreState = {
       progressPercent: 45,
       summary:
         'Targeted institutional expansion for AI-assisted teaching labs, cloud research compute, and integrated ERP data pipelines.',
+      vision: 'A fully digital, AI-ready smart campus by 2029.',
+      mission: 'Integrate digital infrastructure, data pipelines and AI tools into teaching, research and administration.',
+      goals: [
+        'Deploy AI-assisted teaching labs in all computing programmes',
+        'Establish a high-speed research data backbone',
+        'Unify student and staff digital portals',
+      ],
       priorities: [
         'University-wide LMS & SIS interoperability',
         'Research Data Repository & High-Speed Fiber Expansion',
@@ -610,11 +627,80 @@ const INITIAL_STATE: MockStoreState = {
       ownerUnit: 'Strategic Planning & Development Office',
       progressPercent: 91,
       summary: 'Completed previous five-year strategic plan covering post-pandemic academic continuity and research centers.',
+      vision: 'Sustained academic continuity and expanded research centers.',
+      mission: 'Deliver resilient academic programmes and community health outreach.',
+      goals: ['Expand academic programmes', 'Strengthen community health outreach'],
       priorities: ['Academic program expansion', 'Community health outreach'],
       outcomes: ['Achieved 91% overall institutional strategic compliance'],
       createdAt: '2020-06-01',
       updatedAt: '2025-07-02',
       approvedBy: 'University Senate',
+    },
+  ],
+  strategicPlanVersions: [
+    {
+      id: 'planv-1',
+      planId: 'plan-2025-2030',
+      version: 'v2.1',
+      status: 'published',
+      changedBy: 'Strategic Planning & Development Office',
+      changedAt: '2026-11-20',
+      remarks: 'Published 2025–2030 strategic plan with revised digital transformation priorities.',
+      snapshot: {
+        title: 'Haramaya University Strategic Plan (2025–2030)',
+        summary:
+          'Transformative 5-year institutional roadmap focused on research-led education, digital campus modernization, agricultural innovation, and sustainable university governance.',
+        priorities: [
+          'Digital Transformation & Smart Campus Infrastructure',
+          'Problem-Solving Agricultural & Health Research',
+          'Outcome-Based Quality Teaching & Graduate Employability',
+          'Diversified Resource Mobilization & Governance',
+        ],
+        outcomes: [
+          '85%+ graduate employment & entrepreneurship rate within 12 months',
+          '40% expansion in peer-reviewed Scopus/Web of Science publications',
+          '100% digital academic & strategic performance workflows',
+        ],
+      },
+    },
+    {
+      id: 'planv-2',
+      planId: 'plan-2025-2030',
+      version: 'v2.0',
+      status: 'approved',
+      changedBy: 'Prof. Jemal Yousuf',
+      changedAt: '2026-10-28',
+      remarks: 'Approved after Senate review; added research output targets.',
+      snapshot: {
+        title: 'Haramaya University Strategic Plan (2025–2030)',
+        summary:
+          'Transformative 5-year institutional roadmap focused on research-led education, digital campus modernization, agricultural innovation, and sustainable university governance.',
+        priorities: [
+          'Digital Transformation & Smart Campus Infrastructure',
+          'Problem-Solving Agricultural & Health Research',
+          'Outcome-Based Quality Teaching & Graduate Employability',
+        ],
+        outcomes: ['85%+ graduate employment rate within 12 months'],
+      },
+    },
+    {
+      id: 'planv-3',
+      planId: 'plan-2027-digital',
+      version: 'v1.0',
+      status: 'under_review',
+      changedBy: 'Strategic Planning & Development Office',
+      changedAt: '2026-12-10',
+      remarks: 'Submitted to the President and Senate for review.',
+      snapshot: {
+        title: 'Smart Campus & AI Readiness Addendum (2027–2029)',
+        summary:
+          'Targeted institutional expansion for AI-assisted teaching labs, cloud research compute, and integrated ERP data pipelines.',
+        priorities: [
+          'University-wide LMS & SIS interoperability',
+          'Research Data Repository & High-Speed Fiber Expansion',
+        ],
+        outcomes: ['Unified student-staff digital portal across all 10 colleges'],
+      },
     },
   ],
   pillars: [
@@ -803,6 +889,10 @@ const INITIAL_STATE: MockStoreState = {
       dueDate: '2026-12-10',
       status: 'completed',
       ownerName: 'Hussen Ahmed',
+      progressPercent: 100,
+      evidenceIds: ['ev-1'],
+      verifiedBy: 'Strategic Planning & Development Office',
+      verifiedAt: '2026-12-12',
     },
     {
       id: 'act-2',
@@ -817,6 +907,7 @@ const INITIAL_STATE: MockStoreState = {
       dueDate: '2026-12-28',
       status: 'in_progress',
       ownerName: 'Hussen Ahmed',
+      progressPercent: 89,
     },
     {
       id: 'act-3',
@@ -831,6 +922,7 @@ const INITIAL_STATE: MockStoreState = {
       dueDate: '2026-12-05',
       status: 'overdue',
       ownerName: 'Tewodros Ayele',
+      progressPercent: 67,
     },
     {
       id: 'act-4',
@@ -845,6 +937,7 @@ const INITIAL_STATE: MockStoreState = {
       dueDate: '2027-01-15',
       status: 'in_progress',
       ownerName: 'Dr. Alemayehu Daba',
+      progressPercent: 80,
     },
   ],
   kpis: [
@@ -973,6 +1066,30 @@ const INITIAL_STATE: MockStoreState = {
       achievementPercent: 92.7,
       status: 'on_track',
       lastMeasuredAt: '2026-12-14',
+    },
+    {
+      id: 'kpi-7',
+      code: 'KPI-GOV-02',
+      title: 'Average Procurement Turnaround Time',
+      description: 'Average number of days from requisition approval to purchase order issuance.',
+      measurementMethod: 'Procurement management information system extract; lower values indicate faster service delivery.',
+      category: 'Institutional Governance',
+      objectiveId: 'obj-5',
+      orgUnitId: 'org-ict',
+      orgUnitName: 'ICT Directorate',
+      unitType: 'number',
+      unitLabel: 'days',
+      direction: 'lower_is_better',
+      baselineValue: 18,
+      annualTarget: 10,
+      q1Target: 15,
+      q2Target: 13,
+      q3Target: 11,
+      q4Target: 10,
+      currentActual: 12,
+      achievementPercent: 100,
+      status: 'exceeding',
+      lastMeasuredAt: '2026-12-15',
     },
   ],
   kpiMeasurements: [

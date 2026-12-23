@@ -1688,18 +1688,317 @@ export const SpdoDashboard: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const { notify } = useToast();
-  const { store, filtered, filters, setFilters, isLoading, error, refetch } = useFilteredDashboardData();
+  const { store, filters, setFilters, isLoading, error, refetch } = useFilteredDashboardData();
 
-  if (isLoading || !store || !filtered) return <DashboardSkeleton />;
+  if (isLoading || !store) return <DashboardSkeleton />;
   if (error) return <ErrorState message="Failed to load SPDO operational workspace." onRetry={() => refetch()} />;
 
-  const avgKpi = filtered.kpis.length
-    ? Number((filtered.kpis.reduce((a, k) => a + k.achievementPercent, 0) / filtered.kpis.length).toFixed(1))
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const daysUntil = (date: string): number => {
+    const start = new Date(`${todayIso}T00:00:00Z`).getTime();
+    const end = new Date(`${date}T00:00:00Z`).getTime();
+    if (Number.isNaN(end)) return 0;
+    return Math.round((end - start) / 86400000);
+  };
+  const average = (values: number[]): number =>
+    values.length
+      ? Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1))
+      : 0;
+
+  const childrenByParent = new Map<string, string[]>();
+  store.orgUnits.forEach((unit) => {
+    if (!unit.parentId) return;
+    childrenByParent.set(unit.parentId, [...(childrenByParent.get(unit.parentId) || []), unit.id]);
+  });
+  const scopeIds: Set<string> | null =
+    filters.orgUnitId === 'all'
+      ? null
+      : (() => {
+          const ids = new Set<string>([filters.orgUnitId]);
+          const queue = [filters.orgUnitId];
+          while (queue.length) {
+            const current = queue.pop() as string;
+            for (const child of childrenByParent.get(current) || []) {
+              if (!ids.has(child)) {
+                ids.add(child);
+                queue.push(child);
+              }
+            }
+          }
+          return ids;
+        })();
+  const inScope = (unitId: string): boolean => !scopeIds || scopeIds.has(unitId);
+  const yearOk = (report: PerformanceReport): boolean =>
+    filters.academicYear === 'all' || report.academicYear === filters.academicYear;
+  const periodOk = (periodType: string): boolean =>
+    filters.periodType === 'all' || periodType === filters.periodType;
+
+  const scopedReports = store.reports.filter(
+    (report) => inScope(report.orgUnitId) && yearOk(report) && periodOk(report.reportType)
+  );
+  const scopedKpis = store.kpis.filter((kpi) => inScope(kpi.orgUnitId));
+  const scopedPlans = store.actionPlans.filter(
+    (plan) => inScope(plan.orgUnitId) && periodOk(plan.periodType)
+  );
+  const scopedObjectives = store.objectives.filter((objective) => inScope(objective.assignedUnitId));
+  const visiblePillarIds = new Set(scopedObjectives.map((objective) => objective.pillarId));
+  const scopedPillars = store.pillars.filter((pillar) => !scopeIds || visiblePillarIds.has(pillar.id));
+  const scopedActivities = store.activities.filter((activity) => inScope(activity.orgUnitId));
+  const scopedProjects = store.donorProjects.filter((project) => inScope(project.orgUnitId));
+  const scopedCycles = store.reportingCycles.filter(
+    (cycle) => filters.periodType === 'all' || cycle.periodType === filters.periodType
+  );
+
+  const effectiveActivityStatus = (activity: (typeof store.activities)[number]) =>
+    activity.status !== 'completed' && activity.dueDate && activity.dueDate < todayIso
+      ? 'overdue'
+      : activity.status;
+  const overdueActivities = scopedActivities.filter(
+    (activity) => effectiveActivityStatus(activity) === 'overdue'
+  );
+  const pendingVerificationActivities = scopedActivities.filter(
+    (activity) => activity.status === 'completed' && !activity.verifiedBy
+  );
+
+  const avgKpi = average(scopedKpis.map((kpi) => Number(kpi.achievementPercent || 0)));
+  const avgObjective = average(scopedObjectives.map((objective) => Number(objective.achievementPercent || 0)));
+  const avgPlanCompletion = average(scopedPlans.map((plan) => Number(plan.completionPercent || 0)));
+  const pillarWeightTotal = scopedPillars.reduce((sum, pillar) => sum + Number(pillar.weightPercent || 0), 0);
+  const weightedPillar = pillarWeightTotal
+    ? Number(
+        (
+          scopedPillars.reduce(
+            (sum, pillar) => sum + Number(pillar.achievementPercent || 0) * Number(pillar.weightPercent || 0),
+            0
+          ) / pillarWeightTotal
+        ).toFixed(1)
+      )
+    : avgKpi;
+
+  const publishedPlans = store.strategicPlans.filter((plan) => plan.status === 'published').length;
+  const approvedPlans = store.strategicPlans.filter((plan) => plan.status === 'approved').length;
+  const underReviewPlans = store.strategicPlans.filter((plan) => plan.status === 'under_review').length;
+  const returnedPlans = store.strategicPlans.filter((plan) => plan.status === 'returned').length;
+  const draftPlans = store.strategicPlans.filter((plan) => plan.status === 'draft').length;
+  const activePlans = store.strategicPlans.filter(
+    (plan) => plan.status === 'published' || plan.status === 'approved'
+  ).length;
+
+  const submittedReports = scopedReports.filter((report) => report.status === 'submitted');
+  const underReviewReports = scopedReports.filter((report) => report.status === 'under_review');
+  const returnedReports = scopedReports.filter((report) => report.status === 'returned');
+  const approvedReports = scopedReports.filter((report) => report.status === 'approved');
+  const draftReports = scopedReports.filter((report) => report.status === 'draft');
+  const pendingReviewReports = [...submittedReports, ...underReviewReports];
+  const approvalRate = scopedReports.length
+    ? Number(((approvedReports.length / scopedReports.length) * 100).toFixed(1))
     : 0;
-  const submitted = filtered.reports.filter((r) => r.status === 'submitted').length;
-  const returned = filtered.reports.filter((r) => r.status === 'returned').length;
-  const approved = filtered.reports.filter((r) => r.status === 'approved').length;
-  const overdueActivities = store.activities.filter((a) => a.status === 'overdue').length;
+
+  const underperformingKpis = scopedKpis
+    .filter((kpi) => kpi.achievementPercent < 80)
+    .sort((a, b) => a.achievementPercent - b.achievementPercent);
+  const criticalKpis = scopedKpis.filter((kpi) => kpi.achievementPercent < 60);
+  const overduePlanCount = scopedPlans.filter((plan) => plan.status === 'overdue').length;
+
+  const expectedUnits = store.orgUnits.filter(
+    (unit) => unit.type === 'college' || unit.type === 'directorate' || unit.type === 'department'
+  );
+  const cycleProgressRows = scopedCycles.map((cycle) => {
+    const matching = store.reports.filter(
+      (report) =>
+        report.reportingPeriod === cycle.name ||
+        cycle.name.includes(report.reportingPeriod) ||
+        report.reportingPeriod.includes(cycle.name)
+    );
+    const submittedUnitIds = new Set(matching.map((report) => report.orgUnitId));
+    const expected = Math.max(expectedUnits.length, submittedUnitIds.size, 1);
+    const completion = Math.min(100, Math.round((submittedUnitIds.size / expected) * 100));
+    return {
+      cycle,
+      completion,
+      submittedUnits: submittedUnitIds.size,
+      expected,
+      countdownDays: daysUntil(cycle.submissionDeadline),
+    };
+  });
+  const openCycleRows = cycleProgressRows.filter((row) => row.cycle.status === 'open');
+  const cycleCompletion = average(openCycleRows.map((row) => row.completion));
+  const upcomingDeadlineRows = [...cycleProgressRows]
+    .filter((row) => row.cycle.status !== 'closed')
+    .sort((a, b) => a.cycle.submissionDeadline.localeCompare(b.cycle.submissionDeadline));
+
+  const totalBudget = scopedProjects.reduce((sum, project) => sum + Number(project.approvedBudgetEtb || 0), 0);
+  const totalExpenditure = scopedProjects.reduce((sum, project) => sum + Number(project.expenditureEtb || 0), 0);
+  const budgetUtilization = totalBudget
+    ? Number(((totalExpenditure / totalBudget) * 100).toFixed(1))
+    : 0;
+  const delayedProjects = scopedProjects.filter((project) => project.status === 'delayed').length;
+
+  const pendingEvidence = store.evidence.filter((item) => item.verificationStatus === 'pending').length;
+  const verifiedEvidence = store.evidence.filter((item) => item.verificationStatus === 'verified').length;
+
+  const periodSeries = Array.from(new Set(scopedReports.map((report) => report.reportingPeriod)))
+    .sort()
+    .map((period) => {
+      const items = scopedReports.filter((report) => report.reportingPeriod === period);
+      const approved = items.filter((report) => report.status === 'approved').length;
+      return {
+        period: period.replace('FY 2026/27 ', '').replace('FY 2025/26 ', ''),
+        achievement: average(items.map((report) => report.achievementPercent)),
+        approval: items.length ? Number(((approved / items.length) * 100).toFixed(1)) : 0,
+      };
+    });
+
+  const reportStatusData = [
+    { name: 'Draft', value: draftReports.length },
+    { name: 'Submitted', value: submittedReports.length },
+    { name: 'Under Review', value: underReviewReports.length },
+    { name: 'Returned', value: returnedReports.length },
+    { name: 'Approved', value: approvedReports.length },
+  ].filter((item) => item.value > 0);
+
+  const unitPerformance = store.orgUnits
+    .filter((unit) => unit.type !== 'university' && inScope(unit.id))
+    .map((unit) => {
+      const unitKpis = store.kpis.filter((kpi) => kpi.orgUnitId === unit.id);
+      const unitReports = store.reports.filter((report) => report.orgUnitId === unit.id);
+      const approved = unitReports
+        .filter((report) => report.status === 'approved')
+        .sort((a, b) => a.reportingPeriod.localeCompare(b.reportingPeriod));
+      const trendDelta =
+        approved.length >= 2
+          ? Number(
+              (
+                approved[approved.length - 1].achievementPercent -
+                approved[approved.length - 2].achievementPercent
+              ).toFixed(1)
+            )
+          : Number((unit.performanceScore - 85).toFixed(1));
+      return { unit, kpiCount: unitKpis.length, reportCount: unitReports.length, trendDelta };
+    })
+    .sort((a, b) => b.unit.performanceScore - a.unit.performanceScore);
+  const collegeDirectorateUnits = unitPerformance.filter(
+    (item) => item.unit.type === 'college' || item.unit.type === 'directorate'
+  );
+
+  const alerts: Array<{
+    id: string;
+    severity: 'critical' | 'high' | 'medium';
+    type: string;
+    title: string;
+    description: string;
+    orgUnitName: string;
+    destination: string;
+  }> = [];
+  criticalKpis.slice(0, 3).forEach((kpi) => {
+    alerts.push({
+      id: `kpi-${kpi.id}`,
+      severity: 'critical',
+      type: 'KPI_DEVIATION',
+      title: `${kpi.code}: ${kpi.title}`,
+      description: `Achievement of ${kpi.achievementPercent}% is below the 60% critical threshold.`,
+      orgUnitName: kpi.orgUnitName,
+      destination: '/planning/monitoring/gaps',
+    });
+  });
+  returnedReports.slice(0, 2).forEach((report) => {
+    alerts.push({
+      id: `report-${report.id}`,
+      severity: 'high',
+      type: 'RETURNED_REPORT',
+      title: report.title,
+      description: `Returned to ${report.orgUnitName} for correction (${report.reportingPeriod}).`,
+      orgUnitName: report.orgUnitName,
+      destination: '/planning/reports/returned',
+    });
+  });
+  overdueActivities.slice(0, 3).forEach((activity) => {
+    alerts.push({
+      id: `activity-${activity.id}`,
+      severity: 'high',
+      type: 'OVERDUE_ACTIVITY',
+      title: activity.title,
+      description: `Milestone "${activity.milestone}" was due ${activity.dueDate} and is ${activity.progressPercent ?? 0}% complete.`,
+      orgUnitName: activity.orgUnitName,
+      destination: '/planning/action-plans/overdue',
+    });
+  });
+  openCycleRows
+    .filter((row) => row.countdownDays < 0)
+    .forEach((row) => {
+      alerts.push({
+        id: `cycle-${row.cycle.id}`,
+        severity: 'high',
+        type: 'DEADLINE_OVERDUE',
+        title: row.cycle.name,
+        description: `Submission deadline ${row.cycle.submissionDeadline} passed with ${row.completion}% unit submission.`,
+        orgUnitName: 'Institution-wide',
+        destination: '/planning/cycles/deadlines',
+      });
+    });
+  store.strategicPlans
+    .filter((plan) => plan.status === 'returned')
+    .slice(0, 2)
+    .forEach((plan) => {
+    alerts.push({
+      id: `plan-${plan.id}`,
+      severity: 'medium',
+      type: 'RETURNED_PLAN',
+      title: `${plan.code}: ${plan.title}`,
+      description: `Strategic plan was returned for revision${plan.reviewComment ? `: ${plan.reviewComment}` : '.'}`,
+      orgUnitName: plan.ownerUnit,
+      destination: '/planning/plans/drafts',
+    });
+  });
+  const severityRank = { critical: 0, high: 1, medium: 2 } as const;
+  alerts.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+
+  const exportSummary = () => {
+    exportToCsv('hu-spdo-planning-summary', [
+      ...scopedPillars.map((pillar) => ({
+        RecordType: 'Pillar',
+        Code: pillar.code,
+        Name: pillar.title,
+        Actual: `${pillar.achievementPercent}%`,
+        Target: '100%',
+        Status:
+          pillar.achievementPercent >= 80
+            ? 'On Track'
+            : pillar.achievementPercent >= 60
+              ? 'Watch'
+              : 'Needs Focus',
+      })),
+      ...scopedObjectives.map((objective) => ({
+        RecordType: 'Objective',
+        Code: objective.code,
+        Name: objective.title,
+        Actual: `${objective.achievementPercent}%`,
+        Target: `${objective.targetPercent}%`,
+        Status: objective.status,
+      })),
+      ...scopedKpis.map((kpi) => ({
+        RecordType: 'KPI',
+        Code: kpi.code,
+        Name: kpi.title,
+        Actual: `${kpi.currentActual} ${kpi.unitLabel}`,
+        Target: `${kpi.annualTarget} ${kpi.unitLabel}`,
+        Status: `${kpi.achievementPercent}%`,
+      })),
+      ...scopedReports.map((report) => ({
+        RecordType: 'Report',
+        Code: report.code,
+        Name: report.title,
+        Actual: `${report.achievementPercent}%`,
+        Target: `${report.plannedTarget}`,
+        Status: report.status,
+      })),
+    ]);
+    notify({
+      type: 'success',
+      title: 'SPDO Planning Summary Exported',
+      message: 'Pillars, objectives, KPIs and reports exported to CSV.',
+    });
+  };
 
   return (
     <div className="space-y-6">
@@ -1709,70 +2008,156 @@ export const SpdoDashboard: React.FC = () => {
         title={`Welcome back, ${user?.fullName}`}
         subtitle="Central Strategic Planning, KPI Governance, Consolidation & Reporting Workspace"
         periodBadge={`${store.settings.currentAcademicYear} · ${store.settings.currentQuarter}`}
-        onExport={() => {
-          exportToCsv('hu-spdo-kpi-summary', filtered.kpis.map((k) => ({ Code: k.code, Title: k.title, Unit: k.orgUnitName, Target: k.annualTarget, Actual: k.currentActual, Achievement: `${k.achievementPercent}%`, Status: k.status })));
-          notify({ type: 'success', title: 'Exported KPI Summary CSV' });
-        }}
+        onExport={exportSummary}
         onRefresh={() => refetch()}
         metrics={[
-          { label: 'REPORTS SUBMITTED', value: filtered.reports.length, delta: `${approved} approved · ${submitted} pending review`, icon: FileText },
-          { label: 'ACTIVE ORG UNITS', value: store.orgUnits.length - 1, delta: 'Colleges, directorates & depts', icon: Building2 },
-          { label: 'KPI ACHIEVEMENT', value: `${avgKpi}%`, delta: `${filtered.kpis.length} tracked university KPIs`, icon: Gauge },
-          { label: 'STRATEGIC IMPLEMENTATION RATE', value: '84.0%', delta: `${store.pillars.length} pillars · ${store.objectives.length} objectives`, icon: Compass },
+          {
+            label: 'STRATEGIC PLANS',
+            value: `${publishedPlans}/${store.strategicPlans.length}`,
+            delta: `${underReviewPlans} under review · ${returnedPlans} returned`,
+            icon: Compass,
+          },
+          {
+            label: 'KPI ACHIEVEMENT',
+            value: `${avgKpi}%`,
+            delta: `${scopedKpis.length} tracked KPIs · ${underperformingKpis.length} below 80%`,
+            icon: Gauge,
+          },
+          {
+            label: 'REPORTS IN SCOPE',
+            value: scopedReports.length,
+            delta: `${approvedReports.length} approved · ${pendingReviewReports.length} awaiting review`,
+            icon: FileText,
+          },
+          {
+            label: 'STRATEGIC IMPLEMENTATION',
+            value: `${weightedPillar}%`,
+            delta: `${scopedPillars.length} pillars · ${scopedObjectives.length} objectives`,
+            icon: Target,
+          },
         ]}
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           item={{
-            label: 'Strategic Objectives',
-            value: store.objectives.length,
-            sublabel: `${store.strategicPlans.filter((p) => p.status === 'published').length} published plan(s)`,
-            trend: '+12.5%',
-            progressPercent: 84,
-            targetLabel: '100% aligned',
-            icon: Target,
+            label: 'Strategic Plans',
+            value: store.strategicPlans.length,
+            sublabel: `${activePlans} approved/published · ${draftPlans} draft · ${underReviewPlans} under review`,
+            trend: returnedPlans ? `${returnedPlans} returned for revision` : `${publishedPlans} published`,
+            trendPositive: returnedPlans === 0,
+            progressPercent: store.strategicPlans.length
+              ? Math.round((activePlans / store.strategicPlans.length) * 100)
+              : 0,
+            targetLabel: 'Approved & published plans',
+            icon: Compass,
             accent: 'blue',
-            onClick: () => navigate('/planning/objectives'),
+            onClick: () => navigate('/planning/plans'),
           }}
         />
         <StatCard
           item={{
-            label: 'Action Plans',
-            value: filtered.actionPlans.length,
-            sublabel: `${store.activities.length} scheduled activities`,
-            trend: '+8.2%',
-            progressPercent: 78,
-            targetLabel: 'FY 2026/27 targets',
-            icon: ClipboardList,
+            label: 'Strategic Objectives',
+            value: scopedObjectives.length,
+            sublabel: `${scopedObjectives.filter((o) => o.status === 'on_track' || o.status === 'completed').length} on track · ${scopedObjectives.filter((o) => o.status === 'at_risk' || o.status === 'delayed').length} at risk`,
+            trend: `${avgObjective}% average achievement`,
+            trendPositive: avgObjective >= 70,
+            progressPercent: Math.round(avgObjective),
+            targetLabel: 'Objective achievement',
+            icon: Target,
             accent: 'emerald',
-            onClick: () => navigate('/planning/action-plans'),
+            onClick: () => navigate('/planning/objectives/progress'),
           }}
         />
         <StatCard
           item={{
-            label: 'Submitted & Pending Reports',
-            value: submitted,
-            sublabel: `${returned} returned · ${approved} approved`,
-            trend: 'Active cycle',
-            progressPercent: Math.round(((approved + submitted) / Math.max(1, filtered.reports.length)) * 100),
-            targetLabel: '100% cycle closure',
-            icon: FileCheck2,
+            label: 'KPI Performance',
+            value: `${avgKpi}%`,
+            sublabel: `${scopedKpis.length} KPIs · ${underperformingKpis.length} below 80% threshold`,
+            trend: underperformingKpis.length ? 'Needs attention' : 'Healthy',
+            trendPositive: underperformingKpis.length === 0,
+            progressPercent: Math.round(avgKpi),
+            targetLabel: '80% minimum threshold',
+            icon: Gauge,
             accent: 'amber',
+            onClick: () => navigate('/planning/kpis'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Action Plan Progress',
+            value: `${avgPlanCompletion}%`,
+            sublabel: `${scopedPlans.length} plans · ${overdueActivities.length} overdue activities`,
+            trend: overdueActivities.length ? 'Overdue items' : 'On schedule',
+            trendPositive: overdueActivities.length === 0,
+            progressPercent: Math.round(avgPlanCompletion),
+            targetLabel: '100% completion',
+            icon: ClipboardList,
+            accent: 'purple',
+            onClick: () => navigate('/planning/action-plans/status'),
+          }}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          item={{
+            label: 'Reports Pending Review',
+            value: pendingReviewReports.length,
+            sublabel: `${submittedReports.length} submitted · ${underReviewReports.length} under review · ${returnedReports.length} returned`,
+            trend: `${approvalRate}% approved`,
+            trendPositive: approvalRate >= 60,
+            progressPercent: Math.round(approvalRate),
+            targetLabel: 'Approval rate',
+            icon: FileCheck2,
+            accent: 'blue',
             onClick: () => navigate('/planning/reports/pending'),
           }}
         />
         <StatCard
           item={{
-            label: 'Institutional Performance',
-            value: `${avgKpi}%`,
-            sublabel: 'Weighted university KPI index',
-            trend: '+4.8%',
-            progressPercent: Math.round(avgKpi),
-            targetLabel: '90% target',
-            icon: BarChart3,
+            label: 'Reporting Cycle Completion',
+            value: `${cycleCompletion}%`,
+            sublabel: `${openCycleRows.length} open cycle(s) · ${scopedCycles.length} configured periods`,
+            trend: upcomingDeadlineRows[0]
+              ? `Next deadline ${upcomingDeadlineRows[0].cycle.submissionDeadline}`
+              : 'No active deadlines',
+            progressPercent: Math.round(cycleCompletion),
+            targetLabel: 'Unit submission rate',
+            icon: CalendarClock,
+            accent: 'emerald',
+            onClick: () => navigate('/planning/cycles/progress'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Donor Project Portfolio',
+            value: scopedProjects.length,
+            sublabel: `${delayedProjects} delayed · ${budgetUtilization}% budget utilized`,
+            trend: delayedProjects ? 'Monitoring required' : 'Portfolio healthy',
+            trendPositive: delayedProjects === 0,
+            progressPercent: Math.round(budgetUtilization),
+            targetLabel: 'Budget utilization',
+            icon: Briefcase,
+            accent: 'amber',
+            onClick: () => navigate('/planning/donor/projects'),
+          }}
+        />
+        <StatCard
+          item={{
+            label: 'Evidence & Verification',
+            value: pendingEvidence,
+            sublabel: `${verifiedEvidence} verified · ${pendingVerificationActivities.length} activity completion(s) pending verification`,
+            trend: pendingEvidence ? 'Pending verification' : 'All verified',
+            trendPositive: pendingEvidence === 0,
+            progressPercent:
+              pendingEvidence + verifiedEvidence
+                ? Math.round((verifiedEvidence / (pendingEvidence + verifiedEvidence)) * 100)
+                : 0,
+            targetLabel: 'Verified evidence',
+            icon: FolderCheck,
             accent: 'purple',
-            onClick: () => navigate('/planning/monitoring/institutional'),
+            onClick: () => navigate('/planning/action-plans/milestones'),
           }}
         />
       </div>
@@ -1781,44 +2166,440 @@ export const SpdoDashboard: React.FC = () => {
         <div className="lg:col-span-8">
           <HorizontalAnalyticsCard
             title="Strategic Performance Analytics"
-            subtitle="Pillar achievement & quarterly reporting completion"
-            quarterRows={store.pillars.map((p) => ({
-              label: `${p.code} · ${p.title}`,
-              targetText: `Weight ${p.weightPercent}%`,
-              deltaText: '+4.5%',
-              actualText: `${p.achievementPercent}% achieved`,
-              percent: p.achievementPercent,
+            subtitle="Pillar achievement & reporting cycle completion for the selected scope"
+            quarterRows={scopedPillars.map((pillar) => ({
+              label: `${pillar.code} · ${pillar.title}`,
+              targetText: `Weight ${pillar.weightPercent}%`,
+              deltaText:
+                pillar.achievementPercent >= 80
+                  ? 'On Track'
+                  : pillar.achievementPercent >= 60
+                    ? 'Watch'
+                    : 'Needs Focus',
+              actualText: `${pillar.achievementPercent}% achieved`,
+              percent: pillar.achievementPercent,
             }))}
-            yearRows={store.reportingCycles.slice(0, 4).map((c) => ({
-              label: c.name,
-              targetText: `Due ${c.submissionDeadline}`,
-              deltaText: c.status.toUpperCase(),
-              actualText: `${c.completionRate}% complete`,
-              percent: c.completionRate,
+            yearRows={cycleProgressRows.slice(0, 5).map((row) => ({
+              label: row.cycle.name,
+              targetText: `Due ${row.cycle.submissionDeadline}`,
+              deltaText: row.cycle.status.toUpperCase(),
+              actualText: `${row.completion}% complete (${row.submittedUnits}/${row.expected} units)`,
+              percent: row.completion,
             }))}
             footerTiles={[
-              { label: 'Active Plans', value: store.strategicPlans.length, tone: 'blue' },
+              { label: 'Active Plans', value: activePlans, tone: 'blue' },
               { label: 'Avg KPI Score', value: `${avgKpi}%`, tone: 'emerald' },
-              { label: 'Total KPIs', value: filtered.kpis.length, tone: 'purple' },
-              { label: 'Overdue Items', value: overdueActivities, tone: 'amber' },
+              { label: 'Total KPIs', value: scopedKpis.length, tone: 'purple' },
+              { label: 'Overdue Items', value: overdueActivities.length + overduePlanCount, tone: 'amber' },
             ]}
           />
         </div>
         <div className="lg:col-span-4">
           <ActivityFeedCard
-            title="Institutional Activity"
-            subtitle="Submissions, KPI updates & reviews"
+            title="Recent Submissions & Reviews"
+            subtitle="Latest unit report activity in the selected scope"
             onViewAll={() => navigate('/planning/reports')}
-            items={filtered.reports.slice(0, 5).map((r) => ({
-              id: r.id,
-              actor: r.submittedBy,
-              action: `updated ${r.code} (${r.orgUnitName})`,
-              badgeText: r.status.toUpperCase(),
-              timeLabel: r.reportingPeriod,
+            items={scopedReports.slice(0, 5).map((report) => ({
+              id: report.id,
+              actor: report.submittedBy,
+              action: `updated ${report.code} (${report.orgUnitName})`,
+              badgeText: report.status.toUpperCase(),
+              timeLabel: report.reportingPeriod,
               icon: FileText,
-              tone: r.status === 'approved' ? 'emerald' : r.status === 'returned' ? 'rose' : 'blue',
+              tone:
+                report.status === 'approved'
+                  ? ('emerald' as const)
+                  : report.status === 'returned'
+                    ? ('rose' as const)
+                    : ('blue' as const),
             }))}
           />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <ChartCard
+          title="Strategic Pillar Achievement"
+          subtitle="Weighted pillar achievement against the 100% institutional target"
+          unit="%"
+        >
+          <ComparisonBarChart
+            data={scopedPillars.map((pillar) => ({
+              name: pillar.code,
+              achievement: pillar.achievementPercent,
+              target: 100,
+            }))}
+            xKey="name"
+            bars={[
+              { key: 'achievement', name: 'Achievement (%)', color: '#1166A5' },
+              { key: 'target', name: 'Target (%)', color: '#16A36A' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="KPI Target vs Actual"
+          subtitle="Current actual values against annual targets for monitored KPIs"
+          unit="Value"
+        >
+          <ComparisonBarChart
+            data={scopedKpis.slice(0, 8).map((kpi) => ({
+              name: kpi.code,
+              target: kpi.annualTarget,
+              actual: kpi.currentActual,
+            }))}
+            xKey="name"
+            bars={[
+              { key: 'target', name: 'Annual Target', color: '#94A3B8' },
+              { key: 'actual', name: 'Current Actual', color: '#1166A5' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="College & Directorate Performance"
+          subtitle="Unit performance scores against the 85% institutional benchmark"
+          unit="%"
+        >
+          <ComparisonBarChart
+            data={collegeDirectorateUnits.map((item) => ({
+              name: item.unit.code.replace(/^(COL|DIR)-/, ''),
+              score: item.unit.performanceScore,
+              target: 85,
+            }))}
+            xKey="name"
+            bars={[
+              { key: 'score', name: 'Actual Score (%)', color: '#1166A5' },
+              { key: 'target', name: 'Benchmark (85%)', color: '#16A36A' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="Quarterly & Annual Performance Trend"
+          subtitle="Average report achievement and approval rate across reporting periods"
+          unit="%"
+        >
+          <TrendLineChart
+            data={periodSeries}
+            xKey="period"
+            lines={[
+              { key: 'achievement', name: 'Average Achievement (%)', color: '#1166A5' },
+              { key: 'approval', name: 'Approval Rate (%)', color: '#16A36A' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="Reporting Completion by Cycle"
+          subtitle="Unit submission completion for configured reporting periods"
+          unit="%"
+        >
+          <ComparisonBarChart
+            data={cycleProgressRows.map((row) => ({
+              name: row.cycle.name.replace('FY 2026/27 ', ''),
+              completion: row.completion,
+              target: 100,
+            }))}
+            xKey="name"
+            bars={[
+              { key: 'completion', name: 'Completion (%)', color: '#1166A5' },
+              { key: 'target', name: 'Target (100%)', color: '#16A36A' },
+            ]}
+          />
+        </ChartCard>
+        <ChartCard
+          title="Report Status Distribution"
+          subtitle="Review workflow status of reports in the selected scope"
+        >
+          <DistributionPieChart data={reportStatusData} height={240} />
+        </ChartCard>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-4 lg:col-span-8">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#12324D]">Upcoming Reporting Deadlines</h3>
+                  <p className="text-xs text-[#64748B]">Open and upcoming reporting cycles by submission deadline</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/planning/cycles/deadlines')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1166A5] hover:underline"
+                >
+                  Manage <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-4 space-y-3">
+                {upcomingDeadlineRows.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                    No open or upcoming reporting deadlines for the selected filter.
+                  </p>
+                )}
+                {upcomingDeadlineRows.slice(0, 5).map((row) => (
+                  <button
+                    key={row.cycle.id}
+                    type="button"
+                    onClick={() => navigate('/planning/cycles/deadlines')}
+                    className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#12324D]">{row.cycle.name}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          row.countdownDays < 0
+                            ? 'bg-rose-100 text-rose-700'
+                            : row.countdownDays <= 14
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-sky-100 text-sky-700'
+                        }`}
+                      >
+                        {row.countdownDays < 0
+                          ? `${Math.abs(row.countdownDays)} day(s) overdue`
+                          : row.countdownDays === 0
+                            ? 'Due today'
+                            : `${row.countdownDays} day(s) left`}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#64748B]">
+                      {row.cycle.periodType.toUpperCase()} · Deadline {row.cycle.submissionDeadline} · {row.cycle.status.toUpperCase()}
+                    </p>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100">
+                      <div
+                        className={`h-full rounded-full ${row.completion >= 80 ? 'bg-[#16A36A]' : row.completion >= 50 ? 'bg-amber-500' : 'bg-[#DC4652]'}`}
+                        style={{ width: `${row.completion}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex justify-between text-[11px] font-semibold text-[#12324D]">
+                      <span>{row.completion}% units submitted</span>
+                      <span>{row.submittedUnits}/{row.expected} units</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#12324D]">Reports Requiring Review</h3>
+                  <p className="text-xs text-[#64748B]">Submitted and under-review unit reports awaiting SPDO action</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/planning/reports/pending')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1166A5] hover:underline"
+                >
+                  Review <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-4 space-y-3">
+                {pendingReviewReports.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                    No reports are awaiting review for the selected scope.
+                  </p>
+                )}
+                {pendingReviewReports.slice(0, 5).map((report) => (
+                  <button
+                    key={report.id}
+                    type="button"
+                    onClick={() => navigate('/planning/reports/pending')}
+                    className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#1166A5]">{report.code}</span>
+                      <StatusBadge status={report.status} />
+                    </div>
+                    <p className="mt-1 text-xs font-bold text-[#12324D]">{report.title}</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {report.orgUnitName} · {report.reportingPeriod} · Submitted by {report.submittedBy}
+                    </p>
+                    <div className="mt-1 flex justify-between text-[11px] font-semibold text-[#12324D]">
+                      <span>{report.achievementPercent}% achievement</span>
+                      <span>Target {report.plannedTarget}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#12324D]">Underperforming KPIs</h3>
+                  <p className="text-xs text-[#64748B]">Indicators below the 80% achievement threshold</p>
+                </div>
+                <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700">
+                  {underperformingKpis.length}
+                </span>
+              </div>
+              <div className="mt-4 space-y-3">
+                {underperformingKpis.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                    All KPIs in scope are at or above the 80% threshold.
+                  </p>
+                )}
+                {underperformingKpis.slice(0, 5).map((kpi) => (
+                  <button
+                    key={kpi.id}
+                    type="button"
+                    onClick={() => navigate('/planning/monitoring/gaps')}
+                    className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#1166A5]">{kpi.code}</span>
+                      <StatusBadge status={kpi.status} />
+                    </div>
+                    <p className="mt-1 text-xs font-bold text-[#12324D]">{kpi.title}</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {kpi.orgUnitName} · {(kpi.direction || 'higher_is_better') === 'lower_is_better' ? 'Lower is better' : 'Higher is better'}
+                    </p>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100">
+                      <div
+                        className={`h-full rounded-full ${kpi.achievementPercent < 60 ? 'bg-[#DC4652]' : 'bg-[#E99A21]'}`}
+                        style={{ width: `${Math.max(0, Math.min(100, kpi.achievementPercent))}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex justify-between text-[11px] font-semibold text-[#12324D]">
+                      <span>{kpi.achievementPercent}% achieved</span>
+                      <span>Actual {kpi.currentActual} {kpi.unitLabel} / Target {kpi.q2Target} {kpi.unitLabel}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#12324D]">Overdue Activities & Milestones</h3>
+                  <p className="text-xs text-[#64748B]">Activities past their due date and not yet completed</p>
+                </div>
+                <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700">
+                  {overdueActivities.length}
+                </span>
+              </div>
+              <div className="mt-4 space-y-3">
+                {overdueActivities.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                    No overdue activities for the selected scope.
+                  </p>
+                )}
+                {overdueActivities.slice(0, 5).map((activity) => (
+                  <button
+                    key={activity.id}
+                    type="button"
+                    onClick={() => navigate('/planning/action-plans/overdue')}
+                    className="w-full rounded-xl border border-slate-200 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#1166A5]">{activity.orgUnitName}</span>
+                      <StatusBadge status="overdue" />
+                    </div>
+                    <p className="mt-1 text-xs font-bold text-[#12324D]">{activity.title}</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      Milestone: {activity.milestone} · Due {activity.dueDate}
+                    </p>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-[#DC4652]"
+                        style={{ width: `${Math.max(0, Math.min(100, activity.progressPercent ?? 0))}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex justify-between text-[11px] font-semibold text-[#12324D]">
+                      <span>{activity.progressPercent ?? 0}% progress</span>
+                      <span>Owner: {activity.ownerName}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-4 lg:col-span-4">
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[#12324D]">Institutional Alerts</h3>
+                <p className="text-xs text-[#64748B]">KPI deviations, returned reports, overdue activities and deadlines</p>
+              </div>
+              <span className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-[#DC4652]">
+                {alerts.length} alerts
+              </span>
+            </div>
+            <div className="mt-4 space-y-3">
+              {alerts.length === 0 && (
+                <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                  No active alerts for the selected scope.
+                </p>
+              )}
+              {alerts.slice(0, 6).map((alert) => (
+                <button
+                  key={alert.id}
+                  type="button"
+                  onClick={() => navigate(alert.destination)}
+                  className="flex w-full flex-col gap-1.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 text-left transition hover:border-[#1166A5]/40 hover:bg-white"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        alert.severity === 'critical'
+                          ? 'bg-rose-100 text-rose-700'
+                          : alert.severity === 'high'
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-sky-100 text-sky-700'
+                      }`}
+                    >
+                      {alert.severity}
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#1166A5]">{alert.type.replace(/_/g, ' ')}</span>
+                  </div>
+                  <p className="text-xs font-bold text-[#12324D]">{alert.title}</p>
+                  <p className="text-[11px] leading-relaxed text-[#64748B]">{alert.description}</p>
+                  <div className="flex items-center justify-between text-[10px] text-[#64748B]">
+                    <span>{alert.orgUnitName}</span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#1166A5]">
+                      Review <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-card">
+            <h3 className="text-base font-bold text-[#12324D]">Strategic Plan Lifecycle</h3>
+            <p className="text-xs text-[#64748B]">Institutional strategic plans by workflow stage</p>
+            <div className="mt-4 space-y-2.5">
+              {[
+                { label: 'Draft', value: draftPlans, tone: 'bg-slate-400', path: '/planning/plans/drafts' },
+                { label: 'Under Review', value: underReviewPlans, tone: 'bg-amber-500', path: '/planning/plans/review' },
+                { label: 'Approved', value: approvedPlans, tone: 'bg-[#1166A5]', path: '/planning/plans/approved' },
+                { label: 'Published', value: publishedPlans, tone: 'bg-[#16A36A]', path: '/planning/plans/published' },
+                {
+                  label: 'Archived',
+                  value: store.strategicPlans.filter((plan) => plan.status === 'archived').length,
+                  tone: 'bg-slate-300',
+                  path: '/planning/plans/archived',
+                },
+              ].map((row) => (
+                <button
+                  key={row.label}
+                  type="button"
+                  onClick={() => navigate(row.path)}
+                  className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-left text-xs transition hover:border-[#1166A5]/40 hover:bg-slate-50"
+                >
+                  <span className="flex items-center gap-2 font-semibold text-[#12324D]">
+                    <span className={`h-2 w-2 rounded-full ${row.tone}`} />
+                    {row.label}
+                  </span>
+                  <span className="font-bold text-[#1166A5]">{row.value}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1826,41 +2607,88 @@ export const SpdoDashboard: React.FC = () => {
         <div className="lg:col-span-7">
           <QuickActionsCard
             title="Strategic Management Actions"
+            subtitle="Frequently used SPDO planning and reporting tools"
             actions={[
-              { title: 'Create Strategic Plan', subtitle: 'Author new institutional roadmap', icon: Compass, color: 'blue', onClick: () => navigate('/planning/plans/create') },
-              { title: 'Register KPI', subtitle: 'Define targets & baselines', icon: Gauge, color: 'emerald', onClick: () => navigate('/planning/kpis/create') },
-              { title: 'Generate Reports', subtitle: 'Quarterly, midterm & annual PDF/Excel', icon: FileBarChart2Icon, color: 'orange', onClick: () => navigate('/planning/generate/quarterly') },
-              { title: 'Manage Cycles', subtitle: 'Set reporting deadlines', icon: CalendarClock, color: 'purple', onClick: () => navigate('/planning/cycles') },
+              {
+                title: 'Create Strategic Plan',
+                subtitle: 'Author new institutional roadmap',
+                icon: Compass,
+                color: 'blue',
+                onClick: () => navigate('/planning/plans/create'),
+              },
+              {
+                title: 'Register KPI',
+                subtitle: 'Define targets & baselines',
+                icon: Gauge,
+                color: 'emerald',
+                onClick: () => navigate('/planning/kpis/create'),
+              },
+              {
+                title: 'Generate Reports',
+                subtitle: 'Quarterly, midterm & annual PDF/Excel',
+                icon: BarChart3,
+                color: 'orange',
+                onClick: () => navigate('/planning/generate/quarterly'),
+              },
+              {
+                title: 'Manage Cycles',
+                subtitle: 'Set reporting deadlines & reminders',
+                icon: CalendarClock,
+                color: 'purple',
+                onClick: () => navigate('/planning/cycles'),
+              },
             ]}
           />
         </div>
         <div className="lg:col-span-5">
           <TopUnitsCard
             title="Top Performing Units"
-            onViewAll={() => navigate('/planning/monitoring/colleges')}
-            units={store.orgUnits
-              .filter((o) => o.type !== 'university')
-              .sort((a, b) => b.performanceScore - a.performanceScore)
-              .slice(0, 4)
-              .map((o, idx) => ({
-                code: o.code.split('-')[1] || 'HU',
-                name: o.name,
-                meta: `${o.activePlansCount} plans`,
-                delta: '+5.4%',
-                score: `${o.performanceScore}%`,
-                statusLabel: o.type,
-                tone: idx === 0 ? 'amber' : idx === 1 ? 'blue' : idx === 2 ? 'orange' : 'slate',
-              }))}
+            subtitle="Ranked by actual implementation score in the selected scope"
+            onViewAll={() => navigate('/planning/monitoring/institutional')}
+            units={unitPerformance.slice(0, 4).map((item, idx) => ({
+              code: item.unit.code.split('-')[1] || 'HU',
+              name: item.unit.name,
+              meta: `${item.kpiCount} KPIs · ${item.reportCount} reports`,
+              delta: `${item.trendDelta >= 0 ? '+' : ''}${item.trendDelta}%`,
+              score: `${item.unit.performanceScore}%`,
+              statusLabel: item.unit.type,
+              tone: idx === 0 ? 'amber' : idx === 1 ? 'blue' : idx === 2 ? 'orange' : 'slate',
+            }))}
           />
         </div>
       </div>
 
       <PendingActionsCard
         title="Pending Reports and Approvals"
+        subtitle="Items requiring immediate SPDO attention in the selected scope"
         items={[
-          { title: 'Reports Requiring Review', description: 'Submitted college & department reports awaiting SPDO review', count: submitted, buttonLabel: 'Review now', tone: 'amber', icon: ClipboardCheck, onClick: () => navigate('/planning/reports/pending') },
-          { title: 'Underperforming KPIs', description: 'Indicators below 80% threshold requiring intervention', count: store.kpis.filter((k) => k.status === 'warning' || k.status === 'critical').length, buttonLabel: 'Inspect KPIs', tone: 'blue', icon: Gauge, onClick: () => navigate('/planning/monitoring/gaps') },
-          { title: 'Returned & Overdue Items', description: 'Returned reports or overdue implementation activities', count: returned + overdueActivities, buttonLabel: 'View issues', tone: 'rose', icon: AlertTriangle, onClick: () => navigate('/planning/reports/returned') },
+          {
+            title: 'Reports Requiring Review',
+            description: 'Submitted and under-review unit reports awaiting SPDO review and approval',
+            count: pendingReviewReports.length,
+            buttonLabel: 'Review now',
+            tone: 'amber',
+            icon: ClipboardCheck,
+            onClick: () => navigate('/planning/reports/pending'),
+          },
+          {
+            title: 'Underperforming KPIs',
+            description: 'Indicators below the 80% threshold requiring corrective intervention',
+            count: underperformingKpis.length,
+            buttonLabel: 'Inspect KPIs',
+            tone: 'blue',
+            icon: Gauge,
+            onClick: () => navigate('/planning/monitoring/gaps'),
+          },
+          {
+            title: 'Returned & Overdue Items',
+            description: 'Returned reports, overdue plans and overdue implementation activities',
+            count: returnedReports.length + overduePlanCount + overdueActivities.length,
+            buttonLabel: 'View issues',
+            tone: 'rose',
+            icon: AlertTriangle,
+            onClick: () => navigate('/planning/action-plans/overdue'),
+          },
         ]}
       />
     </div>

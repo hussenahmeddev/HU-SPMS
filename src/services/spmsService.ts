@@ -36,8 +36,10 @@ import {
   StrategicPeriod,
   StrategicPillar,
   StrategicPlan,
+  StrategicPlanVersion,
   StudentSuggestion,
   StudentSurvey,
+  SurveyResultsPayload,
   SystemHealthMetrics,
   SystemSettings,
   UserAccount,
@@ -806,6 +808,12 @@ export const spmsService = {
             ownerUnit: orgNameById.get(String(p.ownerUnitId || '')) || 'Strategic Planning & Development Office',
             progressPercent: Number(p.progressPercent || 65),
             summary: String(p.summary || ''),
+            vision: p.vision ? String(p.vision) : undefined,
+            mission: p.mission ? String(p.mission) : undefined,
+            goals: Array.isArray(p.goals) ? (p.goals as string[]) : undefined,
+            reviewComment: p.reviewComment ? String(p.reviewComment) : undefined,
+            submittedAt: p.submittedAt ? String(p.submittedAt).slice(0, 10) : undefined,
+            publishedAt: p.publishedAt ? String(p.publishedAt).slice(0, 10) : undefined,
             priorities: [],
             outcomes: [],
             createdAt: String(p.createdAt || '').slice(0, 10),
@@ -838,6 +846,8 @@ export const spmsService = {
             expectedOutcome: String(o.expectedOutcome || ''),
             assignedUnitId: String(o.assignedUnitId || ''),
             assignedUnitName: orgNameById.get(String(o.assignedUnitId || '')) || 'Haramaya University',
+            baselinePercent: o.baselinePercent !== undefined && o.baselinePercent !== null ? Number(o.baselinePercent) : undefined,
+            deadline: o.deadline ? String(o.deadline).slice(0, 10) : undefined,
             targetPercent: Number(o.targetPercent || 85),
             achievementPercent: 0,
             status: 'delayed',
@@ -877,6 +887,10 @@ export const spmsService = {
             dueDate: String(a.dueDate || '').slice(0, 10),
             status: String(a.status || 'in_progress').toLowerCase() as PlanActivity['status'],
             ownerName: userNamesById[String(a.responsibleUserId || '')] || 'Unit Focal Person',
+            progressPercent: a.progressPercent !== undefined && a.progressPercent !== null ? Number(a.progressPercent) : undefined,
+            evidenceIds: Array.isArray(a.evidenceJson) ? (a.evidenceJson as string[]) : undefined,
+            verifiedBy: a.verifiedById ? userNamesById[String(a.verifiedById)] : undefined,
+            verifiedAt: a.verifiedAt ? String(a.verifiedAt).slice(0, 10) : undefined,
           }))
         : [];
 
@@ -887,12 +901,15 @@ export const spmsService = {
               id: String(k.id),
               code: String(k.code),
               title: String(k.name || k.title || ''),
+              description: k.description ? String(k.description) : undefined,
               category: 'Institutional Governance',
               objectiveId: String(k.objectiveId || ''),
               orgUnitId: String(k.orgUnitId || ''),
               orgUnitName: orgNameById.get(String(k.orgUnitId || '')) || 'Haramaya University',
               unitType: String(k.measurementType || 'number').toLowerCase() as KPIDefinition['unitType'],
               unitLabel: String(k.measurementUnit || ''),
+              direction: String(k.direction || 'higher_is_better').toLowerCase() as KPIDefinition['direction'],
+              isActive: k.isActive === undefined ? true : Boolean(k.isActive),
               baselineValue: Number(k.baselineValue || 0),
               annualTarget: Number(k.annualTarget || 0),
               q1Target: Number(k.q1Target || 0),
@@ -1151,6 +1168,10 @@ export const spmsService = {
       const respondedSet = new Set(
         Array.isArray(boot.mySurveyResponseIds) ? (boot.mySurveyResponseIds as string[]) : []
       );
+      const surveyResponseCounts =
+        boot.surveyResponseCounts && typeof boot.surveyResponseCounts === 'object'
+          ? (boot.surveyResponseCounts as Record<string, unknown>)
+          : {};
       const surveys: StudentSurvey[] = Array.isArray(boot.surveys)
         ? boot.surveys.map((s: Record<string, unknown>) => ({
             id: String(s.id),
@@ -1158,9 +1179,11 @@ export const spmsService = {
             description: String(s.description || ''),
             reportingPeriod: String(s.reportingPeriodLabel || ''),
             status: String(s.status || 'active').toLowerCase() as StudentSurvey['status'],
-            totalResponses: 0,
+            totalResponses: Number(surveyResponseCounts[String(s.id)] || 0),
             deadline: String(s.deadline || '').slice(0, 10),
             userResponded: respondedSet.has(String(s.id)),
+            createdBy: s.createdById ? userNamesById[String(s.createdById)] || undefined : undefined,
+            createdAt: s.createdAt ? String(s.createdAt).slice(0, 10) : undefined,
             questions: surveyQuestions
               .filter((q) => String(q.surveyId) === String(s.id))
               .map((q) => ({
@@ -2367,6 +2390,46 @@ export const spmsService = {
     return this.updateReportingCycle(cycleId, { status });
   },
 
+  async sendReportingCycleReminder(cycleId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<{ remindersSent?: number }>(
+        `/api/v1/reporting-cycles/${cycleId}/remind`
+      );
+      notifyLiveMutation();
+      return res;
+    }
+    const state = mockDb.getState();
+    const cycle = state.reportingCycles.find((c) => c.id === cycleId);
+    if (!cycle) throw new Error('Reporting cycle not found.');
+    if (cycle.status !== 'open') {
+      throw new Error('Reminders can only be sent for open reporting periods.');
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['SPDO', 'DEAN', 'DEPARTMENT_HEAD'],
+        title: `Submission Reminder: ${cycle.name}`,
+        message: `${cycle.periodType} reporting cycle ${cycle.name} is open. Submissions are due by ${cycle.submissionDeadline}.`,
+        type: 'action_required',
+        createdAt: new Date().toISOString(),
+        isRead: false,
+        linkPath: '/department/reports/create',
+      });
+    });
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'REPORTING_PERIOD_REMINDER_SENT',
+      entityType: 'ReportingCycle',
+      entityId: cycle.id,
+      summary: `Sent submission reminder for ${cycle.name} (deadline ${cycle.submissionDeadline}).`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return { id: cycle.id, name: cycle.name, submissionDeadline: cycle.submissionDeadline, remindersSent: 3 };
+  },
+
   async updateSystemSettings(patch: Partial<SystemSettings>) {
     const payload = sanitizeSettingsPatch(patch);
     if (Object.keys(payload).length === 0) {
@@ -2663,43 +2726,231 @@ export const spmsService = {
         startYear: input.startYear,
         endYear: input.endYear,
         summary: input.summary,
+        vision: input.vision || undefined,
+        mission: input.mission || undefined,
+        goals: input.goals?.length ? input.goals : undefined,
       });
       notifyLiveMutation();
       return created;
+    }
+    const existingPlans = mockDb.getState().strategicPlans;
+    if (
+      existingPlans.some((plan) => plan.code.trim().toLowerCase() === input.code.trim().toLowerCase())
+    ) {
+      throw new Error('A strategic plan with this code already exists.');
+    }
+    if (
+      existingPlans.some(
+        (plan) =>
+          plan.title.trim().toLowerCase() === input.title.trim().toLowerCase() &&
+          plan.periodLabel.trim().toLowerCase() === input.periodLabel.trim().toLowerCase()
+      )
+    ) {
+      throw new Error('A strategic plan with this title already exists for the selected period.');
     }
     const now = new Date().toISOString().slice(0, 10);
     const created: StrategicPlan = {
       ...input,
       id: nextMockId('plan'),
+      status: input.status || 'draft',
+      version: input.version || 'v1.0',
       createdAt: now,
       updatedAt: now,
     };
     mockDb.update((draft) => {
       draft.strategicPlans.unshift(created);
+      draft.strategicPlanVersions = draft.strategicPlanVersions || [];
+      draft.strategicPlanVersions.unshift({
+        id: nextMockId('planv'),
+        planId: created.id,
+        version: created.version,
+        status: created.status,
+        changedBy: created.ownerUnit || 'SPDO Planner',
+        changedAt: now,
+        remarks: 'Initial draft created',
+        snapshot: {
+          title: created.title,
+          summary: created.summary,
+          priorities: created.priorities || [],
+          outcomes: created.outcomes || [],
+          vision: created.vision,
+          mission: created.mission,
+          goals: created.goals,
+        },
+      });
     });
     return created;
+  },
+
+  async updateStrategicPlan(
+    planId: string,
+    input: Partial<
+      Pick<
+        StrategicPlan,
+        | 'title'
+        | 'periodLabel'
+        | 'startYear'
+        | 'endYear'
+        | 'summary'
+        | 'vision'
+        | 'mission'
+        | 'goals'
+        | 'priorities'
+        | 'outcomes'
+      >
+    > & { changeSummary?: string },
+    changedBy?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<StrategicPlan>(`/api/v1/strategic-plans/${planId}`, {
+        title: input.title,
+        periodLabel: input.periodLabel,
+        startYear: input.startYear,
+        endYear: input.endYear,
+        summary: input.summary,
+        vision: input.vision,
+        mission: input.mission,
+        goals: input.goals,
+        changeSummary: input.changeSummary,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    let updated: StrategicPlan | undefined;
+    mockDb.update((draft) => {
+      const plan = draft.strategicPlans.find((p) => p.id === planId);
+      if (!plan) throw new Error('Strategic plan not found.');
+      if (plan.status !== 'draft' && plan.status !== 'returned') {
+        throw new Error(
+          'Only draft or returned strategic plans can be edited. Approved and published plans are locked for version integrity.'
+        );
+      }
+      const nextEnd = input.endYear ?? plan.endYear;
+      const nextStart = input.startYear ?? plan.startYear;
+      if (nextEnd <= nextStart) throw new Error('End year must be greater than start year.');
+      const currentVersion = /^v(\d+)\.(\d+)/i.exec(plan.version || 'v1.0');
+      const nextVersion = currentVersion
+        ? `v${currentVersion[1]}.${Number(currentVersion[2]) + 1}`
+        : 'v1.1';
+      Object.assign(plan, {
+        title: input.title ?? plan.title,
+        periodLabel: input.periodLabel ?? plan.periodLabel,
+        startYear: nextStart,
+        endYear: nextEnd,
+        summary: input.summary ?? plan.summary,
+        vision: input.vision ?? plan.vision,
+        mission: input.mission ?? plan.mission,
+        goals: input.goals ?? plan.goals,
+        priorities: input.priorities ?? plan.priorities,
+        outcomes: input.outcomes ?? plan.outcomes,
+        version: nextVersion,
+        updatedAt: new Date().toISOString().slice(0, 10),
+      });
+      draft.strategicPlanVersions = draft.strategicPlanVersions || [];
+      draft.strategicPlanVersions.unshift({
+        id: nextMockId('planv'),
+        planId: plan.id,
+        version: nextVersion,
+        status: plan.status,
+        changedBy: changedBy || plan.ownerUnit || 'SPDO Planner',
+        changedAt: plan.updatedAt,
+        remarks: input.changeSummary?.trim() || 'Plan details updated',
+        snapshot: {
+          title: plan.title,
+          summary: plan.summary,
+          priorities: plan.priorities,
+          outcomes: plan.outcomes,
+          vision: plan.vision,
+          mission: plan.mission,
+          goals: plan.goals,
+        },
+      });
+      updated = { ...plan };
+    });
+    return updated;
+  },
+
+  async listStrategicPlanVersions(planId: string): Promise<StrategicPlanVersion[]> {
+    if (!ENV.USE_MOCK_API) {
+      const rows = await apiClient.get<Array<Record<string, unknown>>>(
+        `/api/v1/strategic-plans/${planId}/versions`
+      );
+      return rows.map((v) => ({
+        id: String(v.id),
+        planId: String(v.strategicPlanId || planId),
+        version: String(v.versionLabel || 'v1.0'),
+        status: String(v.status || 'draft').toLowerCase() as StrategicPlan['status'],
+        changedBy: String(v.changedById || 'System'),
+        changedAt: String(v.createdAt || '').slice(0, 10),
+        remarks: String(v.remarks || ''),
+        snapshot: (v.snapshotJson as StrategicPlanVersion['snapshot']) || undefined,
+      }));
+    }
+    return (mockDb.getState().strategicPlanVersions || [])
+      .filter((v) => v.planId === planId)
+      .sort((a, b) => b.changedAt.localeCompare(a.changedAt));
   },
 
   async updateStrategicPlanStatus(
     planId: string,
     status: StrategicPlan['status'],
-    approvedBy?: string
+    approvedBy?: string,
+    remarks?: string,
+    changedBy?: string
   ) {
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.patch(`/api/v1/strategic-plans/${planId}/status`, {
         status: status.toUpperCase(),
-        remarks: approvedBy ? `Updated by ${approvedBy}` : undefined,
+        remarks: remarks || (approvedBy ? `Updated by ${approvedBy}` : undefined),
       });
       notifyLiveMutation();
       return res;
     }
     mockDb.update((draft) => {
       const plan = draft.strategicPlans.find((p) => p.id === planId);
-      if (plan) {
-        plan.status = status;
-        plan.updatedAt = new Date().toISOString().slice(0, 10);
-        if (approvedBy) plan.approvedBy = approvedBy;
+      if (!plan) throw new Error('Strategic plan not found.');
+      const allowed: Record<StrategicPlan['status'], StrategicPlan['status'][]> = {
+        draft: ['under_review'],
+        under_review: ['approved', 'returned'],
+        returned: ['under_review'],
+        approved: ['published', 'archived'],
+        published: ['archived'],
+        archived: [],
+      };
+      if (!allowed[plan.status]?.includes(status)) {
+        throw new Error(`Invalid plan transition from ${plan.status} to ${status}.`);
       }
+      const note = remarks?.trim();
+      if (status === 'returned' && (!note || note.length < 5)) {
+        throw new Error('A review comment of at least 5 characters is required to return a plan.');
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      plan.status = status;
+      plan.updatedAt = today;
+      if (status === 'returned') plan.reviewComment = note;
+      if (status === 'under_review') plan.reviewComment = undefined;
+      if (status === 'under_review') plan.submittedAt = today;
+      if (status === 'approved' && approvedBy) plan.approvedBy = approvedBy;
+      if (status === 'published') plan.publishedAt = today;
+      draft.strategicPlanVersions = draft.strategicPlanVersions || [];
+      draft.strategicPlanVersions.unshift({
+        id: nextMockId('planv'),
+        planId: plan.id,
+        version: plan.version,
+        status,
+        changedBy: changedBy || approvedBy || plan.ownerUnit || 'SPDO Planner',
+        changedAt: today,
+        remarks: note || `Transitioned to ${status}`,
+        snapshot: {
+          title: plan.title,
+          summary: plan.summary,
+          priorities: plan.priorities,
+          outcomes: plan.outcomes,
+          vision: plan.vision,
+          mission: plan.mission,
+          goals: plan.goals,
+        },
+      });
     });
   },
 
@@ -2711,6 +2962,7 @@ export const spmsService = {
         title: input.title,
         description: input.description,
         weightPercent: input.weightPercent,
+        leadUnitId: input.leadUnitId || undefined,
       });
       notifyLiveMutation();
       return res;
@@ -2733,6 +2985,8 @@ export const spmsService = {
         expectedOutcome: input.expectedOutcome,
         assignedUnitId: input.assignedUnitId,
         targetPercent: input.targetPercent,
+        baselinePercent: input.baselinePercent,
+        deadline: input.deadline,
       });
       notifyLiveMutation();
       return res;
@@ -2777,6 +3031,8 @@ export const spmsService = {
         actualValue: input.actualValue,
         dueDate: input.dueDate,
         status: input.status.toUpperCase(),
+        progressPercent: input.progressPercent,
+        evidenceIds: input.evidenceIds,
       });
       notifyLiveMutation();
       return res;
@@ -2788,11 +3044,19 @@ export const spmsService = {
     return created;
   },
 
-  async updateActivityStatus(activityId: string, status: PlanActivity['status'], actualValue?: string) {
+  async updateActivityStatus(
+    activityId: string,
+    status: PlanActivity['status'],
+    actualValue?: string,
+    extras?: { progressPercent?: number; evidenceIds?: string[]; verified?: boolean; verifiedBy?: string }
+  ) {
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.patch(`/api/v1/activities/${activityId}`, {
         status: status.toUpperCase(),
         actualValue,
+        progressPercent: extras?.progressPercent,
+        evidenceIds: extras?.evidenceIds,
+        verified: extras?.verified,
       });
       notifyLiveMutation();
       return res;
@@ -2802,6 +3066,13 @@ export const spmsService = {
       if (act) {
         act.status = status;
         if (actualValue !== undefined) act.actualValue = actualValue;
+        if (extras?.progressPercent !== undefined) act.progressPercent = extras.progressPercent;
+        else if (status === 'completed') act.progressPercent = 100;
+        if (extras?.evidenceIds !== undefined) act.evidenceIds = extras.evidenceIds;
+        if (extras?.verified) {
+          act.verifiedBy = extras.verifiedBy || 'SPDO Verification';
+          act.verifiedAt = new Date().toISOString().slice(0, 10);
+        }
       }
     });
   },
@@ -2822,6 +3093,8 @@ export const spmsService = {
         q2Target: input.q2Target,
         q3Target: input.q3Target,
         q4Target: input.q4Target,
+        description: input.description || undefined,
+        direction: input.direction || 'higher_is_better',
       });
       notifyLiveMutation();
       return res;
@@ -2854,9 +3127,32 @@ export const spmsService = {
     mockDb.update((draft) => {
       const kpi = draft.kpis.find((k) => k.id === kpiId);
       if (!kpi) return;
-      const pct = measurement.targetValue
-        ? Number(((measurement.recordedValue / measurement.targetValue) * 100).toFixed(1))
-        : 0;
+      const direction = kpi.direction || 'higher_is_better';
+      const measurementType = kpi.unitType || 'number';
+      let rawPct = 0;
+      if (measurementType === 'binary') {
+        rawPct = measurement.recordedValue >= 1 ? 100 : 0;
+      } else if (measurementType === 'milestone') {
+        rawPct = measurement.targetValue <= 0
+          ? (measurement.recordedValue > 0 ? 100 : 0)
+          : (measurement.recordedValue / measurement.targetValue) * 100;
+      } else if (direction === 'lower_is_better') {
+        if (measurement.recordedValue <= measurement.targetValue) {
+          rawPct = 100;
+        } else if (kpi.baselineValue > measurement.targetValue) {
+          const span = kpi.baselineValue - measurement.targetValue;
+          rawPct = Math.max(0, ((kpi.baselineValue - measurement.recordedValue) / span) * 100);
+        } else {
+          rawPct = measurement.targetValue === 0
+            ? 0
+            : Math.max(0, (measurement.targetValue / measurement.recordedValue) * 100);
+        }
+      } else if (measurement.targetValue === 0) {
+        rawPct = measurement.recordedValue > 0 ? 100 : 0;
+      } else {
+        rawPct = (measurement.recordedValue / measurement.targetValue) * 100;
+      }
+      const pct = Number(Math.max(0, Math.min(200, rawPct)).toFixed(2));
       const entry: KPIMeasurement = {
         ...measurement,
         id: nextMockId('km'),
@@ -3331,6 +3627,195 @@ export const spmsService = {
   },
 
   // ---------------- STUDENT ENGAGEMENT & NOTIFICATIONS ----------------
+  async createSurvey(input: {
+    title: string;
+    description: string;
+    reportingPeriod: string;
+    deadline: string;
+    status?: StudentSurvey['status'];
+    questions: Array<{ prompt: string; type: StudentSurvey['questions'][number]['type'] }>;
+  }): Promise<StudentSurvey> {
+    const title = input.title.trim();
+    const description = input.description.trim();
+    const reportingPeriod = input.reportingPeriod.trim();
+    const deadline = input.deadline.trim();
+    if (title.length < 5) throw new Error('Survey title must be at least 5 characters.');
+    if (description.length < 10) throw new Error('Survey description must be at least 10 characters.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline)) throw new Error('Deadline must be a valid date.');
+    const questions = input.questions
+      .map((question) => ({ prompt: question.prompt.trim(), type: question.type }))
+      .filter((question) => question.prompt.length > 0);
+    if (questions.length === 0) throw new Error('At least one survey question is required.');
+    if (questions.some((question) => question.prompt.length < 5)) {
+      throw new Error('Each survey question must be at least 5 characters.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = (await apiClient.post('/api/v1/surveys', {
+        title,
+        description,
+        reportingPeriod,
+        deadline,
+        status: (input.status || 'active').toUpperCase(),
+        questions,
+      })) as unknown as Record<string, unknown>;
+      notifyLiveMutation();
+      const rawQuestions: Array<Record<string, unknown>> = Array.isArray(res.questions)
+        ? (res.questions as Array<Record<string, unknown>>)
+        : questions.map((question, index) => ({
+            id: `q-${index + 1}`,
+            prompt: question.prompt,
+            type: question.type,
+          }));
+      return {
+        id: String(res.id),
+        title: String(res.title || title),
+        description: String(res.description || description),
+        reportingPeriod: String(res.reportingPeriodLabel || reportingPeriod),
+        status: String(res.status || 'active').toLowerCase() as StudentSurvey['status'],
+        totalResponses: 0,
+        deadline: String(res.deadline || deadline).slice(0, 10),
+        userResponded: false,
+        createdBy: 'SPDO',
+        createdAt: res.createdAt ? String(res.createdAt).slice(0, 10) : undefined,
+        questions: rawQuestions.map((question, index) => ({
+          id: String(question.id || `q-${index + 1}`),
+          prompt: String(question.prompt || ''),
+          type: String(question.questionType || question.type || 'RATING').toLowerCase() === 'text' ? 'text' : 'rating',
+        })),
+      };
+    }
+    let created: StudentSurvey | null = null;
+    mockDb.update((draft) => {
+      if (draft.surveys.some((survey) => survey.title === title && survey.reportingPeriod === reportingPeriod)) {
+        throw new Error('A survey with this title already exists for the selected reporting period.');
+      }
+      const surveyId = nextMockId('srv');
+      created = {
+        id: surveyId,
+        title,
+        description,
+        reportingPeriod,
+        status: input.status || 'active',
+        totalResponses: 0,
+        deadline,
+        userResponded: false,
+        createdBy: 'Strategic Planning & Development Office',
+        createdAt: new Date().toISOString().slice(0, 10),
+        questions: questions.map((question, index) => ({
+          id: `q-${surveyId}-${index + 1}`,
+          prompt: question.prompt,
+          type: question.type,
+        })),
+      };
+      draft.surveys.unshift(created);
+    });
+    mockDb.addAuditLog({
+      actorName: 'SPDO',
+      actorRole: 'SPDO',
+      action: 'SURVEY_CREATED',
+      entityType: 'Survey',
+      entityId: (created as unknown as StudentSurvey).id,
+      summary: `Survey "${title}" created with ${questions.length} question(s) for ${reportingPeriod}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return created as unknown as StudentSurvey;
+  },
+
+  async updateSurveyStatus(surveyId: string, status: StudentSurvey['status']): Promise<StudentSurvey> {
+    if (!ENV.USE_MOCK_API) {
+      const res = (await apiClient.patch(`/api/v1/surveys/${surveyId}/status`, {
+        status: status.toUpperCase(),
+      })) as unknown as Record<string, unknown>;
+      notifyLiveMutation();
+      return {
+        id: String(res.id || surveyId),
+        title: String(res.title || ''),
+        description: String(res.description || ''),
+        reportingPeriod: String(res.reportingPeriodLabel || ''),
+        status: String(res.status || status).toLowerCase() as StudentSurvey['status'],
+        totalResponses: Number(res.totalResponses ?? 0),
+        deadline: String(res.deadline || '').slice(0, 10),
+        userResponded: false,
+        createdAt: res.createdAt ? String(res.createdAt).slice(0, 10) : undefined,
+        questions: [],
+      };
+    }
+    let updated: StudentSurvey | null = null;
+    mockDb.update((draft) => {
+      const survey = draft.surveys.find((item) => item.id === surveyId);
+      if (!survey) throw new Error('Survey not found.');
+      if (survey.status === status) throw new Error(`Survey is already ${status}.`);
+      survey.status = status;
+      updated = survey;
+    });
+    mockDb.addAuditLog({
+      actorName: 'SPDO',
+      actorRole: 'SPDO',
+      action: status === 'closed' ? 'SURVEY_CLOSED' : 'SURVEY_REOPENED',
+      entityType: 'Survey',
+      entityId: surveyId,
+      summary: `Survey "${(updated as unknown as StudentSurvey).title}" marked ${status}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
+    return updated as unknown as StudentSurvey;
+  },
+
+  async getSurveyResults(surveyId: string): Promise<SurveyResultsPayload> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<SurveyResultsPayload>(`/api/v1/surveys/${surveyId}/results`);
+    }
+    const snapshot = mockDb.getState();
+    const survey = snapshot.surveys.find((item) => item.id === surveyId);
+    if (!survey) throw new Error('Survey not found.');
+    const total = Math.max(0, survey.totalResponses);
+    const questions: SurveyResultsPayload['questions'] = survey.questions.map((question, index) => {
+      if (question.type === 'text') {
+        return {
+          id: question.id,
+          prompt: question.prompt,
+          type: 'text',
+          responseCount: Math.round(total * 0.72),
+          textResponses: [],
+        };
+      }
+      const weightSets = [
+        [6, 9, 17, 33, 35],
+        [8, 12, 22, 34, 24],
+        [4, 8, 18, 36, 34],
+        [10, 14, 24, 30, 22],
+      ];
+      const weights = weightSets[index % weightSets.length];
+      const distribution: Record<string, number> = {};
+      let assigned = 0;
+      let weightedTotal = 0;
+      weights.forEach((weight, idx) => {
+        const count = idx === weights.length - 1 ? Math.max(0, total - assigned) : Math.round((total * weight) / 100);
+        distribution[String(idx + 1)] = count;
+        assigned += count;
+        weightedTotal += count * (idx + 1);
+      });
+      return {
+        id: question.id,
+        prompt: question.prompt,
+        type: 'rating',
+        responseCount: total,
+        averageRating: total ? Number((weightedTotal / total).toFixed(2)) : 0,
+        distribution,
+      };
+    });
+    return {
+      surveyId: survey.id,
+      title: survey.title,
+      status: survey.status,
+      deadline: survey.deadline,
+      totalResponses: total,
+      questions,
+      generatedAt: new Date().toISOString(),
+    };
+  },
+
   async submitSurveyResponse(surveyId: string, answers: Record<string, unknown> = {}) {
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.post(`/api/v1/surveys/${surveyId}/responses`, answers);
@@ -3339,10 +3824,11 @@ export const spmsService = {
     }
     mockDb.update((draft) => {
       const srv = draft.surveys.find((s) => s.id === surveyId);
-      if (srv && !srv.userResponded) {
-        srv.userResponded = true;
-        srv.totalResponses += 1;
-      }
+      if (!srv) throw new Error('Survey not found.');
+      if (srv.status !== 'active') throw new Error('This survey is closed and no longer accepts responses.');
+      if (srv.userResponded) throw new Error('You have already submitted a response for this survey.');
+      srv.userResponded = true;
+      srv.totalResponses += 1;
     });
   },
 
@@ -3385,6 +3871,46 @@ export const spmsService = {
         sug.officialResponse = officialResponse;
         sug.respondedBy = respondedBy;
       }
+    });
+  },
+
+  async updateSuggestionStatus(
+    suggestionId: string,
+    status: StudentSuggestion['status'],
+    officialResponse?: string,
+    respondedBy?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/suggestions/${suggestionId}/status`, {
+        status: status.toUpperCase(),
+        officialResponse,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const sug = draft.suggestions.find((item) => item.id === suggestionId);
+      if (!sug) throw new Error('Suggestion not found.');
+      const response = (officialResponse ?? sug.officialResponse ?? '').trim();
+      if ((status === 'responded' || status === 'implemented') && response.length < 10) {
+        throw new Error('Record an official response (at least 10 characters) before updating this status.');
+      }
+      sug.status = status;
+      if (officialResponse && officialResponse.trim()) {
+        sug.officialResponse = officialResponse.trim();
+        sug.respondedBy = respondedBy || 'SPDO';
+      }
+    });
+    const updatedSuggestion = mockDb.getState().suggestions.find((item) => item.id === suggestionId);
+    mockDb.addAuditLog({
+      actorName: respondedBy || 'SPDO',
+      actorRole: 'SPDO',
+      action: 'SUGGESTION_STATUS_UPDATED',
+      entityType: 'Suggestion',
+      entityId: suggestionId,
+      summary: `Suggestion "${updatedSuggestion?.title || suggestionId}" status changed to ${status}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
     });
   },
 

@@ -769,7 +769,7 @@ export class DashboardsService {
       integrationLogs,
       surveys,
       surveyQuestions,
-      mySurveyResponses,
+      surveyResponses,
       suggestions,
       announcements,
       notifications,
@@ -798,7 +798,7 @@ export class DashboardsService {
       isStudent ? Promise.resolve([]) : this.intLogRepo.find({ order: { createdAt: 'DESC' }, take: 100 }),
       this.surveyRepo.find({ order: { createdAt: 'DESC' } }),
       this.surveyQRepo.find(),
-      this.surveyRespRepo.find({ where: { studentId: user.userId } }),
+      this.surveyRespRepo.find(),
       this.sugRepo.find({ order: { submittedAt: 'DESC' } }),
       this.annRepo.find({ order: { publishedAt: 'DESC' } }),
       this.notifRepo.find({ where: user.roles.map((r) => ({ targetRole: r })), order: { createdAt: 'DESC' } }),
@@ -827,7 +827,11 @@ export class DashboardsService {
       integrationLogs,
       surveys,
       surveyQuestions,
-      mySurveyResponseIds: mySurveyResponses.map((r) => r.surveyId),
+      mySurveyResponseIds: surveyResponses.filter((r) => r.studentId === user.userId).map((r) => r.surveyId),
+      surveyResponseCounts: surveyResponses.reduce<Record<string, number>>((acc, response) => {
+        acc[response.surveyId] = (acc[response.surveyId] || 0) + 1;
+        return acc;
+      }, {}),
       suggestions,
       announcements: filterAnnouncementsForUser(announcements, user),
       notifications,

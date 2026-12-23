@@ -172,24 +172,24 @@ export const AppRouter: React.FC = () => {
           <Route path="pillars" element={<PillarsWorkspace />} />
           <Route path="pillars/create" element={<PillarsWorkspace openCreate />} />
           <Route path="pillars/objectives" element={<ObjectivesWorkspace />} />
-          <Route path="pillars/performance" element={<PillarsWorkspace />} />
+          <Route path="pillars/performance" element={<PillarsWorkspace mode="performance" />} />
           <Route path="objectives" element={<ObjectivesWorkspace />} />
           <Route path="objectives/create" element={<ObjectivesWorkspace openCreate />} />
-          <Route path="objectives/assignments" element={<ObjectivesWorkspace />} />
-          <Route path="objectives/progress" element={<ObjectivesWorkspace />} />
-          <Route path="objectives/evaluation" element={<ObjectivesWorkspace />} />
+          <Route path="objectives/assignments" element={<ObjectivesWorkspace mode="assignments" />} />
+          <Route path="objectives/progress" element={<ObjectivesWorkspace mode="progress" />} />
+          <Route path="objectives/evaluation" element={<ObjectivesWorkspace mode="evaluation" />} />
           <Route path="action-plans" element={<ActionPlansWorkspace mode="plans" />} />
           <Route path="action-plans/create" element={<ActionPlansWorkspace mode="create" />} />
           <Route path="action-plans/activities" element={<ActionPlansWorkspace mode="activities" />} />
-          <Route path="action-plans/milestones" element={<ActionPlansWorkspace mode="activities" />} />
-          <Route path="action-plans/assignments" element={<ActionPlansWorkspace mode="plans" />} />
-          <Route path="action-plans/status" element={<ActionPlansWorkspace mode="plans" />} />
+          <Route path="action-plans/milestones" element={<ActionPlansWorkspace mode="milestones" />} />
+          <Route path="action-plans/assignments" element={<ActionPlansWorkspace mode="assignments" />} />
+          <Route path="action-plans/status" element={<ActionPlansWorkspace mode="status" />} />
           <Route path="kpis" element={<KpiWorkspace mode="library" />} />
           <Route path="kpis/create" element={<KpiWorkspace mode="create" />} />
-          <Route path="kpis/categories" element={<KpiWorkspace mode="library" />} />
-          <Route path="kpis/units" element={<KpiWorkspace mode="library" />} />
-          <Route path="kpis/assignments" element={<KpiWorkspace mode="library" />} />
-          <Route path="kpis/targets" element={<KpiWorkspace mode="library" />} />
+          <Route path="kpis/categories" element={<KpiWorkspace mode="categories" />} />
+          <Route path="kpis/units" element={<KpiWorkspace mode="units" />} />
+          <Route path="kpis/assignments" element={<KpiWorkspace mode="assignments" />} />
+          <Route path="kpis/targets" element={<KpiWorkspace mode="targets" />} />
           <Route path="kpis/actuals" element={<KpiWorkspace mode="actuals" />} />
           <Route path="kpis/history" element={<KpiWorkspace mode="history" />} />
           <Route path="monitoring/institutional" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
@@ -198,7 +198,7 @@ export const AppRouter: React.FC = () => {
           <Route path="monitoring/departments" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
           <Route path="monitoring/kpi-achievement" element={<KpiWorkspace mode="library" />} />
           <Route path="monitoring/gaps" element={<KpiWorkspace mode="gaps" />} />
-          <Route path="monitoring/trends" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="monitoring/trends" element={<OrganizationalPerformanceWorkspace unitFilter="all" viewMode="trends" />} />
           <Route path="reports" element={<PerformanceReportsWorkspace mode="all" />} />
           <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" />} />
           <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" />} />
@@ -211,18 +211,18 @@ export const AppRouter: React.FC = () => {
           <Route path="cycles/quarterly" element={<ReportingCyclesWorkspace filterType="quarterly" />} />
           <Route path="cycles/midterm" element={<ReportingCyclesWorkspace filterType="midterm" />} />
           <Route path="cycles/annual" element={<ReportingCyclesWorkspace filterType="annual" />} />
-          <Route path="cycles/deadlines" element={<ReportingCyclesWorkspace filterType="all" />} />
-          <Route path="cycles/progress" element={<ReportingCyclesWorkspace filterType="all" />} />
+          <Route path="cycles/deadlines" element={<ReportingCyclesWorkspace filterType="all" viewMode="deadlines" />} />
+          <Route path="cycles/progress" element={<ReportingCyclesWorkspace filterType="all" viewMode="progress" />} />
           <Route path="donor/projects" element={<DonorProjectsWorkspace mode="projects" />} />
           <Route path="donor/performance" element={<DonorProjectsWorkspace mode="physical" />} />
           <Route path="donor/milestones" element={<DonorProjectsWorkspace mode="physical" />} />
           <Route path="donor/physical" element={<DonorProjectsWorkspace mode="physical" />} />
           <Route path="donor/budget" element={<DonorProjectsWorkspace mode="budget" />} />
-          <Route path="donor/reports" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="donor/reports" element={<DonorProjectsWorkspace mode="reports" />} />
           <Route path="analytics/kpis" element={<KpiWorkspace mode="library" />} />
-          <Route path="analytics/objectives" element={<ObjectivesWorkspace />} />
-          <Route path="analytics/comparison" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
-          <Route path="analytics/yoy" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
+          <Route path="analytics/objectives" element={<ObjectivesWorkspace mode="progress" />} />
+          <Route path="analytics/comparison" element={<OrganizationalPerformanceWorkspace unitFilter="all" viewMode="comparison" />} />
+          <Route path="analytics/yoy" element={<OrganizationalPerformanceWorkspace unitFilter="all" viewMode="yoy" />} />
           <Route path="analytics/gaps" element={<KpiWorkspace mode="gaps" />} />
           <Route path="generate/quarterly" element={<ReportGenerationCenter defaultCategory="quarterly" />} />
           <Route path="generate/midterm" element={<ReportGenerationCenter defaultCategory="midterm" />} />

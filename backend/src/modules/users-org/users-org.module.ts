@@ -1211,6 +1211,29 @@ export class UsersOrgService {
     return rp;
   }
 
+  async remindReportingPeriod(id: string, actor: AuthenticatedUser) {
+    const rp = await this.rpRepo.findOne({ where: { id } });
+    if (!rp) throw new NotFoundException('Reporting period not found');
+    if (rp.status !== PeriodStatus.OPEN) {
+      throw new BadRequestException('Reminders can only be sent for open reporting periods.');
+    }
+    const deadline = this.toIsoDate(rp.submissionDeadline);
+    await this.notifyReportingPeriodAudience(
+      rp,
+      `Submission Reminder: ${rp.name}`,
+      `Reminder: ${rp.periodType} reporting cycle ${rp.name} is open and submissions are due by ${deadline}. Please submit or update your unit performance report.`
+    );
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'REPORTING_PERIOD_REMINDER_SENT',
+      resourceType: 'ReportingPeriod',
+      resourceId: rp.id,
+      summary: `Sent submission reminder for reporting period ${rp.name} (deadline ${deadline}).`,
+    });
+    return { id: rp.id, name: rp.name, submissionDeadline: deadline, remindersSent: 3 };
+  }
+
   private static readonly PUBLIC_SETTING_KEYS = new Set([
     'universityName',
     'shortName',
@@ -1543,6 +1566,12 @@ export class UsersOrgController {
   @RequirePermissions({ resource: 'reporting_cycles', action: 'update' })
   deletePeriod(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.service.deleteReportingPeriod(id, user);
+  }
+
+  @Post('reporting-cycles/:id/remind')
+  @RequirePermissions({ resource: 'reporting_cycles', action: 'update' })
+  remindPeriod(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.remindReportingPeriod(id, user);
   }
 
   @Get('settings')
