@@ -187,13 +187,26 @@ export class UsersOrgService {
     private readonly auditTrail: AuditTrailService
   ) {}
 
-  async listUsers() {
+  private allowedUnitIds(actor?: AuthenticatedUser): Set<string> | null {
+    if (!actor) return null;
+    if (actor.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)) {
+      return new Set([actor.orgUnitId, ...(actor.subordinateOrgUnitIds || [])].filter(Boolean) as string[]);
+    }
+    if (actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)) {
+      return new Set(actor.orgUnitId ? [actor.orgUnitId] : []);
+    }
+    return null;
+  }
+
+  async listUsers(actor?: AuthenticatedUser) {
     const users = await this.userRepo.find({ order: { createdAt: 'DESC' } });
     const units = await this.orgUnitRepo.find();
     const unitMap = new Map(units.map((u) => [u.id, u.name]));
     const userRoles = await this.userRoleRepo.find({ relations: ['role'] });
+    const allowed = this.allowedUnitIds(actor);
+    const visibleUsers = allowed ? users.filter((u) => u.orgUnitId && allowed.has(u.orgUnitId)) : users;
 
-    return users.map((u) => {
+    return visibleUsers.map((u) => {
       const role = userRoles.find((ur) => ur.userId === u.id)?.role?.name || CoreActorRole.STUDENT;
       return {
         id: u.id,
@@ -554,8 +567,10 @@ export class UsersOrgService {
     });
   }
 
-  listOrgUnits() {
-    return this.orgUnitRepo.find({ order: { type: 'ASC', name: 'ASC' } });
+  async listOrgUnits(actor?: AuthenticatedUser) {
+    const units = await this.orgUnitRepo.find({ order: { type: 'ASC', name: 'ASC' } });
+    const allowed = this.allowedUnitIds(actor);
+    return allowed ? units.filter((u) => allowed.has(u.id)) : units;
   }
 
   private async validateOrgUnitPlacement(
@@ -639,6 +654,20 @@ export class UsersOrgService {
   async updateOrgUnit(id: string, dto: UpdateOrgUnitDto, actor: AuthenticatedUser) {
     const unit = await this.orgUnitRepo.findOne({ where: { id } });
     if (!unit) throw new NotFoundException('Organizational unit not found');
+
+    const allowed = this.allowedUnitIds(actor);
+    if (allowed) {
+      if (!allowed.has(id)) {
+        throw new ForbiddenException('You can only update your own organizational unit or authorised subordinate units.');
+      }
+      // Deans / department heads may maintain descriptive details only; structural
+      // fields (code, type, parent, activation) remain centrally controlled.
+      if (dto.type !== undefined || dto.parentId !== undefined || dto.code !== undefined || dto.isActive !== undefined) {
+        throw new ForbiddenException(
+          'Structural organizational unit changes (code, type, parent or activation) require central administrator authority.'
+        );
+      }
+    }
 
     if (dto.type !== undefined || dto.parentId !== undefined) {
       const nextType = dto.type ?? unit.type;
@@ -1364,8 +1393,8 @@ export class UsersOrgController {
 
   @Get('users')
   @RequirePermissions({ resource: 'users', action: 'view' })
-  listUsers() {
-    return this.service.listUsers();
+  listUsers(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listUsers(user);
   }
 
   @Post('users')
@@ -1467,8 +1496,8 @@ export class UsersOrgController {
   }
 
   @Get('organization/units')
-  listOrgUnits() {
-    return this.service.listOrgUnits();
+  listOrgUnits(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listOrgUnits(user);
   }
 
   @Post('organization/units')

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Injectable,
   NotFoundException,
@@ -9,11 +10,13 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -271,13 +274,33 @@ export class OperationsService {
   }
 
   // Documents / Evidence
-  listDocuments() {
-    return this.docRepo.find({ order: { uploadedAt: 'DESC' } });
+  private allowedUnitIds(actor?: AuthenticatedUser): Set<string> | null {
+    if (!actor) return null;
+    if (actor.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)) {
+      return new Set([actor.orgUnitId, ...(actor.subordinateOrgUnitIds || [])].filter(Boolean) as string[]);
+    }
+    if (actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)) {
+      return new Set(actor.orgUnitId ? [actor.orgUnitId] : []);
+    }
+    return null;
+  }
+
+  private assertUnitInScope(actor: AuthenticatedUser | undefined, orgUnitId: string, action: string) {
+    const allowed = this.allowedUnitIds(actor);
+    if (allowed && !allowed.has(orgUnitId)) {
+      throw new ForbiddenException(`You are not authorised to ${action} for an unrelated organizational unit.`);
+    }
+  }
+
+  async listDocuments(actor?: AuthenticatedUser) {
+    const docs = await this.docRepo.find({ order: { uploadedAt: 'DESC' } });
+    const allowed = this.allowedUnitIds(actor);
+    return allowed ? docs.filter((doc) => allowed.has(doc.orgUnitId)) : docs;
   }
 
   async saveUploadedDocument(
     file: Express.Multer.File,
-    body: { title: string; reportId?: string; projectId?: string },
+    body: { title: string; reportId?: string; projectId?: string; objectiveId?: string; kpiId?: string; activityId?: string; periodLabel?: string; description?: string; notes?: string },
     actor: AuthenticatedUser
   ) {
     if (!file) throw new BadRequestException('File attachment is required.');
@@ -291,10 +314,27 @@ export class OperationsService {
       orgUnitId: actor.orgUnitId || 'unknown',
       reportId: body.reportId || null,
       projectId: body.projectId || null,
+      objectiveId: body.objectiveId || null,
+      kpiId: body.kpiId || null,
+      activityId: body.activityId || null,
+      periodLabel: body.periodLabel || null,
+      description: body.description || null,
+      notes: body.notes || null,
+      version: 1,
+      versionHistory: null,
       uploadedById: actor.userId,
       verificationStatus: VerificationStatus.PENDING,
     });
-    return this.docRepo.save(doc);
+    const saved = await this.docRepo.save(doc);
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'EVIDENCE_UPLOADED',
+      resourceType: 'Document',
+      resourceId: saved.id,
+      summary: `Uploaded evidence ${saved.title}.`,
+    });
+    return saved;
   }
 
   async saveDocumentMetadata(
@@ -303,24 +343,61 @@ export class OperationsService {
       fileName: string;
       fileType?: string;
       sizeLabel?: string;
+      sizeKb?: number;
       orgUnitId?: string;
       reportId?: string;
       projectId?: string;
+      objectiveId?: string;
+      kpiId?: string;
+      activityId?: string;
+      periodLabel?: string;
+      description?: string;
       notes?: string;
     },
     actor: AuthenticatedUser
   ) {
+    if (!body.title?.trim()) throw new BadRequestException('Evidence title is required.');
+    if (!body.fileName?.trim()) throw new BadRequestException('Evidence file name is required.');
+    const targetUnitId = body.orgUnitId || actor.orgUnitId || 'org-hu';
+    this.assertUnitInScope(actor, targetUnitId, 'upload evidence');
+
+    // Version management: re-uploading the same evidence title for the same unit/report creates a new version.
+    const existingDocs = await this.docRepo.find({ where: { orgUnitId: targetUnitId, title: body.title.trim() } });
+    const previous = existingDocs
+      .filter((d) => (d.reportId || null) === (body.reportId || null))
+      .sort((a, b) => Number(b.version || 1) - Number(a.version || 1))[0];
+    const versionHistory = previous
+      ? [
+          ...((previous.versionHistory as Array<Record<string, unknown>>) || []),
+          {
+            version: previous.version || 1,
+            fileName: previous.originalFilename,
+            uploadedAt: previous.uploadedAt instanceof Date ? previous.uploadedAt.toISOString() : String(previous.uploadedAt || ''),
+            uploadedBy: previous.uploadedById,
+            notes: previous.notes || '',
+          },
+        ]
+      : null;
+    const version = previous ? Number(previous.version || 1) + 1 : 1;
+
     const doc = await this.docRepo.save(
       this.docRepo.create({
         id: uuid(),
-        title: body.title,
+        title: body.title.trim(),
         originalFilename: body.fileName || `${body.title}.pdf`,
         storagePath: `metadata/${uuid()}-${body.fileName || 'evidence.pdf'}`,
         mimeType: body.fileType || 'application/pdf',
-        sizeBytes: 0,
-        orgUnitId: body.orgUnitId || actor.orgUnitId || 'org-hu',
+        sizeBytes: body.sizeKb ? Math.round(body.sizeKb * 1024) : 0,
+        orgUnitId: targetUnitId,
         reportId: body.reportId || null,
         projectId: body.projectId || null,
+        objectiveId: body.objectiveId || null,
+        kpiId: body.kpiId || null,
+        activityId: body.activityId || null,
+        periodLabel: body.periodLabel || null,
+        description: body.description || null,
+        version,
+        versionHistory,
         uploadedById: actor.userId,
         verificationStatus: VerificationStatus.PENDING,
         notes: body.notes || null,
@@ -332,7 +409,7 @@ export class OperationsService {
       action: 'EVIDENCE_UPLOADED',
       resourceType: 'Document',
       resourceId: doc.id,
-      summary: `Registered evidence ${doc.title}.`,
+      summary: `Registered evidence ${doc.title} (v${version}).`,
     });
     return doc;
   }
@@ -340,10 +417,71 @@ export class OperationsService {
   async verifyDocument(id: string, status: VerificationStatus, notes: string | undefined, actor: AuthenticatedUser) {
     const doc = await this.docRepo.findOne({ where: { id } });
     if (!doc) throw new NotFoundException('Document not found');
-    doc.verificationStatus = status;
+    this.assertUnitInScope(actor, doc.orgUnitId, 'review evidence');
+    const normalized = String(status || '').toUpperCase();
+    if (![VerificationStatus.VERIFIED, VerificationStatus.REJECTED].includes(normalized as VerificationStatus)) {
+      throw new BadRequestException('Evidence review decision must be VERIFIED or REJECTED.');
+    }
+    const comment = (notes || '').trim();
+    if (normalized === VerificationStatus.REJECTED && comment.length < 5) {
+      throw new BadRequestException('A rejection comment (at least 5 characters) is required.');
+    }
+    doc.verificationStatus = normalized as VerificationStatus;
     doc.verifiedById = actor.userId;
-    if (notes) doc.notes = notes;
-    return this.docRepo.save(doc);
+    doc.verifiedAt = new Date();
+    doc.reviewComment = comment || null;
+    if (comment) doc.notes = comment;
+    const saved = await this.docRepo.save(doc);
+
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: normalized === VerificationStatus.VERIFIED ? 'EVIDENCE_VERIFIED' : 'EVIDENCE_REJECTED',
+      resourceType: 'Document',
+      resourceId: saved.id,
+      summary: `${normalized === VerificationStatus.VERIFIED ? 'Verified' : 'Rejected'} evidence ${saved.title}${comment ? ` — ${comment}` : ''}.`,
+    });
+    await this.notifRepo.save(
+      this.notifRepo.create({
+        id: uuid(),
+        targetRole: CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+        title: normalized === VerificationStatus.VERIFIED ? 'Evidence Verified' : 'Evidence Rejected',
+        message: `${saved.title} was ${normalized === VerificationStatus.VERIFIED ? 'verified' : `rejected: ${comment}`}.`,
+        type: normalized === VerificationStatus.VERIFIED ? 'SUCCESS' : 'ACTION_REQUIRED',
+        linkPath: '/department/evidence',
+        isRead: false,
+      })
+    );
+    return saved;
+  }
+
+  async downloadDocument(id: string, actor: AuthenticatedUser, res: Response) {
+    const doc = await this.docRepo.findOne({ where: { id } });
+    if (!doc) throw new NotFoundException('Document not found');
+    this.assertUnitInScope(actor, doc.orgUnitId, 'download evidence');
+    const safeName = (doc.originalFilename || `${doc.title}.bin`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (doc.storagePath && !doc.storagePath.startsWith('metadata/') && fs.existsSync(doc.storagePath)) {
+      res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.send(fs.readFileSync(doc.storagePath));
+      return;
+    }
+    const summary = [
+      'HARAMAYA UNIVERSITY — HU-SPMS EVIDENCE RECORD',
+      `Title: ${doc.title}`,
+      `File: ${doc.originalFilename}`,
+      `Version: v${doc.version || 1}`,
+      `Organizational Unit: ${doc.orgUnitId}`,
+      `Period: ${doc.periodLabel || 'Not specified'}`,
+      `Description: ${doc.description || doc.notes || 'No description recorded.'}`,
+      `Verification Status: ${doc.verificationStatus}`,
+      `Review Comment: ${doc.reviewComment || 'None'}`,
+      '',
+      'This metadata-backed evidence record has no binary file stored on the server.',
+    ].join('\n');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}.txt"`);
+    res.send(summary);
   }
 
   // Audit & Corrective Actions
@@ -1338,8 +1476,13 @@ export class OperationsController {
   }
 
   @Get('documents')
-  listDocuments() {
-    return this.service.listDocuments();
+  listDocuments(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listDocuments(user);
+  }
+
+  @Get('documents/:id/download')
+  downloadDoc(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser, @Res() res: Response) {
+    return this.service.downloadDocument(id, user, res);
   }
 
   @Post('documents')
@@ -1351,9 +1494,15 @@ export class OperationsController {
       fileName: string;
       fileType?: string;
       sizeLabel?: string;
+      sizeKb?: number;
       orgUnitId?: string;
       reportId?: string;
       projectId?: string;
+      objectiveId?: string;
+      kpiId?: string;
+      activityId?: string;
+      periodLabel?: string;
+      description?: string;
       notes?: string;
     },
     @CurrentUser() user: AuthenticatedUser
@@ -1396,7 +1545,18 @@ export class OperationsController {
   )
   uploadDoc(
     @UploadedFile() file: Express.Multer.File,
-    @Body() body: { title: string; reportId?: string; projectId?: string },
+    @Body()
+    body: {
+      title: string;
+      reportId?: string;
+      projectId?: string;
+      objectiveId?: string;
+      kpiId?: string;
+      activityId?: string;
+      periodLabel?: string;
+      description?: string;
+      notes?: string;
+    },
     @CurrentUser() user: AuthenticatedUser
   ) {
     return this.service.saveUploadedDocument(file, body, user);

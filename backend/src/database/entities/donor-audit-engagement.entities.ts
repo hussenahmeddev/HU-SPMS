@@ -212,6 +212,33 @@ export class DocumentEntity {
   @Column({ type: 'text', nullable: true })
   notes: string | null;
 
+  @Column({ name: 'objective_id', type: 'varchar', length: 36, nullable: true })
+  objectiveId: string | null;
+
+  @Column({ name: 'kpi_id', type: 'varchar', length: 36, nullable: true })
+  kpiId: string | null;
+
+  @Column({ name: 'activity_id', type: 'varchar', length: 36, nullable: true })
+  activityId: string | null;
+
+  @Column({ name: 'period_label', type: 'varchar', length: 120, nullable: true })
+  periodLabel: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  @Column({ type: 'int', default: 1 })
+  version: number;
+
+  @Column({ name: 'version_history', type: 'json', nullable: true })
+  versionHistory: Array<Record<string, unknown>> | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'review_comment', type: 'text', nullable: true })
+  reviewComment: string | null;
+
   @CreateDateColumn({ name: 'uploaded_at' })
   uploadedAt: Date;
 }

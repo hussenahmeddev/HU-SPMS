@@ -104,8 +104,8 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'announcements:view', 'announcements:create', 'notifications:view',
   ],
   [CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD]: [
-    'org_units:view', 'strategic_plans:view', 'objectives:view',
-    'action_plans:view', 'action_plans:create', 'action_plans:update',
+    'org_units:view', 'org_units:update', 'users:view', 'strategic_plans:view', 'objectives:view', 'objectives:update',
+    'action_plans:view', 'action_plans:create', 'action_plans:update', 'action_plans:review',
     'kpis:view', 'kpis:update', 'kpis:export',
     'reports:view', 'reports:create', 'reports:submit', 'reports:review', 'reports:approve', 'reports:export',
     'evidence:view', 'evidence:create', 'evidence:review',

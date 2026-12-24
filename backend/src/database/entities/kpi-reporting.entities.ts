@@ -127,6 +127,21 @@ export class KpiMeasurementEntity {
   @Column({ type: 'text', nullable: true })
   notes: string | null;
 
+  @Column({ name: 'verification_status', type: 'varchar', length: 20, default: 'PENDING' })
+  verificationStatus: string;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'review_comment', type: 'text', nullable: true })
+  reviewComment: string | null;
+
+  @Column({ name: 'evidence_id', type: 'varchar', length: 36, nullable: true })
+  evidenceId: string | null;
+
   @CreateDateColumn({ name: 'recorded_at' })
   recordedAt: Date;
 }
@@ -209,6 +224,9 @@ export class PerformanceReportEntity {
 
   @Column({ name: 'version_number', type: 'int', default: 1 })
   versionNumber: number;
+
+  @Column({ name: 'consolidated_from', type: 'json', nullable: true })
+  consolidatedFrom: string[] | null;
 
   @VersionColumn()
   lockVersion: number;

@@ -241,6 +241,9 @@ export interface StrategicObjective {
   targetPercent: number;
   achievementPercent: number;
   status: 'on_track' | 'at_risk' | 'delayed' | 'completed';
+  managementComment?: string;
+  progressUpdatedBy?: string;
+  progressUpdatedAt?: string;
 }
 
 export interface ActionPlan {
@@ -276,6 +279,12 @@ export interface PlanActivity {
   evidenceIds?: string[];
   verifiedBy?: string;
   verifiedAt?: string;
+  challenges?: string;
+  correctiveActions?: string;
+  managerComment?: string;
+  feedbackType?: 'progress_update' | 'corrective_action' | string;
+  feedbackAt?: string;
+  feedbackBy?: string;
 }
 
 export type KpiDirection = 'higher_is_better' | 'lower_is_better';
@@ -316,6 +325,11 @@ export interface KPIMeasurement {
   recordedBy: string;
   recordedAt: string;
   notes: string;
+  verificationStatus?: 'pending' | 'validated' | 'returned';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  reviewComment?: string;
+  evidenceId?: string;
 }
 
 export interface PerformanceReport {
@@ -345,6 +359,22 @@ export interface PerformanceReport {
   reviewedAt?: string;
   evidenceIds: string[];
   version: number;
+  consolidatedFrom?: string[];
+  /** Set when a report has been reviewed by a Dean/SPDO and is finalised (locked). */
+  finalized?: boolean;
+}
+
+export interface ReportHistoryPayload {
+  reportId: string;
+  versions: Array<{
+    id: string;
+    versionNumber: number;
+    status: string;
+    changedBy: string;
+    changedAt: string;
+    snapshot?: Record<string, unknown> | null;
+  }>;
+  reviews: ReportReviewEntry[];
 }
 
 export interface ReportReviewEntry {
@@ -369,7 +399,22 @@ export interface EvidenceDocument {
   uploadedAt: string;
   verificationStatus: 'pending' | 'verified' | 'rejected' | 'missing';
   verifiedBy?: string;
+  verifiedAt?: string;
+  reviewComment?: string;
   notes?: string;
+  objectiveId?: string;
+  kpiId?: string;
+  activityId?: string;
+  periodLabel?: string;
+  description?: string;
+  version?: number;
+  versionHistory?: Array<{
+    version: number;
+    fileName: string;
+    uploadedAt: string;
+    uploadedBy: string;
+    notes?: string;
+  }>;
 }
 
 export interface DonorOrganization {

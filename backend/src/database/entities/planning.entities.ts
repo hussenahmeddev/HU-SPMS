@@ -160,6 +160,21 @@ export class StrategicObjectiveEntity {
 
   @Column({ type: 'date', nullable: true })
   deadline: string | null;
+
+  @Column({ name: 'achievement_percent', type: 'decimal', precision: 5, scale: 2, nullable: true })
+  achievementPercent: number | null;
+
+  @Column({ name: 'progress_status', type: 'varchar', length: 30, nullable: true })
+  progressStatus: string | null;
+
+  @Column({ name: 'management_comment', type: 'text', nullable: true })
+  managementComment: string | null;
+
+  @Column({ name: 'progress_updated_by_id', type: 'varchar', length: 36, nullable: true })
+  progressUpdatedById: string | null;
+
+  @Column({ name: 'progress_updated_at', type: 'datetime', nullable: true })
+  progressUpdatedAt: Date | null;
 }
 
 @Entity('strategic_priorities')
@@ -289,4 +304,16 @@ export class ActionPlanActivityEntity {
 
   @Column({ name: 'verified_at', type: 'datetime', nullable: true })
   verifiedAt: Date | null;
+
+  @Column({ name: 'manager_comment', type: 'text', nullable: true })
+  managerComment: string | null;
+
+  @Column({ name: 'feedback_type', type: 'varchar', length: 30, nullable: true })
+  feedbackType: string | null;
+
+  @Column({ name: 'feedback_at', type: 'datetime', nullable: true })
+  feedbackAt: Date | null;
+
+  @Column({ name: 'feedback_by_id', type: 'varchar', length: 36, nullable: true })
+  feedbackById: string | null;
 }

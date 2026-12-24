@@ -159,7 +159,8 @@ export const DEFAULT_PERMISSION_MATRIX: Record<ActorRole, RolePermissionMatrix> 
   },
   DEAN: {
     ...emptyMatrix(),
-    org_units: ['view'],
+    org_units: ['view', 'update'],
+    users: ['view'],
     strategic_plans: ['view'],
     objectives: ['view', 'update'],
     action_plans: ['view', 'create', 'update', 'review'],

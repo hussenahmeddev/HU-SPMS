@@ -24,6 +24,7 @@ import {
 import { AuthService } from '../modules/auth/auth.module';
 import { KpiReportingService } from '../modules/kpi-reporting/kpi-reporting.module';
 import { OperationsService } from '../modules/operations/operations.module';
+import { PlanningService } from '../modules/planning/planning.module';
 import { SurveyQuestionEntity } from '../database/entities/donor-audit-engagement.entities';
 import { UsersOrgService } from '../modules/users-org/users-org.module';
 
@@ -1449,6 +1450,528 @@ describe('HU-SPMS Student Engagement Lifecycle', () => {
     expect(sugRepo.rows[0].status).toBe('IMPLEMENTED');
     expect(auditTrail.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'SUGGESTION_STATUS_UPDATED', resourceId: 'sug-1' })
+    );
+  });
+});
+
+describe('HU-SPMS College Dean Workspace Scope & Workflows', () => {
+  const deanActor = () =>
+    ({
+      userId: 'u-dean',
+      fullName: 'Dr. Chaltu Regassa',
+      roles: [CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD],
+      permissions: [
+        'objectives:update',
+        'action_plans:review',
+        'kpis:update',
+        'reports:approve',
+        'documents:verify',
+      ],
+      orgUnitId: 'org-cci',
+      subordinateOrgUnitIds: ['org-se', 'org-cs', 'org-is'],
+    }) as any;
+
+  function buildPlanning(seed: { objectives?: Row[]; activities?: Row[] } = {}) {
+    const objRepo = createMockRepo(seed.objectives ?? []);
+    const actRepo = createMockRepo(seed.activities ?? []);
+    const notifRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const unused = createMockRepo();
+    const service = new PlanningService(
+      {} as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      objRepo as any,
+      unused as any,
+      actRepo as any,
+      auditTrail as any,
+      notifRepo as any
+    );
+    return { service, objRepo, actRepo, notifRepo, auditTrail };
+  }
+
+  it('records objective progress and activity feedback only within Dean scope with validation and audit', async () => {
+    const { service, objRepo, actRepo, notifRepo, auditTrail } = buildPlanning({
+      objectives: [
+        { id: 'obj-cci', code: 'OBJ-CCI', title: 'Digital learning', assignedUnitId: 'org-cci', achievementPercent: 40 },
+        { id: 'obj-out', code: 'OBJ-OTHER', title: 'Other college', assignedUnitId: 'org-caes', achievementPercent: 30 },
+      ],
+      activities: [
+        { id: 'act-se', title: 'Lab upgrade', orgUnitId: 'org-se', status: 'IN_PROGRESS' },
+        { id: 'act-out', title: 'Farm survey', orgUnitId: 'org-caes', status: 'IN_PROGRESS' },
+      ],
+    });
+    const dean = deanActor();
+
+    await expect(
+      service.updateObjectiveProgress('obj-out', { progressPercent: 60 }, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.updateObjectiveProgress('obj-cci', { progressPercent: 120 }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateObjectiveProgress('obj-cci', { progressPercent: 50, comment: ' x ' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateObjectiveProgress('missing', { progressPercent: 50 }, dean)
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    const updated = await service.updateObjectiveProgress(
+      'obj-cci',
+      { progressPercent: 88, comment: '  Accelerate lab rollout  ' },
+      dean
+    );
+    expect(updated).toMatchObject({
+      achievementPercent: 88,
+      progressStatus: 'on_track',
+      managementComment: 'Accelerate lab rollout',
+      progressUpdatedById: 'u-dean',
+    });
+    expect(updated.progressUpdatedAt).toBeInstanceOf(Date);
+    expect(objRepo.rows.find((row) => row.id === 'obj-cci')?.achievementPercent).toBe(88);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'OBJECTIVE_PROGRESS_UPDATED', resourceId: 'obj-cci' })
+    );
+    expect(
+      notifRepo.rows.some((row) => row.targetRole === CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)
+    ).toBe(true);
+
+    await expect(
+      service.sendActivityFeedback('act-out', { type: 'corrective_action', comment: 'Out of scope action' }, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.sendActivityFeedback('act-se', { type: 'invalid', comment: 'Valid length comment' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.sendActivityFeedback('act-se', { type: 'progress_update', comment: 'hey' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const feedback = await service.sendActivityFeedback(
+      'act-se',
+      { type: 'corrective_action', comment: '  Provide a revised completion timeline  ' },
+      dean
+    );
+    expect(feedback).toMatchObject({
+      managerComment: 'Provide a revised completion timeline',
+      feedbackType: 'corrective_action',
+      feedbackById: 'u-dean',
+    });
+    expect(feedback.feedbackAt).toBeInstanceOf(Date);
+    expect(actRepo.rows.find((row) => row.id === 'act-se')?.feedbackType).toBe('corrective_action');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ACTIVITY_CORRECTIVE_ACTION', resourceId: 'act-se' })
+    );
+
+    const progressFeedback = await service.sendActivityFeedback(
+      'act-se',
+      { type: 'progress_update', comment: 'Share weekly progress update' },
+      dean
+    );
+    expect(progressFeedback.feedbackType).toBe('progress_update');
+  });
+
+  function buildDeanReporting(
+    seed: { kpis?: Row[]; measurements?: Row[]; reports?: Row[]; reviews?: Row[]; versions?: Row[] } = {}
+  ) {
+    const kpiRepo = createMockRepo(seed.kpis ?? []);
+    const measRepo = createMockRepo(seed.measurements ?? []);
+    const reportRepo = createMockRepo(seed.reports ?? []);
+    const versionRepo = createMockRepo(seed.versions ?? []);
+    const reviewRepo = createMockRepo(seed.reviews ?? []);
+    const notifRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const em = { save: jest.fn(), create: jest.fn(), findOne: jest.fn() };
+    const dataSource = { transaction: jest.fn(async (cb: (manager: typeof em) => Promise<unknown>) => cb(em)) };
+    const service = new KpiReportingService(
+      dataSource as any,
+      kpiRepo as any,
+      measRepo as any,
+      reportRepo as any,
+      versionRepo as any,
+      reviewRepo as any,
+      createMockRepo() as any,
+      auditTrail as any,
+      notifRepo as any
+    );
+    return { service, kpiRepo, measRepo, reportRepo, versionRepo, reviewRepo, notifRepo, auditTrail };
+  }
+
+  it('validates or returns KPI actuals with comments, recomputes KPIs and enforces Dean scope', async () => {
+    const { service, kpiRepo, measRepo, notifRepo, auditTrail } = buildDeanReporting({
+      kpis: [
+        {
+          id: 'kpi-1',
+          code: 'KPI-ACE-01',
+          name: 'Exit Exam Pass Rate',
+          orgUnitId: 'org-se',
+          baselineValue: 50,
+          currentActual: 80,
+          achievementPercent: 100,
+          status: 'exceeding',
+        },
+        { id: 'kpi-out', code: 'KPI-OTHER', name: 'Other KPI', orgUnitId: 'org-caes', baselineValue: 10, currentActual: 20, achievementPercent: 200 },
+      ],
+      measurements: [
+        {
+          id: 'km-old',
+          kpiId: 'kpi-1',
+          periodLabel: 'FY 2026/27 Q1',
+          recordedValue: 60,
+          achievementPercent: 75,
+          verificationStatus: 'VALIDATED',
+          recordedAt: '2026-09-01',
+        },
+        {
+          id: 'km-new',
+          kpiId: 'kpi-1',
+          periodLabel: 'FY 2026/27 Q2',
+          recordedValue: 80,
+          achievementPercent: 100,
+          verificationStatus: 'PENDING',
+          recordedAt: '2026-12-01',
+        },
+      ],
+    });
+    const dean = deanActor();
+
+    await expect(
+      service.validateMeasurement('kpi-out', { decision: 'validated' }, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.validateMeasurement('kpi-1', { decision: 'approved' as any }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.validateMeasurement('kpi-1', { decision: 'returned', comment: ' bad ', measurementId: 'km-new' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.validateMeasurement('kpi-1', { decision: 'validated', measurementId: 'missing' }, dean)
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    const returned = await service.validateMeasurement(
+      'kpi-1',
+      { decision: 'returned', comment: '  Recalculate cohort denominator  ', measurementId: 'km-new' },
+      dean
+    );
+    expect(returned.measurement).toMatchObject({
+      id: 'km-new',
+      verificationStatus: 'RETURNED',
+      verifiedById: 'u-dean',
+      reviewComment: 'Recalculate cohort denominator',
+    });
+    expect(returned.measurement.verifiedAt).toBeInstanceOf(Date);
+    expect(returned.kpi).toMatchObject({ currentActual: 60, achievementPercent: 75 });
+    expect(measRepo.rows.find((row) => row.id === 'km-new')?.verificationStatus).toBe('RETURNED');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'KPI_ACTUAL_RETURNED', resourceId: 'kpi-1' })
+    );
+    expect(
+      notifRepo.rows.some((row) => row.targetRole === CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)
+    ).toBe(true);
+
+    const validated = await service.validateMeasurement(
+      'kpi-1',
+      { decision: 'validated', comment: 'Verified with corrected sheet', measurementId: 'km-new' },
+      dean
+    );
+    expect(validated.measurement.verificationStatus).toBe('VALIDATED');
+    expect(validated.kpi).toMatchObject({ currentActual: 80, achievementPercent: 100 });
+    expect(kpiRepo.rows.find((row) => row.id === 'kpi-1')?.currentActual).toBe(80);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'KPI_ACTUAL_VALIDATED', resourceId: 'kpi-1' })
+    );
+
+    await expect(
+      service.validateMeasurement('kpi-1', { decision: 'validated', measurementId: 'km-new' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('consolidates in-scope submitted/approved reports, rejects invalid sources, and guards report history', async () => {
+    const { service, reportRepo, versionRepo, auditTrail, notifRepo } = buildDeanReporting({
+      reports: [
+        { id: 'rep-se', code: 'RPT-SE', title: 'SE Q2 Report', status: ReportStatus.SUBMITTED, orgUnitId: 'org-se', plannedTarget: 100, actualAchievement: 90, achievementPercent: 90 },
+        { id: 'rep-cci', code: 'RPT-CCI', title: 'CCI Annual Report', status: ReportStatus.APPROVED, orgUnitId: 'org-cci', plannedTarget: 200, actualAchievement: 150, achievementPercent: 75 },
+        { id: 'rep-draft', code: 'RPT-DRAFT', title: 'Draft Report', status: ReportStatus.DRAFT, orgUnitId: 'org-se', plannedTarget: 50, actualAchievement: 25, achievementPercent: 50 },
+        { id: 'rep-out', code: 'RPT-OUT', title: 'Other College Report', status: ReportStatus.SUBMITTED, orgUnitId: 'org-caes', plannedTarget: 80, actualAchievement: 40, achievementPercent: 50 },
+      ],
+      reviews: [
+        { id: 'rev-1', reportId: 'rep-se', reviewerId: 'u-dean', decision: ReportStatus.RETURNED, comment: 'Earlier review note', reviewedAt: new Date('2026-11-01') },
+      ],
+      versions: [
+        { id: 'ver-1', reportId: 'rep-se', versionNumber: 1, status: ReportStatus.SUBMITTED, snapshotJson: { title: 'SE Q2 Report' }, changedById: 'u-head-se', createdAt: new Date('2026-12-01') },
+      ],
+    });
+    const dean = deanActor();
+    const baseDto = {
+      title: 'College Q2 Consolidated Report',
+      reportType: ReportingPeriodType.QUARTERLY,
+      reportingPeriodLabel: 'FY 2026/27 Q2',
+      objectiveId: 'obj-1',
+      kpiId: 'kpi-1',
+    };
+
+    await expect(
+      service.consolidateReports({ ...baseDto, sourceReportIds: [] }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.consolidateReports({ ...baseDto, sourceReportIds: ['rep-out'] }, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.consolidateReports({ ...baseDto, sourceReportIds: ['rep-draft'] }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.consolidateReports({ ...baseDto, sourceReportIds: ['missing'] }, dean)
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.consolidateReports({ ...baseDto, title: '   ', sourceReportIds: ['rep-se'] }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportRepo.rows).toHaveLength(4);
+
+    const consolidated = await service.consolidateReports(
+      {
+        ...baseDto,
+        sourceReportIds: ['rep-se', 'rep-cci', 'rep-se'],
+        narrativeSummary: '  Consolidated college performance for Q2.  ',
+      },
+      dean
+    );
+    expect(consolidated).toMatchObject({
+      title: 'College Q2 Consolidated Report',
+      status: ReportStatus.SUBMITTED,
+      orgUnitId: 'org-cci',
+      plannedTarget: 300,
+      actualAchievement: 240,
+      achievementPercent: 80,
+      consolidatedFrom: ['rep-se', 'rep-cci'],
+      versionNumber: 1,
+      narrativeSummary: 'Consolidated college performance for Q2.',
+    });
+    expect(reportRepo.rows.some((row) => row.id === consolidated.id)).toBe(true);
+    expect(versionRepo.rows.find((row) => row.reportId === consolidated.id)).toMatchObject({
+      versionNumber: 1,
+      status: ReportStatus.SUBMITTED,
+    });
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_CONSOLIDATED', resourceId: consolidated.id })
+    );
+    expect(
+      notifRepo.rows.some((row) => row.targetRole === CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE)
+    ).toBe(true);
+
+    const history = await service.getReportHistory('rep-se', dean);
+    expect(history.reportId).toBe('rep-se');
+    expect(history.versions).toHaveLength(1);
+    expect(history.reviews).toHaveLength(1);
+    expect(history.reviews[0]).toMatchObject({ reviewerId: 'u-dean', comment: 'Earlier review note' });
+
+    await expect(service.getReportHistory('rep-out', dean)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.getReportHistory('missing', dean)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  function buildOperations(docs: Row[]) {
+    const docRepo = createMockRepo(docs);
+    const notifRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const unused = createMockRepo();
+    const service = new OperationsService(
+      {} as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      docRepo as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      notifRepo as any,
+      unused as any,
+      unused as any,
+      auditTrail as any
+    );
+    return { service, docRepo, notifRepo, auditTrail };
+  }
+
+  it('versions, verifies, downloads and scopes evidence records for Deans', async () => {
+    const { service, docRepo, notifRepo, auditTrail } = buildOperations([
+      {
+        id: 'ev-se',
+        title: 'Exit Exam Sheet',
+        originalFilename: 'exit-sheet.pdf',
+        storagePath: 'metadata/exit-sheet.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 120000,
+        orgUnitId: 'org-se',
+        version: 1,
+        reportId: null,
+        versionHistory: null,
+        uploadedById: 'u-head-se',
+        uploadedAt: '2026-10-01',
+        verificationStatus: 'PENDING',
+        notes: 'Original upload',
+      },
+      {
+        id: 'ev-out',
+        title: 'Farm Survey',
+        originalFilename: 'farm.pdf',
+        storagePath: 'metadata/farm.pdf',
+        orgUnitId: 'org-caes',
+        version: 1,
+        verificationStatus: 'PENDING',
+      },
+    ]);
+    const dean = deanActor();
+
+    await expect(
+      service.saveDocumentMetadata(
+        { title: 'Out of scope evidence', fileName: 'x.pdf', orgUnitId: 'org-caes' },
+        dean
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.saveDocumentMetadata({ title: ' ', fileName: 'x.pdf', orgUnitId: 'org-se' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const v2 = await service.saveDocumentMetadata(
+      {
+        title: 'Exit Exam Sheet',
+        fileName: 'exit-sheet-v2.pdf',
+        fileType: 'application/pdf',
+        sizeKb: 140,
+        orgUnitId: 'org-se',
+        periodLabel: 'FY 2026/27 Q2',
+        description: 'Resubmitted with moderation signatures',
+      },
+      dean
+    );
+    expect(v2).toMatchObject({ version: 2, orgUnitId: 'org-se', verificationStatus: 'PENDING' });
+    expect((v2.versionHistory as Row[])).toHaveLength(1);
+    expect((v2.versionHistory as Row[])[0]).toMatchObject({ version: 1, fileName: 'exit-sheet.pdf', uploadedBy: 'u-head-se' });
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'EVIDENCE_UPLOADED', resourceId: v2.id })
+    );
+
+    await expect(
+      service.verifyDocument('ev-out', 'VERIFIED' as any, undefined, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.verifyDocument('ev-se', 'PENDING' as any, undefined, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.verifyDocument('ev-se', 'REJECTED' as any, ' bad ', dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const rejected = await service.verifyDocument('ev-se', 'REJECTED' as any, '  Illegible moderation page  ', dean);
+    expect(rejected).toMatchObject({
+      verificationStatus: 'REJECTED',
+      verifiedById: 'u-dean',
+      reviewComment: 'Illegible moderation page',
+      notes: 'Illegible moderation page',
+    });
+    expect(rejected.verifiedAt).toBeInstanceOf(Date);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'EVIDENCE_REJECTED', resourceId: 'ev-se' })
+    );
+    expect(
+      notifRepo.rows.some((row) => row.targetRole === CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)
+    ).toBe(true);
+
+    const verified = await service.verifyDocument('ev-se', 'VERIFIED' as any, 'Re-uploaded and verified', dean);
+    expect(verified.verificationStatus).toBe('VERIFIED');
+    expect(docRepo.rows.find((row) => row.id === 'ev-se')?.verificationStatus).toBe('VERIFIED');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'EVIDENCE_VERIFIED', resourceId: 'ev-se' })
+    );
+
+    const outRes = { setHeader: jest.fn(), send: jest.fn() };
+    await expect(service.downloadDocument('ev-out', dean, outRes as any)).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
+    await expect(service.downloadDocument('missing', dean, outRes as any)).rejects.toBeInstanceOf(
+      NotFoundException
+    );
+
+    const res = { setHeader: jest.fn(), send: jest.fn() };
+    await service.downloadDocument('ev-se', dean, res as any);
+    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/plain; charset=utf-8');
+    const body = String(res.send.mock.calls[0][0]);
+    expect(body).toContain('Exit Exam Sheet');
+    expect(body).toContain('Version: v1');
+    expect(body).toContain('Verification Status: VERIFIED');
+  });
+
+  function buildUsersOrgForUnits(units: Row[]) {
+    const orgUnitRepo = createMockRepo(units);
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const unused = createMockRepo();
+    const service = new UsersOrgService(
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      orgUnitRepo as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      auditTrail as any
+    );
+    return { service, orgUnitRepo, auditTrail };
+  }
+
+  it('scopes org-unit listings/updates for Deans and blocks structural changes', async () => {
+    const { service, orgUnitRepo, auditTrail } = buildUsersOrgForUnits([
+      { id: 'org-hu', code: 'HU-00', name: 'Haramaya University', type: 'UNIVERSITY', parentId: null, isActive: true },
+      { id: 'org-cci', code: 'COL-CCI', name: 'College of Computing and Informatics', type: 'COLLEGE', parentId: 'org-hu', isActive: true, headName: 'Dr. Chaltu Regassa', staffCount: 215 },
+      { id: 'org-se', code: 'DEP-SE', name: 'Department of Software Engineering', type: 'DEPARTMENT', parentId: 'org-cci', isActive: true },
+      { id: 'org-caes', code: 'COL-CAES', name: 'College of Agriculture and Environmental Sciences', type: 'COLLEGE', parentId: 'org-hu', isActive: true },
+    ]);
+    const dean = deanActor();
+
+    const visibleUnits = await service.listOrgUnits(dean);
+    expect(visibleUnits.map((unit: Row) => unit.id).sort()).toEqual(['org-cci', 'org-se']);
+
+    await expect(
+      service.updateOrgUnit('org-caes', { name: 'Out of scope rename' } as any, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.updateOrgUnit('org-cci', { code: 'COL-NEW' } as any, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.updateOrgUnit('org-cci', { type: 'DIRECTORATE' } as any, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.updateOrgUnit('org-cci', { parentId: 'org-caes' } as any, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.updateOrgUnit('org-cci', { isActive: false } as any, dean)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(orgUnitRepo.rows.find((row) => row.id === 'org-caes')?.name).toBe(
+      'College of Agriculture and Environmental Sciences'
+    );
+
+    const updated = await service.updateOrgUnit(
+      'org-cci',
+      { name: '  College of Computing & Informatics  ', headName: '  Dr. New Dean  ', staffCount: 240 } as any,
+      dean
+    );
+    expect(updated).toMatchObject({
+      name: 'College of Computing & Informatics',
+      headName: 'Dr. New Dean',
+      staffCount: 240,
+    });
+    expect(orgUnitRepo.rows.find((row) => row.id === 'org-cci')?.name).toBe('College of Computing & Informatics');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ORG_UNIT_UPDATED', resourceId: 'org-cci' })
     );
   });
 });

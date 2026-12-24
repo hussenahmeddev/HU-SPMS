@@ -805,7 +805,79 @@ export class DashboardsService {
       this.userRepo.find(),
     ]);
 
+    // Organizational access control: College Deans / Directorate Heads only
+    // receive records that belong to their own unit or authorised subordinate
+    // units; Department Heads only receive their own unit's records.
+    const isDean = user.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD);
+    const isDeptHead = user.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON);
+    const allowedUnitIds: Set<string> | null = isDean
+      ? new Set([user.orgUnitId, ...(user.subordinateOrgUnitIds || [])].filter(Boolean) as string[])
+      : isDeptHead
+        ? new Set(user.orgUnitId ? [user.orgUnitId] : [])
+        : null;
+
+    const userRoles = await this.userRoleRepo.find({ relations: ['role'] });
+    const roleByUserId = new Map(userRoles.map((ur) => [ur.userId, ur.role?.name || 'STUDENT']));
+    const orgUnitNameById = new Map(orgUnits.map((u) => [u.id, u.name]));
+    const serializeUser = (u: (typeof users)[number]) => ({
+      id: u.id,
+      fullName: u.fullName,
+      email: u.email,
+      employeeOrStudentId: u.employeeOrStudentId || '',
+      role: roleByUserId.get(u.id) || 'STUDENT',
+      status: u.status,
+      orgUnitId: u.orgUnitId,
+      orgUnitName: orgUnitNameById.get(u.orgUnitId || '') || 'Haramaya University',
+      title: u.title || '',
+      phone: u.phone || '',
+      profileImage: u.profileImage || '',
+      lastLoginAt: u.lastLoginAt,
+      createdAt: u.createdAt,
+    });
+
+    if (allowedUnitIds) {
+      const scope: Set<string> = allowedUnitIds;
+      const scopedOrgUnits = orgUnits.filter((u) => scope.has(u.id));
+      const scopedUsers = users.filter((u) => Boolean(u.orgUnitId) && scope.has(u.orgUnitId as string));
+      return {
+        users: scopedUsers.map(serializeUser),
+        orgUnits: scopedOrgUnits,
+        reportingCycles,
+        strategicPlans,
+        pillars,
+        objectives: objectives.filter((o) => scope.has(o.assignedUnitId)),
+        actionPlans: actionPlans.filter((p) => scope.has(p.orgUnitId)),
+        activities: activities.filter((a) => scope.has(a.orgUnitId)),
+        kpis: kpis.filter((k) => scope.has(k.orgUnitId)),
+        kpiMeasurements: kpiMeasurements.filter((m) =>
+          kpis.some((k) => k.id === m.kpiId && scope.has(k.orgUnitId)),
+        ),
+        reports: reports.filter((r) => scope.has(r.orgUnitId)),
+        evidence: documents.filter((d) => scope.has(d.orgUnitId)),
+        donors: isDeptHead ? [] : donors,
+        donorProjects: isDeptHead ? [] : donorProjects,
+        donorExpenditures: isDeptHead ? [] : donorExpenditures,
+        auditFindings: isDeptHead ? [] : auditFindings,
+        correctiveActions: isDeptHead ? [] : correctiveActions,
+        decisions: isDeptHead ? [] : decisions,
+        integrations: isDeptHead ? [] : integrations,
+        integrationLogs: isDeptHead ? [] : integrationLogs,
+        surveys,
+        surveyQuestions,
+        mySurveyResponseIds: surveyResponses.filter((r) => r.studentId === user.userId).map((r) => r.surveyId),
+        surveyResponseCounts: surveyResponses.reduce<Record<string, number>>((acc, response) => {
+          acc[response.surveyId] = (acc[response.surveyId] || 0) + 1;
+          return acc;
+        }, {}),
+        suggestions,
+        announcements: filterAnnouncementsForUser(announcements, user),
+        notifications,
+        userNamesById: Object.fromEntries(scopedUsers.map((u) => [u.id, u.fullName])),
+      };
+    }
+
     return {
+      users: users.map(serializeUser),
       orgUnits,
       reportingCycles,
       strategicPlans,

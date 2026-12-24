@@ -6,6 +6,7 @@ import {
   Get,
   Injectable,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -14,7 +15,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsArray, IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { Response } from 'express';
 const PDFDocument = require('pdfkit') as typeof import('pdfkit');
 import { DataSource, Repository } from 'typeorm';
@@ -43,6 +44,7 @@ import {
   ReportVersionEntity,
 } from '../../database/entities/kpi-reporting.entities';
 import { OrgUnitEntity } from '../../database/entities/organization.entities';
+import { NotificationEntity } from '../../database/entities/donor-audit-engagement.entities';
 
 export class CreateKpiDto {
   @IsString() code: string;
@@ -66,6 +68,27 @@ export class RecordMeasurementDto {
   @IsNumber() recordedValue: number;
   @IsNumber() targetValue: number;
   @IsOptional() @IsString() notes?: string;
+  @IsOptional() @IsString() evidenceId?: string;
+}
+
+export class ValidateMeasurementDto {
+  @IsString() decision: string;
+  @IsOptional() @IsString() comment?: string;
+  @IsOptional() @IsString() measurementId?: string;
+}
+
+export class ConsolidateReportDto {
+  @IsArray() @IsString({ each: true }) sourceReportIds: string[];
+  @IsString() title: string;
+  @IsEnum(ReportingPeriodType) reportType: ReportingPeriodType;
+  @IsString() reportingPeriodLabel: string;
+  @IsString() objectiveId: string;
+  @IsString() kpiId: string;
+  @IsOptional() @IsString() activitiesCompleted?: string;
+  @IsOptional() @IsString() challenges?: string;
+  @IsOptional() @IsString() gapReasons?: string;
+  @IsOptional() @IsString() correctiveMeasures?: string;
+  @IsOptional() @IsString() narrativeSummary?: string;
 }
 
 export class SaveReportDto {
@@ -99,14 +122,55 @@ export class KpiReportingService {
     @InjectRepository(ReportVersionEntity) private readonly versionRepo: Repository<ReportVersionEntity>,
     @InjectRepository(ReportReviewEntity) private readonly reviewRepo: Repository<ReportReviewEntity>,
     @InjectRepository(OrgUnitEntity) private readonly orgUnitRepo: Repository<OrgUnitEntity>,
-    private readonly auditTrail: AuditTrailService
+    private readonly auditTrail: AuditTrailService,
+    @Optional()
+    @InjectRepository(NotificationEntity)
+    private readonly notifRepo?: Repository<NotificationEntity>
   ) {}
 
-  async listKpis(user: AuthenticatedUser) {
-    if (user.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON) && user.orgUnitId) {
-      return this.kpiRepo.find({ where: { orgUnitId: user.orgUnitId } });
+  private allowedUnitIds(actor?: AuthenticatedUser): Set<string> | null {
+    if (!actor) return null;
+    if (actor.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)) {
+      return new Set([actor.orgUnitId, ...(actor.subordinateOrgUnitIds || [])].filter(Boolean) as string[]);
     }
-    return this.kpiRepo.find({ order: { code: 'ASC' } });
+    if (actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)) {
+      return new Set(actor.orgUnitId ? [actor.orgUnitId] : []);
+    }
+    return null;
+  }
+
+  private assertUnitInScope(actor: AuthenticatedUser | undefined, orgUnitId: string, action: string) {
+    const allowed = this.allowedUnitIds(actor);
+    if (allowed && !allowed.has(orgUnitId)) {
+      throw new ForbiddenException(`You are not authorised to ${action} for an unrelated organizational unit.`);
+    }
+  }
+
+  private async notifyRole(
+    targetRole: CoreActorRole,
+    title: string,
+    message: string,
+    type: string,
+    linkPath: string
+  ) {
+    if (!this.notifRepo) return;
+    await this.notifRepo.save(
+      this.notifRepo.create({
+        id: uuid(),
+        targetRole,
+        title,
+        message,
+        type,
+        linkPath,
+        isRead: false,
+      })
+    );
+  }
+
+  async listKpis(user: AuthenticatedUser) {
+    const kpis = await this.kpiRepo.find({ order: { code: 'ASC' } });
+    const allowed = this.allowedUnitIds(user);
+    return allowed ? kpis.filter((kpi) => allowed.has(kpi.orgUnitId)) : kpis;
   }
 
   async createKpi(dto: CreateKpiDto, actor: AuthenticatedUser) {
@@ -136,6 +200,7 @@ export class KpiReportingService {
   async recordMeasurement(kpiId: string, dto: RecordMeasurementDto, actor: AuthenticatedUser) {
     const kpi = await this.kpiRepo.findOne({ where: { id: kpiId } });
     if (!kpi) throw new NotFoundException('KPI not found');
+    this.assertUnitInScope(actor, kpi.orgUnitId, 'record KPI measurements');
 
     const calc = calculateKpiAchievement({
       measurementType: kpi.measurementType,
@@ -155,6 +220,8 @@ export class KpiReportingService {
         achievementPercent: calc.achievementPercent,
         recordedById: actor.userId,
         notes: dto.notes || null,
+        verificationStatus: 'PENDING',
+        evidenceId: dto.evidenceId || null,
       });
       await em.save(entry);
 
@@ -174,8 +241,179 @@ export class KpiReportingService {
     });
   }
 
-  getKpiHistory(kpiId: string) {
+  async getKpiHistory(kpiId: string, actor?: AuthenticatedUser) {
+    const kpi = await this.kpiRepo.findOne({ where: { id: kpiId } });
+    if (!kpi) throw new NotFoundException('KPI not found');
+    this.assertUnitInScope(actor, kpi.orgUnitId, 'view KPI history');
     return this.measRepo.find({ where: { kpiId }, order: { recordedAt: 'DESC' } });
+  }
+
+  /**
+   * College Dean / Directorate Head validation of a department KPI submission.
+   * Validated measurements become the KPI's authoritative actual; returned
+   * measurements are flagged for correction and roll the KPI back to the last
+   * validated measurement (or baseline).
+   */
+  async validateMeasurement(kpiId: string, dto: ValidateMeasurementDto, actor: AuthenticatedUser) {
+    const kpi = await this.kpiRepo.findOne({ where: { id: kpiId } });
+    if (!kpi) throw new NotFoundException('KPI not found');
+    this.assertUnitInScope(actor, kpi.orgUnitId, 'validate KPI submissions');
+
+    const decision = (dto.decision || '').toLowerCase();
+    if (!['validated', 'returned'].includes(decision)) {
+      throw new BadRequestException('Decision must be validated or returned.');
+    }
+    const comment = (dto.comment || '').trim();
+    if (decision === 'returned' && comment.length < 5) {
+      throw new BadRequestException('A correction comment (at least 5 characters) is required when returning a KPI actual.');
+    }
+
+    let measurement: KpiMeasurementEntity | null = null;
+    if (dto.measurementId) {
+      measurement = await this.measRepo.findOne({ where: { id: dto.measurementId, kpiId } });
+    } else {
+      const history = await this.measRepo.find({ where: { kpiId }, order: { recordedAt: 'DESC' }, take: 1 });
+      measurement = history[0] || null;
+    }
+    if (!measurement) throw new NotFoundException('KPI measurement not found');
+    if (String(measurement.verificationStatus || '').toUpperCase() === 'VALIDATED') {
+      throw new BadRequestException('This KPI measurement has already been validated.');
+    }
+
+    measurement.verificationStatus = decision === 'validated' ? 'VALIDATED' : 'RETURNED';
+    measurement.verifiedById = actor.userId;
+    measurement.verifiedAt = new Date();
+    measurement.reviewComment = comment || null;
+    await this.measRepo.save(measurement);
+
+    if (decision === 'validated') {
+      kpi.currentActual = measurement.recordedValue;
+      kpi.achievementPercent = measurement.achievementPercent;
+    } else {
+      const validated = await this.measRepo.find({
+        where: { kpiId, verificationStatus: 'VALIDATED' },
+        order: { recordedAt: 'DESC' },
+        take: 1,
+      });
+      if (validated[0]) {
+        kpi.currentActual = validated[0].recordedValue;
+        kpi.achievementPercent = validated[0].achievementPercent;
+      } else {
+        kpi.currentActual = kpi.baselineValue;
+        kpi.achievementPercent = 0;
+      }
+    }
+    await this.kpiRepo.save(kpi);
+
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: decision === 'validated' ? 'KPI_ACTUAL_VALIDATED' : 'KPI_ACTUAL_RETURNED',
+      resourceType: 'KPI',
+      resourceId: kpi.id,
+      summary: `${decision === 'validated' ? 'Validated' : 'Returned'} ${kpi.code} actual (${measurement.recordedValue}) for ${measurement.periodLabel}${comment ? ` — ${comment}` : ''}.`,
+    });
+    await this.notifyRole(
+      CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+      decision === 'validated' ? 'KPI Actual Validated' : 'KPI Actual Returned for Correction',
+      `${kpi.code} (${kpi.name}) ${measurement.periodLabel} actual was ${decision === 'validated' ? 'validated' : `returned: ${comment}`}.`,
+      decision === 'validated' ? 'SUCCESS' : 'ACTION_REQUIRED',
+      '/department/kpis/actuals'
+    );
+    return { measurement, kpi };
+  }
+
+  async getReportHistory(id: string, actor: AuthenticatedUser) {
+    const report = await this.reportRepo.findOne({ where: { id } });
+    if (!report) throw new NotFoundException('Report not found');
+    this.assertUnitInScope(actor, report.orgUnitId, 'view report history');
+    const [versions, reviews] = await Promise.all([
+      this.versionRepo.find({ where: { reportId: id }, order: { createdAt: 'DESC' } }),
+      this.reviewRepo.find({ where: { reportId: id }, order: { reviewedAt: 'DESC' } }),
+    ]);
+    return { reportId: id, versions, reviews };
+  }
+
+  async consolidateReports(dto: ConsolidateReportDto, actor: AuthenticatedUser) {
+    const sourceIds = Array.from(new Set((dto.sourceReportIds || []).filter(Boolean)));
+    if (!sourceIds.length) {
+      throw new BadRequestException('Select at least one department report to consolidate.');
+    }
+    const sources: PerformanceReportEntity[] = [];
+    for (const sourceId of sourceIds) {
+      const source = await this.reportRepo.findOne({ where: { id: sourceId } });
+      if (!source) throw new NotFoundException(`Source report ${sourceId} not found`);
+      this.assertUnitInScope(actor, source.orgUnitId, 'consolidate reports');
+      if (![ReportStatus.SUBMITTED, ReportStatus.UNDER_REVIEW, ReportStatus.APPROVED, ReportStatus.RESUBMITTED].includes(source.status)) {
+        throw new BadRequestException(
+          `Report ${source.code} is ${source.status}; only submitted, under-review or approved reports can be consolidated.`
+        );
+      }
+      sources.push(source);
+    }
+    if (!dto.title?.trim()) throw new BadRequestException('Consolidated report title is required.');
+
+    const plannedTarget = sources.reduce((sum, r) => sum + Number(r.plannedTarget || 0), 0);
+    const actualAchievement = sources.reduce((sum, r) => sum + Number(r.actualAchievement || 0), 0);
+    const achievementPercent = plannedTarget
+      ? Number(((actualAchievement / plannedTarget) * 100).toFixed(2))
+      : Number((sources.reduce((sum, r) => sum + Number(r.achievementPercent || 0), 0) / sources.length).toFixed(2));
+    const sourceList = sources.map((r) => `${r.code} — ${r.title}`).join('; ');
+
+    const report = this.reportRepo.create({
+      id: uuid(),
+      code: `RPT-CON-${Date.now().toString().slice(-7)}`,
+      title: dto.title.trim(),
+      reportType: dto.reportType,
+      reportingPeriodLabel: dto.reportingPeriodLabel,
+      orgUnitId: actor.orgUnitId || 'unknown',
+      objectiveId: dto.objectiveId,
+      kpiId: dto.kpiId,
+      plannedTarget,
+      actualAchievement,
+      achievementPercent,
+      activitiesCompleted: dto.activitiesCompleted?.trim() || `Consolidated from: ${sourceList}`,
+      challenges: dto.challenges?.trim() || 'See consolidated source department reports for unit-level challenges.',
+      gapReasons: dto.gapReasons?.trim() || `Aggregate achievement across ${sources.length} department reports is ${achievementPercent}%.`,
+      correctiveMeasures: dto.correctiveMeasures?.trim() || 'College management will follow up on underperforming department actions.',
+      narrativeSummary:
+        dto.narrativeSummary?.trim() ||
+        `Consolidated report covering ${sources.length} department submissions: ${sourceList}.`,
+      status: ReportStatus.SUBMITTED,
+      preparedById: actor.userId,
+      submittedAt: new Date(),
+      versionNumber: 1,
+      consolidatedFrom: sourceIds,
+    });
+    const saved = await this.reportRepo.save(report);
+
+    await this.versionRepo.save(
+      this.versionRepo.create({
+        id: uuid(),
+        reportId: saved.id,
+        versionNumber: saved.versionNumber,
+        status: saved.status,
+        snapshotJson: saved as unknown as Record<string, unknown>,
+        changedById: actor.userId,
+      })
+    );
+
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'REPORT_CONSOLIDATED',
+      resourceType: 'PerformanceReport',
+      resourceId: saved.id,
+      summary: `Consolidated ${sources.length} department report(s) into ${saved.code}.`,
+    });
+    await this.notifyRole(
+      CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE,
+      'Consolidated Report Submitted',
+      `${actor.fullName} submitted consolidated report ${saved.code} (${saved.reportingPeriodLabel}) for review.`,
+      'INFO',
+      '/planning/reports/pending'
+    );
+    return saved;
   }
 
   async getPerformanceAnalytics(scope: 'institutional' | 'organizational' | 'quarterly' | 'midterm' | 'annual' | 'variance') {
@@ -349,20 +587,9 @@ export class KpiReportingService {
 
     // Organizational scope: college/directorate heads may only review reports
     // submitted by their own unit or subordinate units.
-    const isGlobalReviewer =
-      actor.roles.includes(CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT) ||
-      actor.roles.includes(CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE) ||
-      actor.roles.includes(CoreActorRole.SYSTEM_ADMINISTRATOR);
-    if (actor.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD) && !isGlobalReviewer) {
-      const allowedUnits = [actor.orgUnitId, ...(actor.subordinateOrgUnitIds || [])].filter(Boolean);
-      if (allowedUnits.length && !allowedUnits.includes(report.orgUnitId)) {
-        throw new ForbiddenException(
-          'You can only review reports submitted by your college, directorate or subordinate units.'
-        );
-      }
-    }
+    this.assertUnitInScope(actor, report.orgUnitId, 'review reports');
 
-    return this.dataSource.transaction(async (em) => {
+    const reviewed = await this.dataSource.transaction(async (em) => {
       report.status = dto.decision;
       report.reviewedById = actor.userId;
       report.reviewedAt = new Date();
@@ -389,11 +616,23 @@ export class KpiReportingService {
       });
       return report;
     });
+
+    const notifyRole =
+      dto.decision === ReportStatus.APPROVED ? CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE : CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON;
+    await this.notifyRole(
+      notifyRole,
+      dto.decision === ReportStatus.APPROVED ? 'Report Approved' : 'Report Returned for Correction',
+      `${reviewed.code} (${reviewed.reportingPeriodLabel}) was ${dto.decision === ReportStatus.APPROVED ? 'approved' : `returned: ${comment}`}.`,
+      dto.decision === ReportStatus.APPROVED ? 'SUCCESS' : 'ACTION_REQUIRED',
+      dto.decision === ReportStatus.APPROVED ? '/planning/reports/approved' : '/department/reports/returned'
+    );
+    return reviewed;
   }
 
-  async exportReportFile(id: string, format: 'pdf' | 'xlsx' | 'csv', res: Response) {
+  async exportReportFile(id: string, format: 'pdf' | 'xlsx' | 'csv', res: Response, actor?: AuthenticatedUser) {
     const report = await this.reportRepo.findOne({ where: { id } });
     if (!report) throw new NotFoundException('Report not found');
+    this.assertUnitInScope(actor, report.orgUnitId, 'export reports');
 
     const orgUnit = await this.orgUnitRepo.findOne({ where: { id: report.orgUnitId } });
 
@@ -492,8 +731,18 @@ export class KpiReportingController {
   }
 
   @Get('kpis/:id/history')
-  getKpiHistory(@Param('id') id: string) {
-    return this.service.getKpiHistory(id);
+  getKpiHistory(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.getKpiHistory(id, user);
+  }
+
+  @Post('kpis/:id/validate')
+  @RequirePermissions({ resource: 'kpis', action: 'update' })
+  validateMeasurement(
+    @Param('id') id: string,
+    @Body() dto: ValidateMeasurementDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.validateMeasurement(id, dto, user);
   }
 
   @Get('performance/:scope')
@@ -516,6 +765,18 @@ export class KpiReportingController {
   @RequirePermissions({ resource: 'reports', action: 'create' })
   saveReport(@Body() dto: SaveReportDto, @CurrentUser() user: AuthenticatedUser) {
     return this.service.saveOrUpdateReport(dto, user);
+  }
+
+  @Post('reports/consolidate')
+  @RequirePermissions({ resource: 'reports', action: 'create' })
+  consolidateReports(@Body() dto: ConsolidateReportDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.consolidateReports(dto, user);
+  }
+
+  @Get('reports/:id/history')
+  @RequirePermissions({ resource: 'reports', action: 'view' })
+  getReportHistory(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.getReportHistory(id, user);
   }
 
   @Post('reports/:id/submit')
@@ -567,8 +828,9 @@ export class KpiReportingController {
   exportReport(
     @Param('id') id: string,
     @Param('format') format: 'pdf' | 'xlsx' | 'csv',
-    @Res() res: Response
+    @Res() res: Response,
+    @CurrentUser() user: AuthenticatedUser
   ) {
-    return this.service.exportReportFile(id, format, res);
+    return this.service.exportReportFile(id, format, res, user);
   }
 }

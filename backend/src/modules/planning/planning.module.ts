@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Injectable,
   NotFoundException,
@@ -34,6 +35,7 @@ import {
   StrategicPlanEntity,
   StrategicPlanVersionEntity,
 } from '../../database/entities/planning.entities';
+import { NotificationEntity } from '../../database/entities/donor-audit-engagement.entities';
 
 export class CreateStrategicPlanDto {
   @IsString() code: string;
@@ -110,6 +112,16 @@ export class CreateActivityDto {
   @IsOptional() @IsArray() @IsString({ each: true }) evidenceIds?: string[];
 }
 
+export class UpdateObjectiveProgressDto {
+  @IsNumber() @Min(0) @Max(100) progressPercent: number;
+  @IsOptional() @IsString() comment?: string;
+}
+
+export class ActivityFeedbackDto {
+  @IsString() type: string;
+  @IsString() comment: string;
+}
+
 @Injectable()
 export class PlanningService {
   constructor(
@@ -120,8 +132,47 @@ export class PlanningService {
     @InjectRepository(StrategicObjectiveEntity) private readonly objRepo: Repository<StrategicObjectiveEntity>,
     @InjectRepository(ActionPlanEntity) private readonly apRepo: Repository<ActionPlanEntity>,
     @InjectRepository(ActionPlanActivityEntity) private readonly actRepo: Repository<ActionPlanActivityEntity>,
-    private readonly auditTrail: AuditTrailService
+    private readonly auditTrail: AuditTrailService,
+    @InjectRepository(NotificationEntity) private readonly notifRepo?: Repository<NotificationEntity>
   ) {}
+
+  /**
+   * Returns the organizational units the actor is permitted to manage.
+   * Global oversight roles receive null (unrestricted). College Deans and
+   * Department Heads are restricted to their unit and subordinate units.
+   */
+  private allowedUnitIds(actor?: AuthenticatedUser): Set<string> | null {
+    if (!actor) return null;
+    if (actor.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)) {
+      return new Set([actor.orgUnitId, ...(actor.subordinateOrgUnitIds || [])].filter(Boolean) as string[]);
+    }
+    if (actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)) {
+      return new Set(actor.orgUnitId ? [actor.orgUnitId] : []);
+    }
+    return null;
+  }
+
+  private assertUnitInScope(actor: AuthenticatedUser | undefined, orgUnitId: string, action: string) {
+    const allowed = this.allowedUnitIds(actor);
+    if (allowed && !allowed.has(orgUnitId)) {
+      throw new ForbiddenException(`You are not authorised to ${action} for an unrelated organizational unit.`);
+    }
+  }
+
+  private async notifyDeptHeads(title: string, message: string, type: string, linkPath: string) {
+    if (!this.notifRepo) return;
+    await this.notifRepo.save(
+      this.notifRepo.create({
+        id: uuid(),
+        targetRole: CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+        title,
+        message,
+        type,
+        linkPath,
+        isRead: false,
+      })
+    );
+  }
 
   async listPlans(user: AuthenticatedUser) {
     if (user.roles.includes(CoreActorRole.STUDENT)) {
@@ -340,8 +391,49 @@ export class PlanningService {
     return saved;
   }
 
-  listObjectives() {
-    return this.objRepo.find();
+  async listObjectives(actor?: AuthenticatedUser) {
+    const objectives = await this.objRepo.find();
+    const allowed = this.allowedUnitIds(actor);
+    return allowed ? objectives.filter((o) => allowed.has(o.assignedUnitId)) : objectives;
+  }
+
+  async updateObjectiveProgress(id: string, dto: UpdateObjectiveProgressDto, actor: AuthenticatedUser) {
+    const objective = await this.objRepo.findOne({ where: { id } });
+    if (!objective) throw new NotFoundException('Strategic objective not found');
+    this.assertUnitInScope(actor, objective.assignedUnitId, 'update objective progress');
+
+    const progress = Number(dto.progressPercent);
+    if (Number.isNaN(progress) || progress < 0 || progress > 100) {
+      throw new BadRequestException('Progress percentage must be between 0 and 100.');
+    }
+    const comment = (dto.comment || '').trim();
+    if (comment && comment.length < 3) {
+      throw new BadRequestException('Management comment must be at least 3 characters when provided.');
+    }
+
+    objective.achievementPercent = progress;
+    objective.progressStatus =
+      progress >= 100 ? 'completed' : progress >= 85 ? 'on_track' : progress >= 70 ? 'at_risk' : 'delayed';
+    if (comment) objective.managementComment = comment;
+    objective.progressUpdatedById = actor.userId;
+    objective.progressUpdatedAt = new Date();
+    const saved = await this.objRepo.save(objective);
+
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: 'OBJECTIVE_PROGRESS_UPDATED',
+      resourceType: 'StrategicObjective',
+      resourceId: saved.id,
+      summary: `Recorded progress ${progress}% for objective ${saved.code}${comment ? ` — ${comment}` : ''}.`,
+    });
+    await this.notifyDeptHeads(
+      'Objective Progress Updated',
+      `${actor.fullName} recorded ${progress}% progress on ${saved.code}: ${saved.title}.`,
+      'INFO',
+      '/department/objectives'
+    );
+    return saved;
   }
 
   async createObjective(dto: CreateObjectiveDto, actor: AuthenticatedUser) {
@@ -370,8 +462,10 @@ export class PlanningService {
     return saved;
   }
 
-  listActionPlans() {
-    return this.apRepo.find({ order: { createdAt: 'DESC' } });
+  async listActionPlans(actor?: AuthenticatedUser) {
+    const plans = await this.apRepo.find({ order: { createdAt: 'DESC' } });
+    const allowed = this.allowedUnitIds(actor);
+    return allowed ? plans.filter((plan) => allowed.has(plan.orgUnitId)) : plans;
   }
 
   async createActionPlan(dto: CreateActionPlanDto, actor: AuthenticatedUser) {
@@ -387,8 +481,47 @@ export class PlanningService {
     return saved;
   }
 
-  listActivities() {
-    return this.actRepo.find();
+  async listActivities(actor?: AuthenticatedUser) {
+    const activities = await this.actRepo.find();
+    const allowed = this.allowedUnitIds(actor);
+    return allowed ? activities.filter((activity) => allowed.has(activity.orgUnitId)) : activities;
+  }
+
+  async sendActivityFeedback(id: string, dto: ActivityFeedbackDto, actor: AuthenticatedUser) {
+    const activity = await this.actRepo.findOne({ where: { id } });
+    if (!activity) throw new NotFoundException('Activity not found');
+    this.assertUnitInScope(actor, activity.orgUnitId, 'send feedback on activity');
+
+    const feedbackType = (dto.type || '').toLowerCase();
+    if (!['progress_update', 'corrective_action'].includes(feedbackType)) {
+      throw new BadRequestException('Feedback type must be progress_update or corrective_action.');
+    }
+    const comment = (dto.comment || '').trim();
+    if (comment.length < 5) {
+      throw new BadRequestException('Feedback comment must be at least 5 characters.');
+    }
+
+    activity.managerComment = comment;
+    activity.feedbackType = feedbackType;
+    activity.feedbackAt = new Date();
+    activity.feedbackById = actor.userId;
+    const saved = await this.actRepo.save(activity);
+
+    await this.auditTrail.log({
+      userId: actor.userId,
+      actorName: actor.fullName,
+      action: feedbackType === 'corrective_action' ? 'ACTIVITY_CORRECTIVE_ACTION' : 'ACTIVITY_UPDATE_REQUESTED',
+      resourceType: 'PlanActivity',
+      resourceId: saved.id,
+      summary: `${feedbackType === 'corrective_action' ? 'Issued corrective action' : 'Requested progress update'} for activity ${saved.title}: ${comment}`,
+    });
+    await this.notifyDeptHeads(
+      feedbackType === 'corrective_action' ? 'Corrective Action Required' : 'Progress Update Requested',
+      `${actor.fullName} sent feedback on "${saved.title}": ${comment}`,
+      'ACTION_REQUIRED',
+      '/department/action-plans/activities'
+    );
+    return saved;
   }
 
   async createActivity(dto: CreateActivityDto, actor: AuthenticatedUser) {
@@ -423,6 +556,7 @@ export class PlanningService {
   ) {
     const act = await this.actRepo.findOne({ where: { id } });
     if (!act) throw new NotFoundException('Activity not found');
+    if (actor) this.assertUnitInScope(actor, act.orgUnitId, 'update activity');
     const normalizedStatus = String(status || '').toUpperCase();
     if (!['PENDING', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE'].includes(normalizedStatus)) {
       throw new BadRequestException('Invalid activity status.');
@@ -442,6 +576,27 @@ export class PlanningService {
       act.verifiedAt = new Date();
     }
     const saved = await this.actRepo.save(act);
+
+    // Keep the parent action plan completion aligned with its activities.
+    const siblings = await this.actRepo.find({ where: { actionPlanId: saved.actionPlanId } });
+    if (siblings.length) {
+      const avgProgress = Number(
+        (siblings.reduce((sum, a) => sum + Number(a.progressPercent || 0), 0) / siblings.length).toFixed(2)
+      );
+      const plan = await this.apRepo.findOne({ where: { id: saved.actionPlanId } });
+      if (plan) {
+        plan.progressPercent = avgProgress;
+        if (siblings.every((a) => String(a.status).toUpperCase() === 'COMPLETED')) {
+          plan.status = 'COMPLETED';
+        } else if (siblings.some((a) => String(a.status).toUpperCase() === 'OVERDUE')) {
+          plan.status = 'OVERDUE';
+        } else if (plan.status !== 'DRAFT') {
+          plan.status = 'ACTIVE';
+        }
+        await this.apRepo.save(plan);
+      }
+    }
+
     if (actor) {
       await this.auditTrail.log({
         userId: actor.userId,
@@ -539,8 +694,8 @@ export class PlanningController {
   }
 
   @Get('strategic-objectives')
-  listObjectives() {
-    return this.service.listObjectives();
+  listObjectives(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listObjectives(user);
   }
 
   @Post('strategic-objectives')
@@ -549,10 +704,20 @@ export class PlanningController {
     return this.service.createObjective(dto, user);
   }
 
+  @Patch('strategic-objectives/:id/progress')
+  @RequirePermissions({ resource: 'objectives', action: 'update' })
+  updateObjectiveProgress(
+    @Param('id') id: string,
+    @Body() dto: UpdateObjectiveProgressDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.updateObjectiveProgress(id, dto, user);
+  }
+
   @Get('action-plans')
   @OrgScoped()
-  listActionPlans() {
-    return this.service.listActionPlans();
+  listActionPlans(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listActionPlans(user);
   }
 
   @Post('action-plans')
@@ -563,14 +728,25 @@ export class PlanningController {
   }
 
   @Get('activities')
-  listActivities() {
-    return this.service.listActivities();
+  listActivities(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listActivities(user);
   }
 
   @Post('activities')
+  @OrgScoped()
   @RequirePermissions({ resource: 'action_plans', action: 'create' })
   createActivity(@Body() dto: CreateActivityDto, @CurrentUser() user: AuthenticatedUser) {
     return this.service.createActivity(dto, user);
+  }
+
+  @Post('activities/:id/feedback')
+  @RequirePermissions({ resource: 'action_plans', action: 'review' })
+  sendActivityFeedback(
+    @Param('id') id: string,
+    @Body() dto: ActivityFeedbackDto,
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.sendActivityFeedback(id, dto, user);
   }
 
   @Patch('activities/:id')
