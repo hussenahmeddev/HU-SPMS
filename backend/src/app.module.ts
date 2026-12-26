@@ -19,6 +19,7 @@ import { ALL_ENTITIES } from './database/data-source';
 import { AuthController, AuthService } from './modules/auth/auth.module';
 import { JwtStrategy } from './modules/auth/jwt.strategy';
 import { DashboardsController, DashboardsService } from './modules/dashboards/dashboards.module';
+import { DonorController, DonorService } from './modules/donor/donor.module';
 import { KpiReportingController, KpiReportingService } from './modules/kpi-reporting/kpi-reporting.module';
 import { OperationsController, OperationsService } from './modules/operations/operations.module';
 import { PlanningController, PlanningService } from './modules/planning/planning.module';
@@ -72,6 +73,7 @@ export class HealthController {
     PlanningController,
     KpiReportingController,
     OperationsController,
+    DonorController,
     DashboardsController,
   ],
   providers: [
@@ -82,6 +84,7 @@ export class HealthController {
     PlanningService,
     KpiReportingService,
     OperationsService,
+    DonorService,
     DashboardsService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

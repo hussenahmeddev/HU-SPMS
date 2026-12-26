@@ -71,10 +71,15 @@ export enum ReportStatus {
 }
 
 export enum ProjectStatus {
+  DRAFT = 'DRAFT',
+  PENDING_APPROVAL = 'PENDING_APPROVAL',
+  APPROVED = 'APPROVED',
   ACTIVE = 'ACTIVE',
   COMPLETED = 'COMPLETED',
   DELAYED = 'DELAYED',
   SUSPENDED = 'SUSPENDED',
+  CLOSED = 'CLOSED',
+  CANCELLED = 'CANCELLED',
 }
 
 export enum VerificationStatus {

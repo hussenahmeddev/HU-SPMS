@@ -45,7 +45,7 @@ import {
   ReportVersionEntity,
 } from '../../database/entities/kpi-reporting.entities';
 import { OrgUnitEntity, ReportingPeriodEntity } from '../../database/entities/organization.entities';
-import { DocumentEntity, NotificationEntity } from '../../database/entities/donor-audit-engagement.entities';
+import { DocumentEntity, DonorProjectEntity, NotificationEntity } from '../../database/entities/donor-audit-engagement.entities';
 import { StrategicObjectiveEntity } from '../../database/entities/planning.entities';
 
 export class CreateKpiDto {
@@ -101,8 +101,19 @@ export class SaveReportDto {
   @IsString() title: string;
   @IsEnum(ReportingPeriodType) reportType: ReportingPeriodType;
   @IsString() reportingPeriodLabel: string;
-  @IsString() objectiveId: string;
-  @IsString() kpiId: string;
+  @IsOptional() @IsString() objectiveId?: string;
+  @IsOptional() @IsString() kpiId?: string;
+  @IsOptional() @IsString() projectId?: string;
+  @IsOptional() @IsString() donorReportCategory?: string;
+  @IsOptional() financialSummaryJson?: Record<string, unknown>;
+  @IsOptional() physicalSummaryJson?: Record<string, unknown>;
+  @IsOptional() @IsString() riskAssessment?: string;
+  @IsOptional() @IsString() lessonsLearned?: string;
+  @IsOptional() @IsString() recommendations?: string;
+  @IsOptional() @IsString() expectedRemainingOutputs?: string;
+  @IsOptional() @IsString() milestoneProgress?: string;
+  @IsOptional() @IsString() deliverableStatus?: string;
+  @IsOptional() @IsString() donorTemplateRef?: string;
   @IsNumber() @Min(0) plannedTarget: number;
   @IsNumber() @Min(0) actualAchievement: number;
   @IsString() activitiesCompleted: string;
@@ -148,7 +159,10 @@ export class KpiReportingService {
     private readonly rpRepo?: Repository<ReportingPeriodEntity>,
     @Optional()
     @InjectRepository(StrategicObjectiveEntity)
-    private readonly objRepo?: Repository<StrategicObjectiveEntity>
+    private readonly objRepo?: Repository<StrategicObjectiveEntity>,
+    @Optional()
+    @InjectRepository(DonorProjectEntity)
+    private readonly projectRepo?: Repository<DonorProjectEntity>
   ) {}
 
   private normalizePeriodLabel(value: string): string {
@@ -434,10 +448,25 @@ export class KpiReportingService {
     return { measurement, kpi };
   }
 
+  private async assertReportAccess(report: PerformanceReportEntity, actor: AuthenticatedUser | undefined, action: string) {
+    if (!actor) return;
+    if (actor.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR)) {
+      if (!report.projectId || !this.projectRepo) {
+        throw new ForbiddenException(`You are not authorised to ${action} non-project reports.`);
+      }
+      const proj = await this.projectRepo.findOne({ where: { id: report.projectId } });
+      if (!proj || proj.coordinatorId !== actor.userId) {
+        throw new ForbiddenException(`You are not authorised to ${action} reports for unrelated projects.`);
+      }
+      return;
+    }
+    this.assertUnitInScope(actor, report.orgUnitId, action);
+  }
+
   async getReportHistory(id: string, actor: AuthenticatedUser) {
     const report = await this.reportRepo.findOne({ where: { id } });
     if (!report) throw new NotFoundException('Report not found');
-    this.assertUnitInScope(actor, report.orgUnitId, 'view report history');
+    await this.assertReportAccess(report, actor, 'view report history');
     const [versions, reviews] = await Promise.all([
       this.versionRepo.find({ where: { reportId: id }, order: { createdAt: 'DESC' } }),
       this.reviewRepo.find({ where: { reportId: id }, order: { reviewedAt: 'DESC' } }),
@@ -557,6 +586,13 @@ export class KpiReportingService {
     const qb = this.reportRepo.createQueryBuilder('r').orderBy('r.createdAt', 'DESC');
     if (reportType) qb.andWhere('r.reportType = :rt', { rt: reportType });
 
+    if (user.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR) && this.projectRepo) {
+      const assigned = await this.projectRepo.find({ where: { coordinatorId: user.userId } });
+      const ids = assigned.map((p) => p.id);
+      if (!ids.length) return [];
+      qb.andWhere('r.projectId IN (:...ids)', { ids });
+      return qb.getMany();
+    }
     if (user.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON) && user.orgUnitId) {
       qb.andWhere('r.orgUnitId = :uid', { uid: user.orgUnitId });
     } else if (user.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)) {
@@ -584,7 +620,21 @@ export class KpiReportingService {
     }
 
     const isDeptHead = this.isDeptFocal(actor);
-    const orgUnitId = (actor.orgUnitId || '').trim();
+    const isDonorCoord = actor.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR);
+    const projectId = (dto.projectId || '').trim() || null;
+    let projectRecord: DonorProjectEntity | null = null;
+    if (projectId) {
+      if (!this.projectRepo) throw new BadRequestException('Project repository is unavailable.');
+      projectRecord = await this.projectRepo.findOne({ where: { id: projectId } });
+      if (!projectRecord) throw new BadRequestException('Selected donor project was not found.');
+      if (isDonorCoord && projectRecord.coordinatorId !== actor.userId) {
+        throw new ForbiddenException('You can only create or update reports for projects assigned to you.');
+      }
+    } else if (isDonorCoord) {
+      throw new BadRequestException('Donor project selection is required for project reports.');
+    }
+
+    const orgUnitId = (projectRecord?.orgUnitId || actor.orgUnitId || '').trim();
     if (!orgUnitId) {
       throw new ForbiddenException('Your account is not assigned to an organizational unit.');
     }
@@ -641,9 +691,15 @@ export class KpiReportingService {
 
     // Department focal persons can only report against their own department's
     // assigned objectives, KPIs and reporting periods.
+    const resolvedObjectiveId = (dto.objectiveId || projectRecord?.strategicObjectiveId || '').trim() || null;
+    const resolvedKpiId = (dto.kpiId || '').trim() || null;
+
     if (isDeptHead) {
+      if (!resolvedObjectiveId || !resolvedKpiId) {
+        throw new BadRequestException('Strategic objective and KPI are required.');
+      }
       if (this.objRepo) {
-        const objective = await this.objRepo.findOne({ where: { id: dto.objectiveId } });
+        const objective = await this.objRepo.findOne({ where: { id: resolvedObjectiveId } });
         if (!objective) throw new BadRequestException('Selected strategic objective was not found.');
         if (objective.assignedUnitId !== orgUnitId) {
           throw new ForbiddenException(
@@ -651,14 +707,16 @@ export class KpiReportingService {
           );
         }
       }
-      const kpi = await this.kpiRepo.findOne({ where: { id: dto.kpiId } });
+      const kpi = await this.kpiRepo.findOne({ where: { id: resolvedKpiId } });
       if (!kpi) throw new BadRequestException('Selected KPI was not found.');
       if (kpi.orgUnitId !== orgUnitId) {
         throw new ForbiddenException('You can only report against KPIs assigned to your own department.');
       }
-      if (kpi.objectiveId && kpi.objectiveId !== dto.objectiveId) {
+      if (kpi.objectiveId && kpi.objectiveId !== resolvedObjectiveId) {
         throw new BadRequestException('The selected KPI is not aligned to the selected strategic objective.');
       }
+    } else if (!projectId && (!resolvedObjectiveId || !resolvedKpiId)) {
+      throw new BadRequestException('Strategic objective and KPI are required for non-project reports.');
     }
 
     const evidenceIds = Array.from(
@@ -671,7 +729,7 @@ export class KpiReportingService {
       for (const evidenceId of evidenceIds) {
         const doc = await this.docRepo.findOne({ where: { id: evidenceId } });
         if (!doc) throw new BadRequestException(`Evidence document ${evidenceId} was not found.`);
-        if (doc.orgUnitId !== orgUnitId) {
+        if (!projectId && doc.orgUnitId !== orgUnitId) {
           const allowed = this.allowedUnitIds(actor);
           if (!allowed || !allowed.has(doc.orgUnitId)) {
             throw new ForbiddenException('Supporting evidence must belong to your own organizational unit.');
@@ -691,7 +749,11 @@ export class KpiReportingService {
         if (!existing) throw new NotFoundException('Report not found');
 
         const allowed = this.allowedUnitIds(actor);
-        if (isDeptHead) {
+        if (isDonorCoord) {
+          if (!existing.projectId || existing.projectId !== projectId) {
+            throw new ForbiddenException('You are not authorised to edit a report for another project.');
+          }
+        } else if (isDeptHead) {
           if (existing.orgUnitId !== orgUnitId) {
             throw new ForbiddenException('You are not authorised to edit a report from another department.');
           }
@@ -712,8 +774,19 @@ export class KpiReportingService {
           reportType: dto.reportType,
           reportingPeriodId: period?.id || existing.reportingPeriodId || null,
           reportingPeriodLabel,
-          objectiveId: dto.objectiveId,
-          kpiId: dto.kpiId,
+          objectiveId: resolvedObjectiveId,
+          kpiId: resolvedKpiId,
+          projectId: projectId || existing.projectId || null,
+          donorReportCategory: dto.donorReportCategory?.toUpperCase() || existing.donorReportCategory || null,
+          financialSummaryJson: dto.financialSummaryJson ?? existing.financialSummaryJson ?? null,
+          physicalSummaryJson: dto.physicalSummaryJson ?? existing.physicalSummaryJson ?? null,
+          riskAssessment: dto.riskAssessment?.trim() ?? existing.riskAssessment ?? null,
+          lessonsLearned: dto.lessonsLearned?.trim() ?? existing.lessonsLearned ?? null,
+          recommendations: dto.recommendations?.trim() ?? existing.recommendations ?? null,
+          expectedRemainingOutputs: dto.expectedRemainingOutputs?.trim() ?? existing.expectedRemainingOutputs ?? null,
+          milestoneProgress: dto.milestoneProgress?.trim() ?? existing.milestoneProgress ?? null,
+          deliverableStatus: dto.deliverableStatus?.trim() ?? existing.deliverableStatus ?? null,
+          donorTemplateRef: dto.donorTemplateRef?.trim() ?? existing.donorTemplateRef ?? null,
           plannedTarget: dto.plannedTarget,
           actualAchievement: dto.actualAchievement,
           achievementPercent,
@@ -740,32 +813,51 @@ export class KpiReportingService {
             `Reporting period "${reportingPeriodLabel}" is closed. New reports cannot be opened for a closed period.`
           );
         }
-        const unitReports = await this.reportRepo.find({ where: { orgUnitId } });
+        const unitReports = projectId
+          ? await this.reportRepo.find({ where: { projectId } })
+          : await this.reportRepo.find({ where: { orgUnitId } });
         const duplicate = unitReports.find(
           (r) =>
             r.id !== dto.id &&
-            r.orgUnitId === orgUnitId &&
-            String(r.reportType || '').toUpperCase() === String(dto.reportType || '').toUpperCase() &&
-            this.normalizePeriodLabel(r.reportingPeriodLabel) === this.normalizePeriodLabel(reportingPeriodLabel) &&
-            r.kpiId === dto.kpiId &&
-            r.objectiveId === dto.objectiveId
+            (projectId
+              ? r.projectId === projectId &&
+                String(r.donorReportCategory || r.reportType || '').toUpperCase() ===
+                  String(dto.donorReportCategory || dto.reportType || '').toUpperCase()
+              : r.orgUnitId === orgUnitId &&
+                String(r.reportType || '').toUpperCase() === String(dto.reportType || '').toUpperCase() &&
+                r.kpiId === resolvedKpiId &&
+                r.objectiveId === resolvedObjectiveId) &&
+            this.normalizePeriodLabel(r.reportingPeriodLabel) === this.normalizePeriodLabel(reportingPeriodLabel)
         );
         if (duplicate) {
           throw new ConflictException(
-            `A ${String(dto.reportType).toLowerCase()} report for this KPI in "${reportingPeriodLabel}" already exists (${duplicate.code}, ${duplicate.status}). Update the existing report instead of creating a duplicate.`
+            `A ${String(dto.donorReportCategory || dto.reportType).toLowerCase()} report in "${reportingPeriodLabel}" already exists (${duplicate.code}, ${duplicate.status}). Update the existing report instead of creating a duplicate.`
           );
         }
 
         report = em.create(PerformanceReportEntity, {
           id: uuid(),
-          code: `RPT-${String(dto.reportType).slice(0, 3).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`,
+          code: projectId
+            ? `DPR-${String(dto.donorReportCategory || dto.reportType).slice(0, 3).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`
+            : `RPT-${String(dto.reportType).slice(0, 3).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`,
           title,
           reportType: dto.reportType,
           reportingPeriodId: period?.id || null,
           reportingPeriodLabel,
           orgUnitId,
-          objectiveId: dto.objectiveId,
-          kpiId: dto.kpiId,
+          objectiveId: resolvedObjectiveId,
+          kpiId: resolvedKpiId,
+          projectId,
+          donorReportCategory: dto.donorReportCategory?.toUpperCase() || (projectId ? String(dto.reportType).toUpperCase() : null),
+          financialSummaryJson: dto.financialSummaryJson || null,
+          physicalSummaryJson: dto.physicalSummaryJson || null,
+          riskAssessment: dto.riskAssessment?.trim() || null,
+          lessonsLearned: dto.lessonsLearned?.trim() || null,
+          recommendations: dto.recommendations?.trim() || null,
+          expectedRemainingOutputs: dto.expectedRemainingOutputs?.trim() || null,
+          milestoneProgress: dto.milestoneProgress?.trim() || null,
+          deliverableStatus: dto.deliverableStatus?.trim() || null,
+          donorTemplateRef: dto.donorTemplateRef?.trim() || null,
           plannedTarget: dto.plannedTarget,
           actualAchievement: dto.actualAchievement,
           achievementPercent,
@@ -827,7 +919,7 @@ export class KpiReportingService {
   async submitReport(id: string, actor: AuthenticatedUser) {
     const report = await this.reportRepo.findOne({ where: { id } });
     if (!report) throw new NotFoundException('Report not found');
-    this.assertUnitInScope(actor, report.orgUnitId, 'submit reports');
+    await this.assertReportAccess(report, actor, 'submit reports');
     if (actor.roles.includes(CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)) {
       throw new ForbiddenException('Internal Auditors cannot submit unit performance reports.');
     }
@@ -853,32 +945,37 @@ export class KpiReportingService {
       }
     }
 
-    const kpi = await this.kpiRepo.findOne({ where: { id: report.kpiId } });
-    if (!kpi) throw new BadRequestException('The KPI linked to this report was not found.');
-    if (isDeptHead) {
-      if (kpi.orgUnitId !== report.orgUnitId) {
-        throw new BadRequestException('The KPI linked to this report is not assigned to your department.');
+    if (!report.projectId) {
+      if (!report.kpiId) {
+        throw new BadRequestException('A KPI is required for unit performance reports.');
       }
-      if (this.objRepo) {
-        const objective = await this.objRepo.findOne({ where: { id: report.objectiveId } });
-        if (!objective || objective.assignedUnitId !== report.orgUnitId) {
-          throw new BadRequestException(
-            'The strategic objective linked to this report is not assigned to your department.'
-          );
+      const kpi = await this.kpiRepo.findOne({ where: { id: report.kpiId } });
+      if (!kpi) throw new BadRequestException('The KPI linked to this report was not found.');
+      if (isDeptHead) {
+        if (kpi.orgUnitId !== report.orgUnitId) {
+          throw new BadRequestException('The KPI linked to this report is not assigned to your department.');
+        }
+        if (this.objRepo && report.objectiveId) {
+          const objective = await this.objRepo.findOne({ where: { id: report.objectiveId } });
+          if (!objective || objective.assignedUnitId !== report.orgUnitId) {
+            throw new BadRequestException(
+              'The strategic objective linked to this report is not assigned to your department.'
+            );
+          }
         }
       }
-      if (this.docRepo) {
-        const linkedDocs = (await this.docRepo.find({ where: { reportId: report.id } })).filter(
-          (doc) => String(doc.verificationStatus || '').toUpperCase() !== 'REJECTED'
+    }
+    if ((isDeptHead || report.projectId) && this.docRepo) {
+      const linkedDocs = (await this.docRepo.find({ where: { reportId: report.id } })).filter(
+        (doc) => String(doc.verificationStatus || '').toUpperCase() !== 'REJECTED'
+      );
+      const refs = Array.isArray(report.evidenceRefs)
+        ? report.evidenceRefs.filter(Boolean)
+        : [];
+      if (linkedDocs.length === 0 && refs.length === 0 && isDeptHead) {
+        throw new BadRequestException(
+          'Attach at least one supporting evidence document (or evidence reference) before submitting the report.'
         );
-        const refs = Array.isArray(report.evidenceRefs)
-          ? report.evidenceRefs.filter(Boolean)
-          : [];
-        if (linkedDocs.length === 0 && refs.length === 0) {
-          throw new BadRequestException(
-            'Attach at least one supporting evidence document (or evidence reference) before submitting the report.'
-          );
-        }
       }
     }
 
@@ -928,9 +1025,9 @@ export class KpiReportingService {
     const report = await this.reportRepo.findOne({ where: { id } });
     if (!report) throw new NotFoundException('Report not found');
 
-    if (this.isDeptFocal(actor)) {
+    if (this.isDeptFocal(actor) || actor.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR)) {
       throw new ForbiddenException(
-        'Department Heads / Performance Focal Persons cannot review or approve their own department reports.'
+        'Coordinators and Department Heads cannot review or approve their own submitted reports.'
       );
     }
     if (dto.decision === ReportStatus.APPROVED && actor.userId === report.preparedById) {
@@ -1023,25 +1120,32 @@ export class KpiReportingService {
       return report;
     });
 
+    const targetRecipient = report.projectId
+      ? CoreActorRole.DONOR_PROJECT_COORDINATOR
+      : dto.decision === ReportStatus.APPROVED
+        ? CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE
+        : CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON;
     if (dto.decision === ReportStatus.UNDER_REVIEW) {
       await this.notifyRole(
-        CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
+        targetRecipient,
         'Report Under Review',
         `${reviewed.code} (${reviewed.reportingPeriodLabel}) is now under review by ${actor.fullName}.`,
         'INFO',
-        '/department/reports/submitted'
+        report.projectId ? '/donor/reports/quarterly' : '/department/reports/submitted'
       );
     } else {
-      const notifyRole =
-        dto.decision === ReportStatus.APPROVED ? CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE : CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON;
       const approved = dto.decision === ReportStatus.APPROVED;
       const rejected = dto.decision === ReportStatus.REJECTED;
       await this.notifyRole(
-        notifyRole,
+        targetRecipient,
         approved ? 'Report Approved' : rejected ? 'Report Rejected' : 'Report Returned for Correction',
         `${reviewed.code} (${reviewed.reportingPeriodLabel}) was ${approved ? 'approved' : rejected ? `rejected: ${comment}` : `returned: ${comment}`}.`,
         approved ? 'SUCCESS' : 'ACTION_REQUIRED',
-        approved ? '/planning/reports/approved' : rejected ? '/department/reports/returned' : '/department/reports/returned'
+        report.projectId
+          ? '/donor/reports/quarterly'
+          : approved
+            ? '/planning/reports/approved'
+            : '/department/reports/returned'
       );
     }
     return reviewed;
@@ -1050,7 +1154,7 @@ export class KpiReportingService {
   async exportReportFile(id: string, format: 'pdf' | 'xlsx' | 'csv', res: Response, actor?: AuthenticatedUser) {
     const report = await this.reportRepo.findOne({ where: { id } });
     if (!report) throw new NotFoundException('Report not found');
-    this.assertUnitInScope(actor, report.orgUnitId, 'export reports');
+    await this.assertReportAccess(report, actor, 'export reports');
     if (actor) {
       await this.auditTrail.log({
         userId: actor.userId,

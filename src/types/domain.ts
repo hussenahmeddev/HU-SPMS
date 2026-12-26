@@ -349,6 +349,17 @@ export interface PerformanceReport {
   orgUnitName: string;
   objectiveId: string;
   kpiId: string;
+  projectId?: string;
+  donorReportCategory?: 'quarterly' | 'midterm' | 'annual' | 'financial' | 'physical';
+  financialSummary?: Record<string, unknown>;
+  physicalSummary?: Record<string, unknown>;
+  riskAssessment?: string;
+  lessonsLearned?: string;
+  recommendations?: string;
+  expectedRemainingOutputs?: string;
+  milestoneProgress?: string;
+  deliverableStatus?: string;
+  donorTemplateRef?: string;
   plannedTarget: number;
   actualAchievement: number;
   achievementPercent: number;
@@ -409,6 +420,9 @@ export interface EvidenceDocument {
   orgUnitName: string;
   reportId?: string;
   projectId?: string;
+  donorId?: string;
+  category?: string;
+  isConfidential?: boolean;
   uploadedBy: string;
   uploadedAt: string;
   verificationStatus: 'pending' | 'verified' | 'rejected' | 'missing';
@@ -436,27 +450,63 @@ export interface DonorOrganization {
   id: string;
   name: string;
   code: string;
+  category?: string;
   country: string;
   contactPerson: string;
   email: string;
+  phone?: string;
+  address?: string;
+  website?: string;
   focusArea: string;
+  agreementReference?: string;
+  agreementStartDate?: string;
+  agreementEndDate?: string;
+  reportingRequirements?: string;
+  communicationNotes?: string;
+  currency?: string;
   totalCommittedEtb: number;
   activeProjectsCount: number;
+  status?: 'active' | 'inactive';
+  createdById?: string;
 }
+
+export type DonorProjectStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'active'
+  | 'delayed'
+  | 'suspended'
+  | 'completed'
+  | 'closed'
+  | 'cancelled';
 
 export interface DonorProject {
   id: string;
   code: string;
   title: string;
+  objectives?: string;
+  expectedOutcomes?: string;
+  location?: string;
+  agreementReference?: string;
   donorId: string;
   donorName: string;
   orgUnitId: string;
   orgUnitName: string;
+  strategicObjectiveId?: string;
+  coordinatorId?: string;
   coordinatorName: string;
-  status: 'active' | 'completed' | 'delayed' | 'suspended';
+  status: DonorProjectStatus;
+  currency?: string;
+  exchangeRateToEtb?: number;
+  approvedBudgetNative?: number;
+  fundingReceivedNative?: number;
   approvedBudgetEtb: number;
+  fundingReceivedEtb?: number;
   allocatedBudgetEtb: number;
+  committedAmountEtb?: number;
   expenditureEtb: number;
+  fundingPeriod?: string;
   physicalTargetPercent: number;
   physicalActualPercent: number;
   startDate: string;
@@ -464,15 +514,188 @@ export interface DonorProject {
   milestonesCompleted: number;
   totalMilestones: number;
   deliverablesSummary: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  approvalComment?: string;
+  closureRequestedAt?: string;
+  closedBy?: string;
+  closedAt?: string;
+  closureNotes?: string;
+}
+
+export interface ProjectWorkPackage {
+  id: string;
+  projectId: string;
+  code: string;
+  title: string;
+  objectives: string;
+  outputLink?: string;
+  responsiblePerson: string;
+  orgUnitId?: string;
+  startDate: string;
+  endDate: string;
+  progressPercent: number;
+  status: 'active' | 'completed' | 'delayed';
+}
+
+export interface ProjectActivity {
+  id: string;
+  projectId: string;
+  workPackageId?: string;
+  orgUnitId: string;
+  responsiblePerson: string;
+  responsibleUserId?: string;
+  title: string;
+  description?: string;
+  startDate: string;
+  dueDate: string;
+  status: 'not_started' | 'in_progress' | 'completed' | 'delayed' | 'cancelled';
+  progressPercent: number;
+  challenges?: string;
+  correctiveActions?: string;
+  evidenceIds?: string[];
+  completionNotes?: string;
+  completedAt?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+}
+
+export interface ProjectMilestone {
+  id: string;
+  projectId: string;
+  workPackageId?: string;
+  activityId?: string;
+  title: string;
+  description?: string;
+  dueDate: string;
+  responsiblePerson: string;
+  status: 'pending' | 'in_progress' | 'achieved' | 'delayed' | 'missed';
+  achievedAt?: string;
+  achievementNotes?: string;
+  evidenceId?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+}
+
+export interface ProjectDeliverable {
+  id: string;
+  projectId: string;
+  workPackageId?: string;
+  milestoneId?: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  submittedAt?: string;
+  documentId?: string;
+  submissionStatus: 'pending' | 'submitted' | 'verified' | 'returned';
+  reviewerComment?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  reviewHistory?: Array<{
+    decision: string;
+    comment?: string | null;
+    reviewerName: string;
+    reviewedAt: string;
+  }>;
+}
+
+export interface ProjectBudgetAllocation {
+  id: string;
+  projectId: string;
+  workPackageId?: string;
+  activityId?: string;
+  category: string;
+  allocatedAmount: number;
+  committedAmount: number;
+  currency: string;
+  exchangeRateToEtb: number;
+  notes?: string;
+  status: 'pending_approval' | 'approved' | 'rejected';
+  requestedBy: string;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
+export interface ProjectBudgetRevision {
+  id: string;
+  projectId: string;
+  revisionType: 'budget_amendment' | 'reallocation';
+  fromCategory?: string;
+  toCategory?: string;
+  amount: number;
+  currency: string;
+  reason: string;
+  status: 'pending_approval' | 'approved' | 'returned' | 'rejected';
+  requestedBy: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewComment?: string;
+  createdAt: string;
 }
 
 export interface DonorExpenditure {
   id: string;
   projectId: string;
+  allocationId?: string;
+  activityId?: string;
   periodLabel: string;
   category: string;
+  transactionDate?: string;
+  referenceNumber?: string;
+  currency?: string;
+  originalAmount?: number;
+  exchangeRate?: number;
+  reportingCurrency?: string;
   amountEtb: number;
   description: string;
+  documentId?: string;
+  verificationStatus?: 'pending' | 'verified' | 'rejected';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  verificationComment?: string;
+  isAdjustment?: boolean;
+  adjustsExpenditureId?: string;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+export interface ProjectIndicator {
+  id: string;
+  projectId: string;
+  objectiveId?: string;
+  workPackageId?: string;
+  code: string;
+  name: string;
+  description?: string;
+  unit: string;
+  measurementMethod: 'number' | 'percentage' | 'currency' | 'binary' | 'milestone';
+  direction: KpiDirection;
+  baselineValue: number;
+  targetValue: number;
+  currentValue: number;
+  achievementPercent: number;
+  frequency: string;
+  approvalStatus: 'draft' | 'approved';
+  approvedBy?: string;
+}
+
+export interface ProjectPhysicalAccomplishment {
+  id: string;
+  projectId: string;
+  indicatorId?: string;
+  workPackageId?: string;
+  achievementDate: string;
+  quantityAchieved?: number;
+  measurementUnit?: string;
+  physicalActualPercent: number;
+  milestonesCompleted: number;
+  deliverablesSummary: string;
+  explanation?: string;
+  documentId?: string;
+  verificationStatus: 'pending' | 'verified' | 'rejected';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  reviewComment?: string;
   recordedBy: string;
   recordedAt: string;
 }

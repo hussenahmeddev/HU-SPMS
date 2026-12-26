@@ -17,6 +17,7 @@ import {
   DonorExpenditure,
   DonorOrganization,
   DonorProject,
+  DonorProjectStatus,
   EvidenceDocument,
   IntegrationSyncLog,
   IntegrationSystem,
@@ -27,6 +28,14 @@ import {
   OrgUnit,
   PerformanceReport,
   PlanActivity,
+  ProjectActivity,
+  ProjectBudgetAllocation,
+  ProjectBudgetRevision,
+  ProjectDeliverable,
+  ProjectIndicator,
+  ProjectMilestone,
+  ProjectPhysicalAccomplishment,
+  ProjectWorkPackage,
   ReportHistoryPayload,
   ReportingCycle,
   ResourceType,
@@ -1118,6 +1127,19 @@ export const spmsService = {
             reviewedBy: r.reviewedById ? userNamesById[String(r.reviewedById)] : undefined,
             reviewedAt: r.reviewedAt ? String(r.reviewedAt) : undefined,
             reviewerComment: r.reviewerComment ? String(r.reviewerComment) : undefined,
+            projectId: r.projectId ? String(r.projectId) : undefined,
+            donorReportCategory: r.donorReportCategory
+              ? (String(r.donorReportCategory).toLowerCase() as PerformanceReport['donorReportCategory'])
+              : undefined,
+            financialSummary: (r.financialSummaryJson as Record<string, unknown>) || undefined,
+            physicalSummary: (r.physicalSummaryJson as Record<string, unknown>) || undefined,
+            riskAssessment: r.riskAssessment ? String(r.riskAssessment) : undefined,
+            lessonsLearned: r.lessonsLearned ? String(r.lessonsLearned) : undefined,
+            recommendations: r.recommendations ? String(r.recommendations) : undefined,
+            expectedRemainingOutputs: r.expectedRemainingOutputs ? String(r.expectedRemainingOutputs) : undefined,
+            milestoneProgress: r.milestoneProgress ? String(r.milestoneProgress) : undefined,
+            deliverableStatus: r.deliverableStatus ? String(r.deliverableStatus) : undefined,
+            donorTemplateRef: r.donorTemplateRef ? String(r.donorTemplateRef) : undefined,
             evidenceIds: [],
             version: Number(r.versionNumber || 1),
             consolidatedFrom: Array.isArray(r.consolidatedFrom) ? (r.consolidatedFrom as string[]) : undefined,
@@ -1144,6 +1166,9 @@ export const spmsService = {
             orgUnitName: orgNameById.get(String(d.orgUnitId || '')) || 'Haramaya University',
             reportId: d.reportId ? String(d.reportId) : undefined,
             projectId: d.projectId ? String(d.projectId) : undefined,
+            donorId: d.donorId ? String(d.donorId) : undefined,
+            category: d.category ? String(d.category) : undefined,
+            isConfidential: Boolean(d.isConfidential),
             uploadedBy: userNamesById[String(d.uploadedById || '')] || 'Staff',
             uploadedAt: String(d.uploadedAt || '').slice(0, 10),
             verificationStatus: String(d.verificationStatus || 'pending').toLowerCase() as EvidenceDocument['verificationStatus'],
@@ -1184,12 +1209,24 @@ export const spmsService = {
             id: String(d.id),
             code: String(d.code),
             name: String(d.name),
+            category: d.category ? String(d.category) : 'Multilateral',
             country: String(d.country),
             contactPerson: String(d.contactPerson),
             email: String(d.contactEmail || ''),
+            phone: d.phone ? String(d.phone) : undefined,
+            address: d.address ? String(d.address) : undefined,
+            website: d.website ? String(d.website) : undefined,
             focusArea: String(d.focusArea),
+            agreementReference: d.agreementReference ? String(d.agreementReference) : undefined,
+            agreementStartDate: d.agreementStartDate ? String(d.agreementStartDate).slice(0, 10) : undefined,
+            agreementEndDate: d.agreementEndDate ? String(d.agreementEndDate).slice(0, 10) : undefined,
+            reportingRequirements: d.reportingRequirements ? String(d.reportingRequirements) : undefined,
+            communicationNotes: d.communicationNotes ? String(d.communicationNotes) : undefined,
+            currency: d.currency ? String(d.currency) : 'ETB',
             totalCommittedEtb: Number(d.totalCommittedEtb || 0),
             activeProjectsCount: rawProjects.filter((p) => String(p.donorId) === String(d.id)).length,
+            status: (String(d.status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active'),
+            createdById: d.createdById ? String(d.createdById) : undefined,
           }))
         : [];
       const donorNameById = new Map(donors.map((d) => [d.id, d.name]));
@@ -1199,33 +1236,237 @@ export const spmsService = {
         code: String(p.code),
         title: String(p.title),
         deliverablesSummary: String(p.description || 'Verified milestone deliverables'),
+        objectives: p.objectives ? String(p.objectives) : undefined,
+        expectedOutcomes: p.expectedOutcomes ? String(p.expectedOutcomes) : undefined,
+        location: p.location ? String(p.location) : undefined,
+        agreementReference: p.agreementReference ? String(p.agreementReference) : undefined,
         donorId: String(p.donorId || ''),
         donorName: donorNameById.get(String(p.donorId || '')) || 'Partner Donor',
         orgUnitId: String(p.orgUnitId || ''),
         orgUnitName: orgNameById.get(String(p.orgUnitId || '')) || 'Haramaya University',
+        strategicObjectiveId: p.strategicObjectiveId ? String(p.strategicObjectiveId) : undefined,
+        coordinatorId: p.coordinatorId ? String(p.coordinatorId) : undefined,
         coordinatorName: userNamesById[String(p.coordinatorId || '')] || 'Project Coordinator',
-        status: String(p.status || 'active').toLowerCase() as DonorProject['status'],
+        status: String(p.status || 'active').toLowerCase() as DonorProjectStatus,
+        currency: p.currency ? String(p.currency) : 'ETB',
+        exchangeRateToEtb: Number(p.exchangeRateToEtb || 1),
+        approvedBudgetNative: Number(p.approvedBudgetNative || p.approvedBudgetEtb || 0),
+        fundingReceivedNative: Number(p.fundingReceivedNative || p.fundingReceivedEtb || 0),
         approvedBudgetEtb: Number(p.approvedBudgetEtb || 0),
+        fundingReceivedEtb: Number(p.fundingReceivedEtb || 0),
         allocatedBudgetEtb: Number(p.allocatedBudgetEtb || 0),
+        committedAmountEtb: Number(p.committedAmountEtb || 0),
         expenditureEtb: Number(p.expenditureEtb || 0),
+        fundingPeriod: p.fundingPeriod ? String(p.fundingPeriod) : undefined,
         physicalTargetPercent: Number(p.physicalTargetPercent || 100),
         physicalActualPercent: Number(p.physicalActualPercent || 0),
         milestonesCompleted: Number(p.milestonesCompleted || 0),
         totalMilestones: Number(p.totalMilestones || 1),
         startDate: String(p.startDate || '').slice(0, 10),
         endDate: String(p.endDate || '').slice(0, 10),
+        approvedBy: p.approvedById ? userNamesById[String(p.approvedById)] : undefined,
+        approvedAt: p.approvedAt ? String(p.approvedAt).slice(0, 10) : undefined,
+        approvalComment: p.approvalComment ? String(p.approvalComment) : undefined,
+        closureRequestedAt: p.closureRequestedAt ? String(p.closureRequestedAt).slice(0, 10) : undefined,
+        closedBy: p.closedById ? userNamesById[String(p.closedById)] : undefined,
+        closedAt: p.closedAt ? String(p.closedAt).slice(0, 10) : undefined,
+        closureNotes: p.closureNotes ? String(p.closureNotes) : undefined,
       }));
 
       const donorExpenditures: DonorExpenditure[] = Array.isArray(boot.donorExpenditures)
         ? boot.donorExpenditures.map((e: Record<string, unknown>) => ({
             id: String(e.id),
             projectId: String(e.projectId || ''),
+            allocationId: e.allocationId ? String(e.allocationId) : undefined,
+            activityId: e.activityId ? String(e.activityId) : undefined,
             periodLabel: String(e.periodLabel || ''),
             category: String(e.category || ''),
+            transactionDate: e.transactionDate ? String(e.transactionDate).slice(0, 10) : String(e.recordedAt || '').slice(0, 10),
+            referenceNumber: e.referenceNumber ? String(e.referenceNumber) : undefined,
+            currency: e.currency ? String(e.currency) : 'ETB',
+            originalAmount: e.originalAmount !== undefined && e.originalAmount !== null ? Number(e.originalAmount) : Number(e.amountEtb || 0),
+            exchangeRate: Number(e.exchangeRate || 1),
+            reportingCurrency: e.reportingCurrency ? String(e.reportingCurrency) : 'ETB',
             amountEtb: Number(e.amountEtb || 0),
             description: String(e.description || ''),
+            documentId: e.documentId ? String(e.documentId) : undefined,
+            verificationStatus: String(e.verificationStatus || 'pending').toLowerCase() as DonorExpenditure['verificationStatus'],
+            verifiedBy: e.verifiedById ? userNamesById[String(e.verifiedById)] : undefined,
+            verifiedAt: e.verifiedAt ? String(e.verifiedAt).slice(0, 10) : undefined,
+            verificationComment: e.verificationComment ? String(e.verificationComment) : undefined,
+            isAdjustment: Boolean(e.isAdjustment),
+            adjustsExpenditureId: e.adjustsExpenditureId ? String(e.adjustsExpenditureId) : undefined,
             recordedAt: String(e.recordedAt || '').slice(0, 10),
             recordedBy: userNamesById[String(e.recordedById || '')] || 'Coordinator',
+          }))
+        : [];
+
+      const projectWorkPackages: ProjectWorkPackage[] = Array.isArray(boot.projectWorkPackages)
+        ? boot.projectWorkPackages.map((w: Record<string, unknown>) => ({
+            id: String(w.id),
+            projectId: String(w.projectId || ''),
+            code: String(w.code || ''),
+            title: String(w.title || ''),
+            objectives: String(w.objectives || ''),
+            outputLink: w.outputLink ? String(w.outputLink) : undefined,
+            responsiblePerson: String(w.responsiblePerson || ''),
+            orgUnitId: w.orgUnitId ? String(w.orgUnitId) : undefined,
+            startDate: String(w.startDate || '').slice(0, 10),
+            endDate: String(w.endDate || '').slice(0, 10),
+            progressPercent: Number(w.progressPercent || 0),
+            status: String(w.status || 'active').toLowerCase() as ProjectWorkPackage['status'],
+          }))
+        : [];
+
+      const projectActivities: ProjectActivity[] = Array.isArray(boot.projectActivities)
+        ? boot.projectActivities.map((a: Record<string, unknown>) => ({
+            id: String(a.id),
+            projectId: String(a.projectId || ''),
+            workPackageId: a.workPackageId ? String(a.workPackageId) : undefined,
+            orgUnitId: String(a.orgUnitId || ''),
+            responsiblePerson: String(a.responsiblePerson || ''),
+            responsibleUserId: a.responsibleUserId ? String(a.responsibleUserId) : undefined,
+            title: String(a.title || ''),
+            description: a.description ? String(a.description) : undefined,
+            startDate: String(a.startDate || '').slice(0, 10),
+            dueDate: String(a.dueDate || '').slice(0, 10),
+            status: String(a.status || 'in_progress').toLowerCase() as ProjectActivity['status'],
+            progressPercent: Number(a.progressPercent || 0),
+            challenges: a.challenges ? String(a.challenges) : undefined,
+            correctiveActions: a.correctiveActions ? String(a.correctiveActions) : undefined,
+            evidenceIds: Array.isArray(a.evidenceIdsJson) ? (a.evidenceIdsJson as string[]) : undefined,
+            completionNotes: a.completionNotes ? String(a.completionNotes) : undefined,
+            completedAt: a.completedAt ? String(a.completedAt).slice(0, 10) : undefined,
+            verifiedBy: a.verifiedById ? userNamesById[String(a.verifiedById)] : undefined,
+            verifiedAt: a.verifiedAt ? String(a.verifiedAt).slice(0, 10) : undefined,
+          }))
+        : [];
+
+      const projectMilestones: ProjectMilestone[] = Array.isArray(boot.projectMilestones)
+        ? boot.projectMilestones.map((m: Record<string, unknown>) => ({
+            id: String(m.id),
+            projectId: String(m.projectId || ''),
+            workPackageId: m.workPackageId ? String(m.workPackageId) : undefined,
+            activityId: m.activityId ? String(m.activityId) : undefined,
+            title: String(m.title || ''),
+            description: m.description ? String(m.description) : undefined,
+            dueDate: String(m.dueDate || '').slice(0, 10),
+            responsiblePerson: String(m.responsiblePerson || ''),
+            status: String(m.status || 'pending').toLowerCase() as ProjectMilestone['status'],
+            achievedAt: m.achievedAt ? String(m.achievedAt).slice(0, 10) : undefined,
+            achievementNotes: m.achievementNotes ? String(m.achievementNotes) : undefined,
+            evidenceId: m.evidenceId ? String(m.evidenceId) : undefined,
+            verifiedBy: m.verifiedById ? userNamesById[String(m.verifiedById)] : undefined,
+            verifiedAt: m.verifiedAt ? String(m.verifiedAt).slice(0, 10) : undefined,
+          }))
+        : [];
+
+      const projectDeliverables: ProjectDeliverable[] = Array.isArray(boot.projectDeliverables)
+        ? boot.projectDeliverables.map((d: Record<string, unknown>) => ({
+            id: String(d.id),
+            projectId: String(d.projectId || ''),
+            workPackageId: d.workPackageId ? String(d.workPackageId) : undefined,
+            milestoneId: d.milestoneId ? String(d.milestoneId) : undefined,
+            title: String(d.title || ''),
+            description: String(d.description || ''),
+            dueDate: String(d.dueDate || '').slice(0, 10),
+            submittedAt: d.submittedAt ? String(d.submittedAt).slice(0, 10) : undefined,
+            documentId: d.documentId ? String(d.documentId) : undefined,
+            submissionStatus: String(d.submissionStatus || 'pending').toLowerCase() as ProjectDeliverable['submissionStatus'],
+            reviewerComment: d.reviewerComment ? String(d.reviewerComment) : undefined,
+            verifiedBy: d.verifiedById ? userNamesById[String(d.verifiedById)] : undefined,
+            verifiedAt: d.verifiedAt ? String(d.verifiedAt).slice(0, 10) : undefined,
+            reviewHistory: Array.isArray(d.reviewHistoryJson)
+              ? (d.reviewHistoryJson as ProjectDeliverable['reviewHistory'])
+              : undefined,
+          }))
+        : [];
+
+      const projectBudgetAllocations: ProjectBudgetAllocation[] = Array.isArray(boot.projectBudgetAllocations)
+        ? boot.projectBudgetAllocations.map((a: Record<string, unknown>) => ({
+            id: String(a.id),
+            projectId: String(a.projectId || ''),
+            workPackageId: a.workPackageId ? String(a.workPackageId) : undefined,
+            activityId: a.activityId ? String(a.activityId) : undefined,
+            category: String(a.category || ''),
+            allocatedAmount: Number(a.allocatedAmount || 0),
+            committedAmount: Number(a.committedAmount || 0),
+            currency: String(a.currency || 'ETB'),
+            exchangeRateToEtb: Number(a.exchangeRateToEtb || 1),
+            notes: a.notes ? String(a.notes) : undefined,
+            status: String(a.status || 'pending_approval').toLowerCase() as ProjectBudgetAllocation['status'],
+            requestedBy: userNamesById[String(a.requestedById || '')] || 'Coordinator',
+            approvedBy: a.approvedById ? userNamesById[String(a.approvedById)] : undefined,
+            approvedAt: a.approvedAt ? String(a.approvedAt).slice(0, 10) : undefined,
+          }))
+        : [];
+
+      const projectBudgetRevisions: ProjectBudgetRevision[] = Array.isArray(boot.projectBudgetRevisions)
+        ? boot.projectBudgetRevisions.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            projectId: String(r.projectId || ''),
+            revisionType: String(r.revisionType || 'reallocation').toLowerCase() as ProjectBudgetRevision['revisionType'],
+            fromCategory: r.fromCategory ? String(r.fromCategory) : undefined,
+            toCategory: r.toCategory ? String(r.toCategory) : undefined,
+            amount: Number(r.amount || 0),
+            currency: String(r.currency || 'ETB'),
+            reason: String(r.reason || ''),
+            status: String(r.status || 'pending_approval').toLowerCase() as ProjectBudgetRevision['status'],
+            requestedBy: userNamesById[String(r.requestedById || '')] || 'Coordinator',
+            reviewedBy: r.reviewedById ? userNamesById[String(r.reviewedById)] : undefined,
+            reviewedAt: r.reviewedAt ? String(r.reviewedAt).slice(0, 10) : undefined,
+            reviewComment: r.reviewComment ? String(r.reviewComment) : undefined,
+            createdAt: String(r.createdAt || '').slice(0, 10),
+          }))
+        : [];
+
+      const projectIndicators: ProjectIndicator[] = Array.isArray(boot.projectIndicators)
+        ? boot.projectIndicators.map((i: Record<string, unknown>) => ({
+            id: String(i.id),
+            projectId: String(i.projectId || ''),
+            objectiveId: i.objectiveId ? String(i.objectiveId) : undefined,
+            workPackageId: i.workPackageId ? String(i.workPackageId) : undefined,
+            code: String(i.code || ''),
+            name: String(i.name || ''),
+            description: i.description ? String(i.description) : undefined,
+            unit: String(i.unit || ''),
+            measurementMethod: String(i.measurementMethod || 'number').toLowerCase() as ProjectIndicator['measurementMethod'],
+            direction: String(i.direction || 'higher_is_better').toLowerCase() as ProjectIndicator['direction'],
+            baselineValue: Number(i.baselineValue || 0),
+            targetValue: Number(i.targetValue || 0),
+            currentValue: Number(i.currentValue || 0),
+            achievementPercent: Number(i.achievementPercent || 0),
+            frequency: String(i.frequency || 'QUARTERLY'),
+            approvalStatus: String(i.approvalStatus || 'draft').toLowerCase() as ProjectIndicator['approvalStatus'],
+            approvedBy: i.approvedById ? userNamesById[String(i.approvedById)] : undefined,
+          }))
+        : [];
+
+      const projectPhysicalAccomplishments: ProjectPhysicalAccomplishment[] = Array.isArray(
+        boot.projectPhysicalAccomplishments
+      )
+        ? boot.projectPhysicalAccomplishments.map((p: Record<string, unknown>) => ({
+            id: String(p.id),
+            projectId: String(p.projectId || ''),
+            indicatorId: p.indicatorId ? String(p.indicatorId) : undefined,
+            workPackageId: p.workPackageId ? String(p.workPackageId) : undefined,
+            achievementDate: String(p.achievementDate || p.recordedAt || '').slice(0, 10),
+            quantityAchieved:
+              p.quantityAchieved !== undefined && p.quantityAchieved !== null
+                ? Number(p.quantityAchieved)
+                : undefined,
+            measurementUnit: p.measurementUnit ? String(p.measurementUnit) : undefined,
+            physicalActualPercent: Number(p.physicalActualPercent || 0),
+            milestonesCompleted: Number(p.milestonesCompleted || 0),
+            deliverablesSummary: String(p.deliverablesSummary || ''),
+            explanation: p.explanation ? String(p.explanation) : undefined,
+            documentId: p.documentId ? String(p.documentId) : undefined,
+            verificationStatus: String(p.verificationStatus || 'pending').toLowerCase() as ProjectPhysicalAccomplishment['verificationStatus'],
+            verifiedBy: p.verifiedById ? userNamesById[String(p.verifiedById)] : undefined,
+            verifiedAt: p.verifiedAt ? String(p.verifiedAt).slice(0, 10) : undefined,
+            reviewComment: p.reviewComment ? String(p.reviewComment) : undefined,
+            recordedBy: userNamesById[String(p.recordedById || '')] || 'Coordinator',
+            recordedAt: String(p.recordedAt || '').slice(0, 10),
           }))
         : [];
 
@@ -1553,6 +1794,14 @@ export const spmsService = {
         donors,
         donorProjects,
         donorExpenditures,
+        projectWorkPackages,
+        projectActivities,
+        projectMilestones,
+        projectDeliverables,
+        projectBudgetAllocations,
+        projectBudgetRevisions,
+        projectIndicators,
+        projectPhysicalAccomplishments,
         auditFindings,
         correctiveActions,
         decisions,
@@ -1571,7 +1820,45 @@ export const spmsService = {
         rolePermissions,
       };
     }
-    return structuredClone(mockDb.getState());
+    const snapshot = structuredClone(mockDb.getState());
+    const actor = currentActorInfo();
+    if (actor.role === 'DONOR_COORDINATOR') {
+      const myProjects = snapshot.donorProjects.filter(
+        (p) => p.coordinatorId === actor.id || p.coordinatorName === actor.name
+      );
+      const myProjectIds = new Set(myProjects.map((p) => p.id));
+      const myDonorIds = new Set(myProjects.map((p) => p.donorId));
+      const myDonors = snapshot.donors.filter(
+        (d) => myDonorIds.has(d.id) || d.createdById === actor.id
+      );
+      const allAllowedDonorIds = new Set(myDonors.map((d) => d.id));
+      return {
+        ...snapshot,
+        donorProjects: myProjects,
+        donors: myDonors,
+        donorExpenditures: snapshot.donorExpenditures.filter((e) => myProjectIds.has(e.projectId)),
+        projectWorkPackages: snapshot.projectWorkPackages.filter((w) => myProjectIds.has(w.projectId)),
+        projectActivities: snapshot.projectActivities.filter((a) => myProjectIds.has(a.projectId)),
+        projectMilestones: snapshot.projectMilestones.filter((m) => myProjectIds.has(m.projectId)),
+        projectDeliverables: snapshot.projectDeliverables.filter((d) => myProjectIds.has(d.projectId)),
+        projectBudgetAllocations: snapshot.projectBudgetAllocations.filter((a) => myProjectIds.has(a.projectId)),
+        projectBudgetRevisions: snapshot.projectBudgetRevisions.filter((r) => myProjectIds.has(r.projectId)),
+        projectIndicators: snapshot.projectIndicators.filter((i) => myProjectIds.has(i.projectId)),
+        projectPhysicalAccomplishments: snapshot.projectPhysicalAccomplishments.filter((p) =>
+          myProjectIds.has(p.projectId)
+        ),
+        reports: snapshot.reports.filter(
+          (r) => Boolean(r.projectId) && myProjectIds.has(r.projectId as string)
+        ),
+        evidence: snapshot.evidence.filter(
+          (e) =>
+            (e.projectId && myProjectIds.has(e.projectId)) ||
+            (e.donorId && allAllowedDonorIds.has(e.donorId)) ||
+            e.uploadedBy === actor.name
+        ),
+      };
+    }
+    return snapshot;
   },
 
   async getExecutiveAnalytics(): Promise<ExecutiveAnalyticsPayload> {
@@ -3780,8 +4067,19 @@ export const spmsService = {
           ? 'ANNUAL'
           : input.reportType.toUpperCase()),
         reportingPeriodLabel: input.reportingPeriod,
-        objectiveId: input.objectiveId,
-        kpiId: input.kpiId,
+        objectiveId: input.objectiveId || undefined,
+        kpiId: input.kpiId || undefined,
+        projectId: input.projectId || undefined,
+        donorReportCategory: input.donorReportCategory?.toUpperCase() || undefined,
+        financialSummaryJson: input.financialSummary || undefined,
+        physicalSummaryJson: input.physicalSummary || undefined,
+        riskAssessment: input.riskAssessment || undefined,
+        lessonsLearned: input.lessonsLearned || undefined,
+        recommendations: input.recommendations || undefined,
+        expectedRemainingOutputs: input.expectedRemainingOutputs || undefined,
+        milestoneProgress: input.milestoneProgress || undefined,
+        deliverableStatus: input.deliverableStatus || undefined,
+        donorTemplateRef: input.donorTemplateRef || undefined,
         plannedTarget: input.plannedTarget,
         actualAchievement: input.actualAchievement,
         activitiesCompleted: input.activitiesCompleted,
@@ -3808,6 +4106,7 @@ export const spmsService = {
 
     const actor = currentActorInfo();
     const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+    const isDonorCoord = actor.role === 'DONOR_COORDINATOR';
     const title = (input.title || '').trim();
     if (title.length < 5) throw new Error('Report title must be at least 5 characters.');
     const reportingPeriod = (input.reportingPeriod || '').trim();
@@ -3864,6 +4163,14 @@ export const spmsService = {
     let savedReportId = input.id;
     const shouldSubmit = input.status === 'submitted';
     mockDb.update((draft) => {
+      if (isDonorCoord) {
+        if (!input.projectId) throw new Error('Donor project selection is required for project reports.');
+        const project = draft.donorProjects.find((p) => p.id === input.projectId);
+        if (!project) throw new Error('Selected donor project was not found.');
+        if (project.coordinatorId !== actor.id && project.coordinatorName !== actor.name) {
+          throw new Error('You can only create or update reports for projects assigned to you.');
+        }
+      }
       if (isDeptHead) {
         const unitKpi = draft.kpis.find((k) => k.id === input.kpiId);
         if (!unitKpi) throw new Error('Selected KPI was not found.');
@@ -3885,7 +4192,9 @@ export const spmsService = {
           throw new Error(`Reporting period "${reportingPeriod}" is not a configured reporting period.`);
         }
       }
-      assertMockEvidenceIds(draft, evidenceIds, orgUnitId);
+      if (!isDonorCoord) {
+        assertMockEvidenceIds(draft, evidenceIds, orgUnitId);
+      }
 
       let report: PerformanceReport;
       if (input.id) {
@@ -3894,6 +4203,9 @@ export const spmsService = {
         const existing = draft.reports[idx];
         if (isDeptHead && existing.orgUnitId !== orgUnitId) {
           throw new Error('You are not authorised to edit a report from another department.');
+        }
+        if (isDonorCoord && existing.projectId !== input.projectId) {
+          throw new Error('You are not authorised to edit a report from another project.');
         }
         if (existing.status === 'approved') {
           throw new Error('Approved performance reports are immutable.');
@@ -3946,16 +4258,26 @@ export const spmsService = {
                 r.kpiId === input.kpiId &&
                 r.objectiveId === input.objectiveId
             )
-          : undefined;
+          : isDonorCoord
+            ? draft.reports.find(
+                (r) =>
+                  r.projectId === input.projectId &&
+                  String(r.donorReportCategory || r.reportType || '').toLowerCase() ===
+                    String(input.donorReportCategory || input.reportType || '').toLowerCase() &&
+                  normalizePeriodKey(r.reportingPeriod) === normalizePeriodKey(reportingPeriod)
+              )
+            : undefined;
         if (duplicate) {
           throw new Error(
-            `A ${String(input.reportType).toLowerCase()} report for this KPI in "${reportingPeriod}" already exists (${duplicate.code}, ${duplicate.status}). Update the existing report instead of creating a duplicate.`
+            `A ${String(input.donorReportCategory || input.reportType).toLowerCase()} report in "${reportingPeriod}" already exists (${duplicate.code}, ${duplicate.status}). Update the existing report instead of creating a duplicate.`
           );
         }
         report = {
           ...input,
           id: nextMockId('rep'),
-          code: `RPT-${input.reportType.toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
+          code: input.projectId
+            ? `DPR-${String(input.donorReportCategory || input.reportType).toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`
+            : `RPT-${input.reportType.toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
           title,
           reportingPeriod,
           orgUnitId,
@@ -4011,6 +4333,7 @@ export const spmsService = {
     }
     const actor = currentActorInfo();
     const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+    const isDonorCoord = actor.role === 'DONOR_COORDINATOR';
     let submitted!: PerformanceReport;
     mockDb.update((draft) => {
       const report = draft.reports.find((r) => r.id === reportId);
@@ -4018,6 +4341,12 @@ export const spmsService = {
       if (isDeptHead) {
         if (!actor.orgUnitId || report.orgUnitId !== actor.orgUnitId) {
           throw new Error('You can only submit reports for your own department.');
+        }
+      }
+      if (isDonorCoord) {
+        const proj = draft.donorProjects.find((p) => p.id === report.projectId);
+        if (!proj || (proj.coordinatorId !== actor.id && proj.coordinatorName !== actor.name)) {
+          throw new Error('You can only submit reports for projects assigned to you.');
         }
       }
       if (!['draft', 'returned'].includes(report.status)) {
@@ -4081,13 +4410,19 @@ export const spmsService = {
       });
       draft.notifications.unshift({
         id: nextMockId('not'),
-        targetRoles: ['DEAN', 'SPDO'],
-        title: isResubmission ? 'Corrected Report Resubmitted' : 'New Department Report Submitted',
+        targetRoles: report.projectId ? ['SPDO', 'PRESIDENT'] : ['DEAN', 'SPDO'],
+        title: isResubmission
+          ? report.projectId
+            ? 'Corrected Donor Report Resubmitted'
+            : 'Corrected Report Resubmitted'
+          : report.projectId
+            ? 'Donor Project Report Submitted'
+            : 'New Department Report Submitted',
         message: `${actor.name} ${isResubmission ? 'resubmitted' : 'submitted'} ${report.code} (${report.reportingPeriod}) for review.`,
         type: 'info',
         createdAt: 'Just now',
         isRead: false,
-        linkPath: '/dean/reports/pending',
+        linkPath: report.projectId ? '/planning/donor/reports' : '/dean/reports/pending',
       });
     });
     return submitted;
@@ -4130,13 +4465,21 @@ export const spmsService = {
         });
         draft.notifications.unshift({
           id: nextMockId('not'),
-          targetRoles: decision === 'approved' ? ['SPDO', 'DEPARTMENT_HEAD'] : ['DEPARTMENT_HEAD'],
+          targetRoles: report.projectId
+            ? ['DONOR_COORDINATOR']
+            : decision === 'approved'
+              ? ['SPDO', 'DEPARTMENT_HEAD']
+              : ['DEPARTMENT_HEAD'],
           title: decision === 'approved' ? 'Report Approved' : decision === 'returned' ? 'Report Returned for Correction' : 'Report Under Review',
           message: `${report.code} (${report.reportingPeriod}) was ${decision}${comment ? `: ${comment}` : ''}.`,
           type: decision === 'approved' ? 'success' : 'action_required',
           createdAt: 'Just now',
           isRead: false,
-          linkPath: decision === 'returned' ? '/department/reports/returned' : '/dean/reports/approved',
+          linkPath: report.projectId
+            ? '/donor/reports/quarterly'
+            : decision === 'returned'
+              ? '/department/reports/returned'
+              : '/dean/reports/approved',
         });
       }
     });
@@ -4450,10 +4793,11 @@ export const spmsService = {
       ? Math.max(1, Math.ceil(input.file.size / 1024))
       : Number(input.fileSizeKb);
     const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+    const isDonorCoord = actor.role === 'DONOR_COORDINATOR';
     if (isDeptHead && actor.orgUnitId && input.orgUnitId && input.orgUnitId !== actor.orgUnitId) {
       throw new Error('You can only upload evidence for your own department.');
     }
-    const orgUnitId = isDeptHead && actor.orgUnitId ? actor.orgUnitId : input.orgUnitId;
+    const orgUnitId = isDeptHead && actor.orgUnitId ? actor.orgUnitId : input.orgUnitId || actor.orgUnitId || 'org-grants';
     if (!(input.title || '').trim()) throw new Error('Evidence title is required.');
     validateMockEvidenceFile(effectiveFileName, effectiveSizeKb);
 
@@ -4464,6 +4808,9 @@ export const spmsService = {
         form.append('title', input.title);
         if (input.reportId) form.append('reportId', input.reportId);
         if (input.projectId) form.append('projectId', input.projectId);
+        if (input.donorId) form.append('donorId', input.donorId);
+        if (input.category) form.append('category', input.category);
+        if (input.isConfidential !== undefined) form.append('isConfidential', String(input.isConfidential));
         if (input.objectiveId) form.append('objectiveId', input.objectiveId);
         if (input.kpiId) form.append('kpiId', input.kpiId);
         if (input.activityId) form.append('activityId', input.activityId);
@@ -4484,6 +4831,9 @@ export const spmsService = {
         orgUnitId,
         reportId: input.reportId,
         projectId: input.projectId,
+        donorId: input.donorId,
+        category: input.category,
+        isConfidential: input.isConfidential,
         objectiveId: input.objectiveId,
         kpiId: input.kpiId,
         activityId: input.activityId,
@@ -4500,6 +4850,13 @@ export const spmsService = {
     const title = input.title.trim();
     let created!: EvidenceDocument;
     mockDb.update((draft) => {
+      if (input.projectId) {
+        const proj = draft.donorProjects.find((p) => p.id === input.projectId);
+        if (!proj) throw new Error('Linked donor project was not found.');
+        if (isDonorCoord && proj.coordinatorId !== actor.id && proj.coordinatorName !== actor.name) {
+          throw new Error('You can only upload documents for projects assigned to you.');
+        }
+      }
       // Validate linked records exist and belong to the same unit.
       const linkChecks: Array<[string | undefined, string, string]> = [
         [input.reportId, 'report', 'performance report'],
@@ -4512,28 +4869,29 @@ export const spmsService = {
         if (kind === 'report') {
           const rec = draft.reports.find((r) => r.id === id);
           if (!rec) throw new Error(`Linked ${label} was not found.`);
-          if (rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+          if (!isDonorCoord && rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
         } else if (kind === 'kpi') {
           const rec = draft.kpis.find((k) => k.id === id);
           if (!rec) throw new Error(`Linked ${label} was not found.`);
-          if (rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+          if (!isDonorCoord && rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
         } else if (kind === 'objective') {
           const rec = draft.objectives.find((o) => o.id === id);
           if (!rec) throw new Error(`Linked ${label} was not found.`);
-          if (rec.assignedUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+          if (!isDonorCoord && rec.assignedUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
         } else if (kind === 'activity') {
           const rec = draft.activities.find((a) => a.id === id);
           if (!rec) throw new Error(`Linked ${label} was not found.`);
-          if (rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+          if (!isDonorCoord && rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
         }
       }
-      // Version management: same title + unit + linked report creates a new version.
+      // Version management: same title + unit + linked report/project creates a new version.
       const previous = draft.evidence
         .filter(
           (e) =>
             e.orgUnitId === orgUnitId &&
             e.title.trim().toLowerCase() === title.toLowerCase() &&
-            (e.reportId || null) === (input.reportId || null)
+            (e.reportId || null) === (input.reportId || null) &&
+            (e.projectId || null) === (input.projectId || null)
         )
         .sort((a, b) => Number(b.version || 1) - Number(a.version || 1))[0];
       const version = previous ? Number(previous.version || 1) + 1 : 1;
@@ -4657,6 +5015,29 @@ export const spmsService = {
     if (actor.role === 'DEPARTMENT_HEAD' && actor.orgUnitId && doc.orgUnitId !== actor.orgUnitId) {
       throw new Error('You can only download evidence belonging to your own department.');
     }
+    if (actor.role === 'DONOR_COORDINATOR') {
+      const assignedIds = new Set(
+        state.donorProjects
+          .filter((p) => p.coordinatorId === actor.id || p.coordinatorName === actor.name)
+          .map((p) => p.id)
+      );
+      const allowedDonorIds = new Set(
+        state.donors
+          .filter(
+            (d) =>
+              d.createdById === actor.id ||
+              state.donorProjects.some((p) => assignedIds.has(p.id) && p.donorId === d.id)
+          )
+          .map((d) => d.id)
+      );
+      const allowed =
+        (doc.projectId && assignedIds.has(doc.projectId)) ||
+        (doc.donorId && allowedDonorIds.has(doc.donorId)) ||
+        doc.uploadedBy === actor.name;
+      if (!allowed) {
+        throw new Error('You are not authorized to download documents for unrelated projects or donors.');
+      }
+    }
     const unit = state.orgUnits.find((u) => u.id === doc.orgUnitId)?.name || doc.orgUnitName;
     const blob = buildSimplePdfBlob(
       doc.title,
@@ -4685,91 +5066,1279 @@ export const spmsService = {
 
   // ---------------- DONORS & PROJECTS ----------------
   async createDonor(input: Omit<DonorOrganization, 'id'>) {
+    const code = (input.code || '').trim().toUpperCase();
+    const name = (input.name || '').trim();
+    if (!code || !name) throw new Error('Donor code and name are required.');
+    if (input.agreementStartDate && input.agreementEndDate && input.agreementStartDate > input.agreementEndDate) {
+      throw new Error('Agreement end date must be on or after start date.');
+    }
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.post<DonorOrganization>('/api/v1/donors', {
-        code: input.code,
-        name: input.name,
+        code,
+        name,
+        category: input.category || 'Multilateral',
         country: input.country,
         contactPerson: input.contactPerson,
         contactEmail: input.email,
+        phone: input.phone,
+        address: input.address,
+        website: input.website,
         focusArea: input.focusArea,
+        agreementReference: input.agreementReference,
+        agreementStartDate: input.agreementStartDate,
+        agreementEndDate: input.agreementEndDate,
+        reportingRequirements: input.reportingRequirements,
+        communicationNotes: input.communicationNotes,
+        currency: input.currency || 'ETB',
         totalCommittedEtb: input.totalCommittedEtb,
       });
       notifyLiveMutation();
       return res;
     }
-    const created: DonorOrganization = { ...input, id: nextMockId('don') };
+    const actor = currentActorInfo();
+    let created!: DonorOrganization;
     mockDb.update((draft) => {
+      if (
+        draft.donors.some(
+          (d) =>
+            d.code.trim().toUpperCase() === code ||
+            d.name.trim().toLowerCase() === name.toLowerCase()
+        )
+      ) {
+        throw new Error('A donor organization with this code or name already exists.');
+      }
+      created = {
+        ...input,
+        id: nextMockId('don'),
+        code,
+        name,
+        status: input.status || 'active',
+        createdById: actor.id,
+      };
       draft.donors.unshift(created);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'DONOR_CREATED',
+        entityType: 'Donor',
+        entityId: created.id,
+        summary: `Registered donor ${created.code}: ${created.name}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
     });
     return created;
   },
 
-  async createDonorProject(input: Omit<DonorProject, 'id'>) {
+  async updateDonor(donorId: string, patch: Partial<DonorOrganization>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<DonorOrganization>(`/api/v1/donors/${donorId}`, {
+        ...(patch.code !== undefined ? { code: patch.code } : {}),
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.category !== undefined ? { category: patch.category } : {}),
+        ...(patch.country !== undefined ? { country: patch.country } : {}),
+        ...(patch.contactPerson !== undefined ? { contactPerson: patch.contactPerson } : {}),
+        ...(patch.email !== undefined ? { contactEmail: patch.email } : {}),
+        ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+        ...(patch.address !== undefined ? { address: patch.address } : {}),
+        ...(patch.website !== undefined ? { website: patch.website } : {}),
+        ...(patch.focusArea !== undefined ? { focusArea: patch.focusArea } : {}),
+        ...(patch.agreementReference !== undefined ? { agreementReference: patch.agreementReference } : {}),
+        ...(patch.agreementStartDate !== undefined ? { agreementStartDate: patch.agreementStartDate } : {}),
+        ...(patch.agreementEndDate !== undefined ? { agreementEndDate: patch.agreementEndDate } : {}),
+        ...(patch.reportingRequirements !== undefined ? { reportingRequirements: patch.reportingRequirements } : {}),
+        ...(patch.communicationNotes !== undefined ? { communicationNotes: patch.communicationNotes } : {}),
+        ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
+        ...(patch.totalCommittedEtb !== undefined ? { totalCommittedEtb: patch.totalCommittedEtb } : {}),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const d = draft.donors.find((x) => x.id === donorId);
+      if (!d) throw new Error('Donor not found.');
+      if (patch.code) {
+        const c = patch.code.trim().toUpperCase();
+        if (draft.donors.some((x) => x.id !== donorId && x.code.trim().toUpperCase() === c)) {
+          throw new Error(`Donor code ${c} already exists.`);
+        }
+        patch.code = c;
+      }
+      if (patch.name) {
+        const n = patch.name.trim().toLowerCase();
+        if (draft.donors.some((x) => x.id !== donorId && x.name.trim().toLowerCase() === n)) {
+          throw new Error(`Donor name "${patch.name}" already exists.`);
+        }
+      }
+      Object.assign(d, patch);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'DONOR_UPDATED',
+        entityType: 'Donor',
+        entityId: d.id,
+        summary: `Updated donor profile ${d.code}: ${d.name}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async setDonorStatus(donorId: string, status: 'active' | 'inactive') {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<DonorOrganization>(`/api/v1/donors/${donorId}/status`, {
+        status: status.toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const d = draft.donors.find((x) => x.id === donorId);
+      if (!d) throw new Error('Donor not found.');
+      if (
+        status === 'inactive' &&
+        draft.donorProjects.some((p) => p.donorId === donorId && ['active', 'delayed', 'pending_approval'].includes(p.status))
+      ) {
+        throw new Error('Cannot deactivate a donor that has active or pending projects.');
+      }
+      d.status = status;
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: status === 'active' ? 'DONOR_ACTIVATED' : 'DONOR_DEACTIVATED',
+        entityType: 'Donor',
+        entityId: d.id,
+        summary: `Set donor ${d.code} status to ${status}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async createDonorProject(
+    input: Omit<DonorProject, 'id'> & { submitForApproval?: boolean }
+  ) {
+    const code = (input.code || '').trim().toUpperCase();
+    const title = (input.title || '').trim();
+    if (!code || !title) throw new Error('Project code and title are required.');
+    if (input.startDate && input.endDate && input.startDate > input.endDate) {
+      throw new Error('Expected completion date must be on or after the start date.');
+    }
+    if (input.allocatedBudgetEtb > input.approvedBudgetEtb) {
+      throw new Error('Allocated budget cannot exceed the approved project budget.');
+    }
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.post<DonorProject>('/api/v1/projects', {
-        code: input.code,
-        title: input.title,
+        code,
+        title,
         description: input.deliverablesSummary,
+        objectives: input.objectives,
+        expectedOutcomes: input.expectedOutcomes,
+        location: input.location,
+        agreementReference: input.agreementReference,
         donorId: input.donorId,
         orgUnitId: input.orgUnitId,
+        strategicObjectiveId: input.strategicObjectiveId,
+        currency: input.currency || 'ETB',
+        exchangeRateToEtb: input.exchangeRateToEtb || 1,
+        approvedBudgetNative: input.approvedBudgetNative ?? input.approvedBudgetEtb,
         approvedBudgetEtb: input.approvedBudgetEtb,
         allocatedBudgetEtb: input.allocatedBudgetEtb,
+        fundingPeriod: input.fundingPeriod,
         totalMilestones: input.totalMilestones,
         startDate: input.startDate,
         endDate: input.endDate,
+        submitForApproval: Boolean(input.submitForApproval),
       });
       notifyLiveMutation();
       return res;
     }
-    const created: DonorProject = { ...input, id: nextMockId('proj') };
+    const actor = currentActorInfo();
+    let created!: DonorProject;
     mockDb.update((draft) => {
+      if (draft.donorProjects.some((p) => p.code.trim().toUpperCase() === code)) {
+        throw new Error(`Project code ${code} already exists.`);
+      }
+      const donor = draft.donors.find((d) => d.id === input.donorId);
+      if (donor && donor.status === 'inactive') {
+        throw new Error('Cannot register a project under an inactive donor.');
+      }
+      // Coordinators cannot self-approve projects.
+      const nextStatus: DonorProjectStatus = input.submitForApproval
+        ? 'pending_approval'
+        : input.status && actor.role !== 'DONOR_COORDINATOR'
+          ? input.status
+          : 'draft';
+      created = {
+        ...input,
+        id: nextMockId('proj'),
+        code,
+        title,
+        coordinatorId: actor.id,
+        coordinatorName: actor.name,
+        status: nextStatus,
+        currency: input.currency || donor?.currency || 'ETB',
+        exchangeRateToEtb: input.exchangeRateToEtb || 1,
+        approvedBudgetNative: input.approvedBudgetNative ?? input.approvedBudgetEtb,
+        fundingReceivedNative: input.fundingReceivedNative ?? 0,
+        fundingReceivedEtb: input.fundingReceivedEtb ?? 0,
+        committedAmountEtb: input.committedAmountEtb ?? 0,
+      };
       draft.donorProjects.unshift(created);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'DONOR_PROJECT_CREATED',
+        entityType: 'DonorProject',
+        entityId: created.id,
+        summary: `Registered donor project ${created.code} (${created.title}) in status ${created.status}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+      if (nextStatus === 'pending_approval') {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['SPDO', 'PRESIDENT'],
+          title: 'Donor Project Pending Approval',
+          message: `${actor.name} submitted ${created.code}: ${created.title} for institutional approval.`,
+          type: 'action_required',
+          createdAt: 'Just now',
+          isRead: false,
+          linkPath: '/planning/donor/projects',
+        });
+      }
     });
     return created;
   },
 
-  async recordDonorExpenditure(input: Omit<DonorExpenditure, 'id' | 'recordedAt'>) {
+  async updateDonorProject(projectId: string, patch: Partial<DonorProject>) {
     if (!ENV.USE_MOCK_API) {
-      const res = await apiClient.post<DonorExpenditure>(`/api/v1/projects/${input.projectId}/expenditures`, {
-        periodLabel: input.periodLabel,
-        category: input.category,
-        amountEtb: input.amountEtb,
-        description: input.description,
+      const res = await apiClient.patch<DonorProject>(`/api/v1/projects/${projectId}`, {
+        title: patch.title,
+        description: patch.deliverablesSummary,
+        objectives: patch.objectives,
+        expectedOutcomes: patch.expectedOutcomes,
+        location: patch.location,
+        agreementReference: patch.agreementReference,
+        orgUnitId: patch.orgUnitId,
+        strategicObjectiveId: patch.strategicObjectiveId,
+        fundingPeriod: patch.fundingPeriod,
+        startDate: patch.startDate,
+        endDate: patch.endDate,
+        totalMilestones: patch.totalMilestones,
+        physicalTargetPercent: patch.physicalTargetPercent,
       });
       notifyLiveMutation();
       return res;
     }
-    const entry: DonorExpenditure = {
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      if (actor.role === 'DONOR_COORDINATOR' && p.coordinatorId && p.coordinatorId !== actor.id) {
+        throw new Error('You can only update projects assigned to you.');
+      }
+      if (['closed', 'cancelled'].includes(p.status)) {
+        throw new Error('Closed or cancelled projects cannot be edited.');
+      }
+      const start = patch.startDate ?? p.startDate;
+      const end = patch.endDate ?? p.endDate;
+      if (start && end && start > end) {
+        throw new Error('Expected completion date must be on or after the start date.');
+      }
+      Object.assign(p, patch);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'DONOR_PROJECT_UPDATED',
+        entityType: 'DonorProject',
+        entityId: p.id,
+        summary: `Updated project ${p.code}: ${p.title}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async submitProjectForApproval(projectId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/submit`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      if (p.status !== 'draft') throw new Error('Only draft projects can be submitted for approval.');
+      p.status = 'pending_approval';
+      p.approvalComment = undefined;
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['SPDO', 'PRESIDENT'],
+        title: 'Donor Project Awaiting Approval',
+        message: `${actor.name} submitted ${p.code} (${p.title}) for institutional approval.`,
+        type: 'action_required',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/planning/donor/projects',
+      });
+    });
+  },
+
+  async approveDonorProject(projectId: string, decision: 'APPROVED' | 'RETURNED' | 'CANCELLED', comment?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/approve`, { decision, comment });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['SPDO', 'PRESIDENT'].includes(actor.role)) {
+      throw new Error('Only SPDO or the University President may approve or reject donor projects.');
+    }
+    if ((decision === 'RETURNED' || decision === 'CANCELLED') && (comment || '').trim().length < 5) {
+      throw new Error('A comment of at least 5 characters is required.');
+    }
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      if (p.status !== 'pending_approval') throw new Error('Only pending projects can be approved or returned.');
+      if (decision === 'APPROVED') {
+        p.status = 'approved';
+        p.approvedBy = actor.name;
+        p.approvedAt = new Date().toISOString().slice(0, 10);
+        p.approvalComment = comment?.trim() || 'Approved for implementation.';
+      } else if (decision === 'RETURNED') {
+        p.status = 'draft';
+        p.approvalComment = comment?.trim();
+      } else {
+        p.status = 'cancelled';
+        p.approvalComment = comment?.trim();
+      }
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: `DONOR_PROJECT_${decision}`,
+        entityType: 'DonorProject',
+        entityId: p.id,
+        summary: `Set donor project ${p.code} to ${p.status}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['DONOR_COORDINATOR'],
+        title: decision === 'APPROVED' ? 'Donor Project Approved' : 'Donor Project Returned',
+        message: `${p.code} was ${decision.toLowerCase()}${comment ? `: ${comment}` : ''}.`,
+        type: decision === 'APPROVED' ? 'success' : 'action_required',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/donor/projects',
+      });
+    });
+  },
+
+  async activateDonorProject(projectId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/activate`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      if (p.status !== 'approved') throw new Error('Only approved projects can be activated.');
+      p.status = 'active';
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'DONOR_PROJECT_ACTIVATED',
+        entityType: 'DonorProject',
+        entityId: p.id,
+        summary: `Activated project ${p.code}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async updateProjectOperationalStatus(projectId: string, status: DonorProjectStatus, reason?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/projects/${projectId}/status`, {
+        status: status.toUpperCase(),
+        reason,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (
+      actor.role === 'DONOR_COORDINATOR' &&
+      !['active', 'delayed', 'suspended', 'completed'].includes(status)
+    ) {
+      throw new Error('Project approval, closure, and cancellation require institutional authorization.');
+    }
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      p.status = status;
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'DONOR_PROJECT_STATUS_UPDATED',
+        entityType: 'DonorProject',
+        entityId: p.id,
+        summary: `Changed ${p.code} status to ${status}${reason ? ` — ${reason}` : ''}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async requestProjectClosure(projectId: string, notes: string) {
+    if ((notes || '').trim().length < 10) {
+      throw new Error('Closure justification (at least 10 characters) is required.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/request-closure`, { notes });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      p.closureRequestedAt = new Date().toISOString().slice(0, 10);
+      p.closureNotes = notes.trim();
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['SPDO', 'PRESIDENT'],
+        title: 'Project Closure Approval Requested',
+        message: `${actor.name} requested formal closure for ${p.code}.`,
+        type: 'action_required',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/planning/donor/projects',
+      });
+    });
+  },
+
+  async approveProjectClosure(projectId: string, decision: 'CLOSED' | 'RETURNED', comment?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/close`, { decision, comment });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['SPDO', 'PRESIDENT'].includes(actor.role)) {
+      throw new Error('Only SPDO or the University President may close a donor project.');
+    }
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      if (decision === 'CLOSED') {
+        p.status = 'closed';
+        p.closedBy = actor.name;
+        p.closedAt = new Date().toISOString().slice(0, 10);
+      } else {
+        p.closureRequestedAt = undefined;
+        p.approvalComment = comment?.trim();
+      }
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: decision === 'CLOSED' ? 'DONOR_PROJECT_CLOSED' : 'DONOR_PROJECT_CLOSURE_RETURNED',
+        entityType: 'DonorProject',
+        entityId: p.id,
+        summary: `${decision === 'CLOSED' ? 'Closed' : 'Returned closure request for'} ${p.code}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  // ---------------- DONOR WORK PACKAGES, ACTIVITIES, MILESTONES, DELIVERABLES ----------------
+  async createWorkPackage(input: Omit<ProjectWorkPackage, 'id' | 'progressPercent' | 'status'>) {
+    if (input.startDate > input.endDate) throw new Error('End date must be on or after start date.');
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectWorkPackage>(`/api/v1/projects/${input.projectId}/work-packages`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const created: ProjectWorkPackage = {
       ...input,
-      id: nextMockId('exp'),
-      recordedAt: new Date().toISOString().slice(0, 10),
+      id: nextMockId('wp'),
+      code: input.code.trim().toUpperCase(),
+      progressPercent: 0,
+      status: 'active',
     };
     mockDb.update((draft) => {
-      draft.donorExpenditures.unshift(entry);
+      draft.projectWorkPackages.unshift(created);
+    });
+    return created;
+  },
+
+  async createProjectActivity(input: Omit<ProjectActivity, 'id'>) {
+    if (input.startDate > input.dueDate) throw new Error('Due date must be on or after start date.');
+    if (input.status === 'completed') {
+      if ((input.completionNotes || '').trim().length < 5) {
+        throw new Error('Completion notes (at least 5 characters) are required to mark an activity completed.');
+      }
+      if (!input.evidenceIds || input.evidenceIds.length === 0) {
+        throw new Error('Supporting evidence must be attached before claiming activity completion.');
+      }
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectActivity>(`/api/v1/projects/${input.projectId}/activities`, {
+        ...input,
+        status: input.status.toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: ProjectActivity = { ...input, id: nextMockId('pact') };
+    mockDb.update((draft) => {
+      draft.projectActivities.unshift(created);
+      if (created.workPackageId) {
+        const sibs = draft.projectActivities.filter((a) => a.workPackageId === created.workPackageId);
+        const wp = draft.projectWorkPackages.find((w) => w.id === created.workPackageId);
+        if (wp && sibs.length) {
+          wp.progressPercent = Number(
+            (sibs.reduce((s, a) => s + a.progressPercent, 0) / sibs.length).toFixed(1)
+          );
+        }
+      }
+    });
+    return created;
+  },
+
+  async updateProjectActivity(activityId: string, patch: Partial<ProjectActivity>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<ProjectActivity>(`/api/v1/donor-activities/${activityId}`, {
+        ...patch,
+        status: patch.status ? patch.status.toUpperCase() : undefined,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const act = draft.projectActivities.find((a) => a.id === activityId);
+      if (!act) throw new Error('Project activity not found.');
+      const nextStatus = patch.status ?? act.status;
+      const nextNotes = patch.completionNotes ?? act.completionNotes ?? '';
+      const nextEv = patch.evidenceIds ?? act.evidenceIds ?? [];
+      if (nextStatus === 'completed') {
+        if (nextNotes.trim().length < 5) {
+          throw new Error('Completion notes (at least 5 characters) are required before claiming completion.');
+        }
+        if (nextEv.length === 0) {
+          throw new Error('At least one supporting evidence document is required before claiming completion.');
+        }
+      }
+      Object.assign(act, patch);
+      if (nextStatus === 'completed') {
+        act.progressPercent = 100;
+        act.completedAt = act.completedAt || new Date().toISOString().slice(0, 10);
+      }
+      if (act.workPackageId) {
+        const sibs = draft.projectActivities.filter((a) => a.workPackageId === act.workPackageId);
+        const wp = draft.projectWorkPackages.find((w) => w.id === act.workPackageId);
+        if (wp && sibs.length) {
+          wp.progressPercent = Number(
+            (sibs.reduce((s, a) => s + a.progressPercent, 0) / sibs.length).toFixed(1)
+          );
+          if (sibs.every((a) => a.status === 'completed')) wp.status = 'completed';
+        }
+      }
+    });
+  },
+
+  async createProjectMilestone(input: Omit<ProjectMilestone, 'id' | 'status'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectMilestone>(`/api/v1/projects/${input.projectId}/milestones`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const created: ProjectMilestone = { ...input, id: nextMockId('pm'), status: 'pending' };
+    mockDb.update((draft) => {
+      draft.projectMilestones.unshift(created);
       const proj = draft.donorProjects.find((p) => p.id === input.projectId);
       if (proj) {
-        proj.expenditureEtb += input.amountEtb;
+        const ms = draft.projectMilestones.filter((m) => m.projectId === input.projectId);
+        proj.totalMilestones = ms.length;
+        proj.milestonesCompleted = ms.filter((m) => m.status === 'achieved').length;
       }
+    });
+    return created;
+  },
+
+  async updateProjectMilestone(milestoneId: string, patch: Partial<ProjectMilestone>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<ProjectMilestone>(`/api/v1/donor-milestones/${milestoneId}`, {
+        ...patch,
+        status: patch.status ? patch.status.toUpperCase() : undefined,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const m = draft.projectMilestones.find((x) => x.id === milestoneId);
+      if (!m) throw new Error('Milestone not found.');
+      const nextStatus = patch.status ?? m.status;
+      if (nextStatus === 'achieved') {
+        const notes = (patch.achievementNotes ?? m.achievementNotes ?? '').trim();
+        const evId = patch.evidenceId ?? m.evidenceId;
+        if (notes.length < 5 && !evId) {
+          throw new Error('Achievement notes or supporting evidence are required to mark a milestone achieved.');
+        }
+        m.achievedAt = patch.achievedAt || new Date().toISOString().slice(0, 10);
+      }
+      Object.assign(m, patch);
+      const proj = draft.donorProjects.find((p) => p.id === m.projectId);
+      if (proj) {
+        const ms = draft.projectMilestones.filter((x) => x.projectId === m.projectId);
+        proj.totalMilestones = ms.length;
+        proj.milestonesCompleted = ms.filter((x) => x.status === 'achieved').length;
+      }
+    });
+  },
+
+  async createProjectDeliverable(input: Omit<ProjectDeliverable, 'id' | 'submissionStatus'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectDeliverable>(`/api/v1/projects/${input.projectId}/deliverables`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const created: ProjectDeliverable = {
+      ...input,
+      id: nextMockId('pd'),
+      submissionStatus: input.documentId ? 'submitted' : 'pending',
+      submittedAt: input.documentId ? new Date().toISOString().slice(0, 10) : undefined,
+      reviewHistory: [],
+    };
+    mockDb.update((draft) => {
+      draft.projectDeliverables.unshift(created);
+    });
+    return created;
+  },
+
+  async submitProjectDeliverable(deliverableId: string, documentId: string) {
+    if (!documentId.trim()) throw new Error('Attach a deliverable document before submitting.');
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectDeliverable>(`/api/v1/donor-deliverables/${deliverableId}/submit`, {
+        documentId,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const d = draft.projectDeliverables.find((x) => x.id === deliverableId);
+      if (!d) throw new Error('Deliverable not found.');
+      d.documentId = documentId;
+      d.submissionStatus = 'submitted';
+      d.submittedAt = new Date().toISOString().slice(0, 10);
+    });
+  },
+
+  async verifyProjectDeliverable(deliverableId: string, decision: 'VERIFIED' | 'RETURNED', comment?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectDeliverable>(`/api/v1/donor-deliverables/${deliverableId}/verify`, {
+        decision,
+        comment,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['SPDO', 'PRESIDENT', 'AUDITOR', 'DEAN'].includes(actor.role)) {
+      throw new Error('Deliverable verification requires reviewer authorization.');
+    }
+    if (decision === 'RETURNED' && (comment || '').trim().length < 5) {
+      throw new Error('A comment of at least 5 characters is required when returning a deliverable.');
+    }
+    mockDb.update((draft) => {
+      const d = draft.projectDeliverables.find((x) => x.id === deliverableId);
+      if (!d) throw new Error('Deliverable not found.');
+      d.submissionStatus = decision === 'VERIFIED' ? 'verified' : 'returned';
+      d.reviewerComment = comment?.trim() || undefined;
+      d.verifiedBy = actor.name;
+      d.verifiedAt = new Date().toISOString().slice(0, 10);
+      d.reviewHistory = [
+        ...(d.reviewHistory || []),
+        {
+          decision,
+          comment: comment?.trim() || null,
+          reviewerName: actor.name,
+          reviewedAt: new Date().toISOString().slice(0, 10),
+        },
+      ];
+    });
+  },
+
+  // ---------------- DONOR BUDGETS, RECEIPTS, REVISIONS & EXPENDITURES ----------------
+  async recordFundingReceipt(
+    projectId: string,
+    input: { amountNative: number; currency: string; exchangeRateToEtb?: number; notes?: string }
+  ) {
+    if (input.amountNative <= 0) throw new Error('Funding receipt amount must be greater than zero.');
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/funding-receipts`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === projectId);
+      if (!p) throw new Error('Donor project not found.');
+      const rate = Number(input.exchangeRateToEtb ?? p.exchangeRateToEtb ?? 1);
+      const etb = input.currency === 'ETB' ? input.amountNative : input.amountNative * rate;
+      if ((p.fundingReceivedEtb || 0) + etb > p.approvedBudgetEtb * 1.0001) {
+        throw new Error('Funding received cannot exceed approved project budget without an approved budget amendment.');
+      }
+      p.fundingReceivedNative = (p.fundingReceivedNative || 0) + input.amountNative;
+      p.fundingReceivedEtb = (p.fundingReceivedEtb || 0) + etb;
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'PROJECT_FUNDING_RECEIVED',
+        entityType: 'DonorProject',
+        entityId: p.id,
+        summary: `Recorded funding receipt of ${input.amountNative.toLocaleString()} ${input.currency} for ${p.code}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async createBudgetAllocation(
+    input: Omit<ProjectBudgetAllocation, 'id' | 'status' | 'requestedBy'>
+  ) {
+    if (input.allocatedAmount <= 0) throw new Error('Allocated amount must be greater than zero.');
+    if (input.committedAmount < 0 || input.committedAmount > input.allocatedAmount) {
+      throw new Error('Committed amount must be between 0 and allocated amount.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectBudgetAllocation>(
+        `/api/v1/projects/${input.projectId}/allocations`,
+        input
+      );
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    let created!: ProjectBudgetAllocation;
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === input.projectId);
+      if (!p) throw new Error('Project not found.');
+      const existingSum = draft.projectBudgetAllocations
+        .filter((a) => a.projectId === input.projectId && a.status !== 'rejected')
+        .reduce((sum, a) => sum + a.allocatedAmount, 0);
+      const limit = p.approvedBudgetNative || p.approvedBudgetEtb;
+      if (existingSum + input.allocatedAmount > limit + 0.01) {
+        throw new Error(
+          `Allocation exceeds available approved budget (${(limit - existingSum).toLocaleString()} ${p.currency || 'ETB'} remaining).`
+        );
+      }
+      const autoApprove = ['SPDO', 'PRESIDENT'].includes(actor.role);
+      created = {
+        ...input,
+        id: nextMockId('alloc'),
+        status: autoApprove ? 'approved' : 'pending_approval',
+        requestedBy: actor.name,
+        ...(autoApprove ? { approvedBy: actor.name, approvedAt: new Date().toISOString().slice(0, 10) } : {}),
+      };
+      draft.projectBudgetAllocations.unshift(created);
+      if (autoApprove) {
+        const approvedAllocs = draft.projectBudgetAllocations.filter(
+          (a) => a.projectId === input.projectId && a.status === 'approved'
+        );
+        p.allocatedBudgetEtb = approvedAllocs.reduce((s, a) => s + a.allocatedAmount * a.exchangeRateToEtb, 0);
+        p.committedAmountEtb = approvedAllocs.reduce((s, a) => s + a.committedAmount * a.exchangeRateToEtb, 0);
+      }
+    });
+    return created;
+  },
+
+  async approveBudgetAllocation(allocationId: string, decision: 'APPROVED' | 'REJECTED') {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/donor-allocations/${allocationId}/approve`, { decision });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['SPDO', 'PRESIDENT'].includes(actor.role)) {
+      throw new Error('Only authorized institutional authorities may approve budget allocations.');
+    }
+    mockDb.update((draft) => {
+      const alloc = draft.projectBudgetAllocations.find((a) => a.id === allocationId);
+      if (!alloc) throw new Error('Allocation not found.');
+      alloc.status = decision === 'APPROVED' ? 'approved' : 'rejected';
+      alloc.approvedBy = actor.name;
+      alloc.approvedAt = new Date().toISOString().slice(0, 10);
+      const p = draft.donorProjects.find((x) => x.id === alloc.projectId);
+      if (p) {
+        const approvedAllocs = draft.projectBudgetAllocations.filter(
+          (a) => a.projectId === alloc.projectId && a.status === 'approved'
+        );
+        p.allocatedBudgetEtb = approvedAllocs.reduce((s, a) => s + a.allocatedAmount * a.exchangeRateToEtb, 0);
+        p.committedAmountEtb = approvedAllocs.reduce((s, a) => s + a.committedAmount * a.exchangeRateToEtb, 0);
+      }
+    });
+  },
+
+  async requestBudgetRevision(
+    input: Omit<ProjectBudgetRevision, 'id' | 'status' | 'requestedBy' | 'createdAt'>
+  ) {
+    if (input.amount <= 0) throw new Error('Revision amount must be greater than zero.');
+    if ((input.reason || '').trim().length < 10) {
+      throw new Error('Provide a detailed justification (at least 10 characters) for this budget revision.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectBudgetRevision>(
+        `/api/v1/projects/${input.projectId}/revisions`,
+        {
+          revisionType: input.revisionType.toUpperCase(),
+          fromCategory: input.fromCategory,
+          toCategory: input.toCategory,
+          amount: input.amount,
+          currency: input.currency,
+          reason: input.reason,
+        }
+      );
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    const created: ProjectBudgetRevision = {
+      ...input,
+      id: nextMockId('rev'),
+      status: 'pending_approval',
+      requestedBy: actor.name,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    mockDb.update((draft) => {
+      draft.projectBudgetRevisions.unshift(created);
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['SPDO', 'PRESIDENT'],
+        title: 'Budget Revision Pending Approval',
+        message: `${actor.name} requested a ${input.revisionType.replace('_', ' ')} (${input.amount.toLocaleString()} ${input.currency}).`,
+        type: 'action_required',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/planning/donor/budget',
+      });
+    });
+    return created;
+  },
+
+  async reviewBudgetRevision(
+    revisionId: string,
+    decision: 'APPROVED' | 'RETURNED' | 'REJECTED',
+    comment?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/donor-revisions/${revisionId}/review`, {
+        decision,
+        comment,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['SPDO', 'PRESIDENT'].includes(actor.role)) {
+      throw new Error('Only authorized institutional authorities may approve budget revisions.');
+    }
+    if (decision !== 'APPROVED' && (comment || '').trim().length < 5) {
+      throw new Error('A review comment of at least 5 characters is required.');
+    }
+    mockDb.update((draft) => {
+      const rev = draft.projectBudgetRevisions.find((r) => r.id === revisionId);
+      if (!rev) throw new Error('Budget revision not found.');
+      rev.status = decision.toLowerCase() as ProjectBudgetRevision['status'];
+      rev.reviewedBy = actor.name;
+      rev.reviewedAt = new Date().toISOString().slice(0, 10);
+      rev.reviewComment = comment?.trim();
+      if (decision === 'APPROVED') {
+        const p = draft.donorProjects.find((x) => x.id === rev.projectId);
+        if (p && rev.revisionType === 'budget_amendment') {
+          const deltaEtb = rev.amount * (p.exchangeRateToEtb || 1);
+          p.approvedBudgetNative = (p.approvedBudgetNative || 0) + rev.amount;
+          p.approvedBudgetEtb += deltaEtb;
+        } else if (p && rev.revisionType === 'reallocation' && rev.fromCategory && rev.toCategory) {
+          const fromAlloc = draft.projectBudgetAllocations.find(
+            (a) => a.projectId === rev.projectId && a.category === rev.fromCategory && a.status === 'approved'
+          );
+          if (fromAlloc && fromAlloc.allocatedAmount >= rev.amount) {
+            fromAlloc.allocatedAmount -= rev.amount;
+            const toAlloc = draft.projectBudgetAllocations.find(
+              (a) => a.projectId === rev.projectId && a.category === rev.toCategory && a.status === 'approved'
+            );
+            if (toAlloc) {
+              toAlloc.allocatedAmount += rev.amount;
+            } else {
+              draft.projectBudgetAllocations.unshift({
+                id: nextMockId('alloc'),
+                projectId: rev.projectId,
+                category: rev.toCategory,
+                allocatedAmount: rev.amount,
+                committedAmount: 0,
+                currency: rev.currency,
+                exchangeRateToEtb: p.exchangeRateToEtb || 1,
+                status: 'approved',
+                requestedBy: rev.requestedBy,
+                approvedBy: actor.name,
+                approvedAt: new Date().toISOString().slice(0, 10),
+              });
+            }
+          }
+        }
+      }
+    });
+  },
+
+  async recordDonorExpenditure(input: Omit<DonorExpenditure, 'id' | 'recordedAt'>) {
+    const ref = (input.referenceNumber || `VCH-${Date.now().toString().slice(-6)}`).trim().toUpperCase();
+    const txDate = input.transactionDate || new Date().toISOString().slice(0, 10);
+    const currency = (input.currency || 'ETB').trim().toUpperCase();
+    const rate = Number(input.exchangeRate || 1);
+    const origAmount = Number(input.originalAmount ?? input.amountEtb);
+    if (!Number.isFinite(origAmount) || origAmount <= 0) {
+      throw new Error('Expenditure amount must be greater than zero.');
+    }
+    if (!Number.isFinite(rate) || rate <= 0) {
+      throw new Error('Exchange rate must be greater than zero.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<DonorExpenditure>(`/api/v1/projects/${input.projectId}/expenditures`, {
+        allocationId: input.allocationId,
+        activityId: input.activityId,
+        periodLabel: input.periodLabel,
+        category: input.category,
+        transactionDate: txDate,
+        referenceNumber: ref,
+        currency,
+        originalAmount: origAmount,
+        exchangeRate: rate,
+        amountEtb: input.amountEtb,
+        description: input.description,
+        documentId: input.documentId,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    let entry!: DonorExpenditure;
+    mockDb.update((draft) => {
+      const p = draft.donorProjects.find((x) => x.id === input.projectId);
+      if (!p) throw new Error('Donor project not found.');
+      if (['draft', 'pending_approval', 'closed', 'cancelled'].includes(p.status)) {
+        throw new Error(`Cannot record expenditure while project is in ${p.status} status.`);
+      }
+      if (
+        draft.donorExpenditures.some(
+          (e) =>
+            e.projectId === input.projectId &&
+            (e.referenceNumber || '').trim().toUpperCase() === ref
+        )
+      ) {
+        throw new Error(`Duplicate financial transaction blocked: reference "${ref}" already exists for this project.`);
+      }
+      if (currency !== (p.currency || 'ETB') && rate === 1) {
+        throw new Error(`Provide an explicit exchange rate for ${currency} transactions on a ${p.currency || 'ETB'} project.`);
+      }
+      entry = {
+        ...input,
+        id: nextMockId('exp'),
+        referenceNumber: ref,
+        transactionDate: txDate,
+        currency,
+        originalAmount: origAmount,
+        exchangeRate: rate,
+        reportingCurrency: p.currency || 'ETB',
+        verificationStatus: 'pending',
+        isAdjustment: false,
+        recordedAt: new Date().toISOString().slice(0, 10),
+      };
+      draft.donorExpenditures.unshift(entry);
+      // Do not treat unverified expense as approved expenditure.
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'EXPENDITURE_RECORDED',
+        entityType: 'ProjectExpenditure',
+        entityId: entry.id,
+        summary: `Recorded pending expenditure ${ref} (${origAmount.toLocaleString()} ${currency}) for ${p.code}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
     });
     return entry;
   },
 
-  async updateProjectPhysicalProgress(projectId: string, physicalActualPercent: number, milestonesCompleted: number) {
+  async verifyDonorExpenditure(
+    expenditureId: string,
+    decision: 'VERIFIED' | 'REJECTED',
+    comment?: string
+  ) {
     if (!ENV.USE_MOCK_API) {
-      const res = await apiClient.patch(`/api/v1/projects/${projectId}/physical`, {
-        physicalActualPercent,
-        milestonesCompleted,
+      const res = await apiClient.post(`/api/v1/donor-expenditures/${expenditureId}/verify`, {
+        decision,
+        comment,
       });
       notifyLiveMutation();
       return res;
     }
+    const actor = currentActorInfo();
+    if (!['AUDITOR', 'SPDO', 'PRESIDENT'].includes(actor.role)) {
+      throw new Error('Only authorized auditors or institutional reviewers may verify expenditures.');
+    }
+    if (decision === 'REJECTED' && (comment || '').trim().length < 5) {
+      throw new Error('A rejection comment (at least 5 characters) is required.');
+    }
+    mockDb.update((draft) => {
+      const exp = draft.donorExpenditures.find((e) => e.id === expenditureId);
+      if (!exp) throw new Error('Expenditure record not found.');
+      if (exp.recordedBy === actor.name) {
+        throw new Error('You cannot verify an expenditure you recorded yourself.');
+      }
+      exp.verificationStatus = decision === 'VERIFIED' ? 'verified' : 'rejected';
+      exp.verifiedBy = actor.name;
+      exp.verifiedAt = new Date().toISOString().slice(0, 10);
+      exp.verificationComment = comment?.trim();
+      const proj = draft.donorProjects.find((p) => p.id === exp.projectId);
+      if (proj) {
+        proj.expenditureEtb = draft.donorExpenditures
+          .filter((e) => e.projectId === proj.id && e.verificationStatus === 'verified')
+          .reduce((sum, e) => sum + e.amountEtb, 0);
+      }
+    });
+  },
+
+  async adjustDonorExpenditure(
+    expenditureId: string,
+    input: { amountDeltaEtb: number; referenceNumber: string; transactionDate: string; reason: string; documentId?: string }
+  ) {
+    if ((input.reason || '').trim().length < 5) {
+      throw new Error('Adjustment reason (at least 5 characters) is required.');
+    }
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/donor-expenditures/${expenditureId}/adjust`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const orig = draft.donorExpenditures.find((e) => e.id === expenditureId);
+      if (!orig) throw new Error('Original expenditure not found.');
+      const ref = input.referenceNumber.trim().toUpperCase();
+      if (draft.donorExpenditures.some((e) => e.projectId === orig.projectId && (e.referenceNumber || '').toUpperCase() === ref)) {
+        throw new Error(`Reference "${ref}" already exists for this project.`);
+      }
+      draft.donorExpenditures.unshift({
+        id: nextMockId('exp'),
+        projectId: orig.projectId,
+        allocationId: orig.allocationId,
+        activityId: orig.activityId,
+        periodLabel: orig.periodLabel,
+        category: orig.category,
+        transactionDate: input.transactionDate,
+        referenceNumber: ref,
+        currency: orig.currency,
+        originalAmount: input.amountDeltaEtb,
+        exchangeRate: orig.exchangeRate,
+        reportingCurrency: orig.reportingCurrency,
+        amountEtb: input.amountDeltaEtb,
+        description: `Adjustment for ${orig.referenceNumber || orig.id}: ${input.reason.trim()}`,
+        documentId: input.documentId,
+        verificationStatus: 'pending',
+        isAdjustment: true,
+        adjustsExpenditureId: orig.id,
+        recordedBy: actor.name,
+        recordedAt: new Date().toISOString().slice(0, 10),
+      });
+    });
+  },
+
+  // ---------------- DONOR INDICATORS & PHYSICAL PERFORMANCE ----------------
+  async createProjectIndicator(input: Omit<ProjectIndicator, 'id' | 'currentValue' | 'achievementPercent' | 'approvalStatus'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<ProjectIndicator>(`/api/v1/projects/${input.projectId}/indicators`, {
+        ...input,
+        measurementMethod: input.measurementMethod.toUpperCase(),
+        direction: input.direction.toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    const autoApprove = ['SPDO', 'PRESIDENT'].includes(actor.role);
+    let created!: ProjectIndicator;
+    mockDb.update((draft) => {
+      const code = input.code.trim().toUpperCase();
+      if (draft.projectIndicators.some((i) => i.projectId === input.projectId && i.code.toUpperCase() === code)) {
+        throw new Error(`Indicator code ${code} already exists in this project.`);
+      }
+      created = {
+        ...input,
+        id: nextMockId('pind'),
+        code,
+        currentValue: input.baselineValue,
+        achievementPercent: 0,
+        approvalStatus: autoApprove ? 'approved' : 'draft',
+        ...(autoApprove ? { approvedBy: actor.name } : {}),
+      };
+      draft.projectIndicators.unshift(created);
+    });
+    return created;
+  },
+
+  async approveProjectIndicator(indicatorId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/donor-indicators/${indicatorId}/approve`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['SPDO', 'PRESIDENT'].includes(actor.role)) {
+      throw new Error('Only authorized institutional authorities may approve project target baselines.');
+    }
+    mockDb.update((draft) => {
+      const ind = draft.projectIndicators.find((i) => i.id === indicatorId);
+      if (!ind) throw new Error('Indicator not found.');
+      ind.approvalStatus = 'approved';
+      ind.approvedBy = actor.name;
+    });
+  },
+
+  async updateProjectPhysicalProgress(
+    projectId: string,
+    physicalActualPercent: number,
+    milestonesCompleted: number,
+    extras?: {
+      indicatorId?: string;
+      workPackageId?: string;
+      achievementDate?: string;
+      quantityAchieved?: number;
+      measurementUnit?: string;
+      deliverablesSummary?: string;
+      explanation?: string;
+      documentId?: string;
+    }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/projects/${projectId}/accomplishments`, {
+        indicatorId: extras?.indicatorId,
+        workPackageId: extras?.workPackageId,
+        achievementDate: extras?.achievementDate,
+        quantityAchieved: extras?.quantityAchieved,
+        measurementUnit: extras?.measurementUnit,
+        physicalActualPercent,
+        milestonesCompleted,
+        deliverablesSummary: extras?.deliverablesSummary || 'Milestone update',
+        explanation: extras?.explanation,
+        documentId: extras?.documentId,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
     mockDb.update((draft) => {
       const proj = draft.donorProjects.find((p) => p.id === projectId);
-      if (proj) {
-        proj.physicalActualPercent = physicalActualPercent;
-        proj.milestonesCompleted = milestonesCompleted;
+      if (!proj) throw new Error('Project not found.');
+      let computedPct = physicalActualPercent;
+      if (extras?.indicatorId && extras.quantityAchieved !== undefined) {
+        const ind = draft.projectIndicators.find((i) => i.id === extras.indicatorId);
+        if (ind) {
+          const actual = extras.quantityAchieved;
+          if (ind.measurementMethod === 'binary') {
+            computedPct = actual >= 1 ? 100 : 0;
+          } else if (ind.direction === 'lower_is_better') {
+            if (actual <= ind.targetValue) computedPct = 100;
+            else if (ind.baselineValue > ind.targetValue) {
+              computedPct = Math.max(0, ((ind.baselineValue - actual) / (ind.baselineValue - ind.targetValue)) * 100);
+            } else {
+              computedPct = ind.targetValue ? Math.max(0, (ind.targetValue / actual) * 100) : 0;
+            }
+          } else {
+            computedPct = ind.targetValue ? (actual / ind.targetValue) * 100 : actual > 0 ? 100 : 0;
+          }
+          computedPct = Number(Math.max(0, Math.min(200, computedPct)).toFixed(2));
+          ind.currentValue = actual;
+          ind.achievementPercent = computedPct;
+        }
       }
+      proj.physicalActualPercent = Math.min(100, Math.max(0, Number(physicalActualPercent)));
+      proj.milestonesCompleted = Math.min(proj.totalMilestones, Math.max(0, milestonesCompleted));
+      draft.projectPhysicalAccomplishments.unshift({
+        id: nextMockId('pacc'),
+        projectId,
+        indicatorId: extras?.indicatorId,
+        workPackageId: extras?.workPackageId,
+        achievementDate: extras?.achievementDate || new Date().toISOString().slice(0, 10),
+        quantityAchieved: extras?.quantityAchieved,
+        measurementUnit: extras?.measurementUnit,
+        physicalActualPercent: computedPct,
+        milestonesCompleted: proj.milestonesCompleted,
+        deliverablesSummary: extras?.deliverablesSummary || 'Milestone update',
+        explanation: extras?.explanation,
+        documentId: extras?.documentId,
+        verificationStatus: 'pending',
+        recordedBy: actor.name,
+        recordedAt: new Date().toISOString().slice(0, 10),
+      });
+    });
+  },
+
+  async verifyPhysicalAccomplishment(
+    accomplishmentId: string,
+    decision: 'VERIFIED' | 'REJECTED',
+    comment?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/donor-accomplishments/${accomplishmentId}/verify`, {
+        decision,
+        comment,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!['AUDITOR', 'SPDO', 'PRESIDENT', 'DEAN'].includes(actor.role)) {
+      throw new Error('Only authorized reviewers may verify physical accomplishments.');
+    }
+    mockDb.update((draft) => {
+      const acc = draft.projectPhysicalAccomplishments.find((a) => a.id === accomplishmentId);
+      if (!acc) throw new Error('Physical accomplishment record not found.');
+      acc.verificationStatus = decision === 'VERIFIED' ? 'verified' : 'rejected';
+      acc.verifiedBy = actor.name;
+      acc.verifiedAt = new Date().toISOString().slice(0, 10);
+      acc.reviewComment = comment?.trim();
     });
   },
 

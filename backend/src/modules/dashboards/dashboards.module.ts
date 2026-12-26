@@ -1,4 +1,4 @@
-import { Controller, Get, Injectable } from '@nestjs/common';
+import { Controller, Get, Injectable, Optional } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -44,7 +44,15 @@ import {
   IntegrationSourceEntity,
   IntegrationSyncLogEntity,
   NotificationEntity,
+  ProjectActivityEntity,
+  ProjectBudgetAllocationEntity,
+  ProjectBudgetRevisionEntity,
+  ProjectDeliverableEntity,
   ProjectExpenditureEntity,
+  ProjectIndicatorEntity,
+  ProjectMilestoneEntity,
+  ProjectPhysicalAccomplishmentEntity,
+  ProjectWorkPackageEntity,
   SuggestionEntity,
   SurveyEntity,
   SurveyQuestionEntity,
@@ -83,7 +91,15 @@ export class DashboardsService {
     @InjectRepository(SurveyResponseEntity) private readonly surveyRespRepo: Repository<SurveyResponseEntity>,
     @InjectRepository(SuggestionEntity) private readonly sugRepo: Repository<SuggestionEntity>,
     @InjectRepository(AnnouncementEntity) private readonly annRepo: Repository<AnnouncementEntity>,
-    @InjectRepository(NotificationEntity) private readonly notifRepo: Repository<NotificationEntity>
+    @InjectRepository(NotificationEntity) private readonly notifRepo: Repository<NotificationEntity>,
+    @Optional() @InjectRepository(ProjectWorkPackageEntity) private readonly wpRepo?: Repository<ProjectWorkPackageEntity>,
+    @Optional() @InjectRepository(ProjectActivityEntity) private readonly pActRepo?: Repository<ProjectActivityEntity>,
+    @Optional() @InjectRepository(ProjectMilestoneEntity) private readonly milestoneRepo?: Repository<ProjectMilestoneEntity>,
+    @Optional() @InjectRepository(ProjectDeliverableEntity) private readonly deliverableRepo?: Repository<ProjectDeliverableEntity>,
+    @Optional() @InjectRepository(ProjectBudgetAllocationEntity) private readonly allocRepo?: Repository<ProjectBudgetAllocationEntity>,
+    @Optional() @InjectRepository(ProjectBudgetRevisionEntity) private readonly revRepo?: Repository<ProjectBudgetRevisionEntity>,
+    @Optional() @InjectRepository(ProjectIndicatorEntity) private readonly indRepo?: Repository<ProjectIndicatorEntity>,
+    @Optional() @InjectRepository(ProjectPhysicalAccomplishmentEntity) private readonly physRepo?: Repository<ProjectPhysicalAccomplishmentEntity>
   ) {}
 
   async getAdminDashboard() {
@@ -695,15 +711,21 @@ export class DashboardsService {
     };
   }
 
-  async getDonorDashboard() {
-    const [donors, projects] = await Promise.all([this.donorRepo.count(), this.projRepo.find()]);
+  async getDonorDashboard(user?: AuthenticatedUser) {
+    const [allDonors, allProjects] = await Promise.all([this.donorRepo.find(), this.projRepo.find()]);
+    const isCoord = Boolean(user?.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR));
+    const projects = isCoord && user ? allProjects.filter((p) => p.coordinatorId === user.userId) : allProjects;
+    const donorIds = new Set(projects.map((p) => p.donorId));
+    const donors = isCoord && user
+      ? allDonors.filter((d) => donorIds.has(d.id) || d.createdById === user.userId)
+      : allDonors;
     const approvedBudget = projects.reduce((a, p) => a + Number(p.approvedBudgetEtb), 0);
     const expenditure = projects.reduce((a, p) => a + Number(p.expenditureEtb), 0);
     const avgPhysical = projects.length
       ? Number((projects.reduce((a, p) => a + Number(p.physicalActualPercent), 0) / projects.length).toFixed(1))
       : 0;
     return {
-      totalDonors: donors,
+      totalDonors: donors.length,
       totalProjects: projects.length,
       approvedBudget,
       expenditure,
@@ -747,67 +769,91 @@ export class DashboardsService {
 
   async getBootstrapSnapshot(user: AuthenticatedUser) {
     const isStudent = user.roles.includes(CoreActorRole.STUDENT);
+    const isDonorCoord = user.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR);
+    const skipNonDonor = isStudent || isDonorCoord;
+
+    // Fetch in moderate batches to avoid saturating TiDB Serverless TLS connection limits on cold starts.
+    const [orgUnits, reportingCycles, strategicPlans, pillars, objectives, kpis, users, userRoles] =
+      await Promise.all([
+        this.orgRepo.find({ order: { type: 'ASC', name: 'ASC' } }),
+        this.rpRepo.find({ order: { startDate: 'DESC' } }),
+        isStudent
+          ? this.planRepo.find({ where: { status: StrategicPlanStatus.PUBLISHED }, order: { startYear: 'DESC' } })
+          : this.planRepo.find({ order: { createdAt: 'DESC' } }),
+        this.pillarRepo.find(),
+        this.objRepo.find(),
+        this.kpiRepo.find({ order: { code: 'ASC' } }),
+        this.userRepo.find(),
+        this.userRoleRepo.find({ relations: ['role'] }),
+      ]);
+
     const [
-      orgUnits,
-      reportingCycles,
-      strategicPlans,
-      pillars,
-      objectives,
       actionPlans,
       activities,
-      kpis,
       kpiMeasurements,
       reports,
       documents,
-      donors,
-      donorProjects,
-      donorExpenditures,
       auditFindings,
       correctiveActions,
       decisions,
       integrations,
       integrationLogs,
-      surveys,
-      surveyQuestions,
-      surveyResponses,
-      suggestions,
-      announcements,
-      notifications,
-      users,
     ] = await Promise.all([
-      this.orgRepo.find({ order: { type: 'ASC', name: 'ASC' } }),
-      this.rpRepo.find({ order: { startDate: 'DESC' } }),
-      isStudent
-        ? this.planRepo.find({ where: { status: StrategicPlanStatus.PUBLISHED }, order: { startYear: 'DESC' } })
-        : this.planRepo.find({ order: { createdAt: 'DESC' } }),
-      this.pillarRepo.find(),
-      this.objRepo.find(),
-      isStudent ? Promise.resolve([]) : this.apRepo.find({ order: { createdAt: 'DESC' } }),
-      isStudent ? Promise.resolve([]) : this.actRepo.find(),
-      this.kpiRepo.find({ order: { code: 'ASC' } }),
-      isStudent ? Promise.resolve([]) : this.measRepo.find({ order: { recordedAt: 'DESC' }, take: 200 }),
+      skipNonDonor ? Promise.resolve([]) : this.apRepo.find({ order: { createdAt: 'DESC' } }),
+      skipNonDonor ? Promise.resolve([]) : this.actRepo.find(),
+      skipNonDonor ? Promise.resolve([]) : this.measRepo.find({ order: { recordedAt: 'DESC' }, take: 200 }),
       isStudent ? Promise.resolve([]) : this.reportRepo.find({ order: { createdAt: 'DESC' } }),
       isStudent ? Promise.resolve([]) : this.docRepo.find({ order: { uploadedAt: 'DESC' } }),
+      isStudent ? Promise.resolve([]) : this.findingRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent ? Promise.resolve([]) : this.caRepo.find({ order: { createdAt: 'DESC' } }),
+      skipNonDonor ? Promise.resolve([]) : this.decRepo.find({ order: { createdAt: 'DESC' } }),
+      skipNonDonor ? Promise.resolve([]) : this.intRepo.find(),
+      skipNonDonor ? Promise.resolve([]) : this.intLogRepo.find({ order: { createdAt: 'DESC' }, take: 100 }),
+    ]);
+
+    const [
+      donors,
+      donorProjects,
+      donorExpenditures,
+      workPackages,
+      projectActivities,
+      projectMilestones,
+      projectDeliverables,
+      projectBudgetAllocations,
+      projectBudgetRevisions,
+      projectIndicators,
+      projectPhysicalAccomplishments,
+    ] = await Promise.all([
       isStudent ? Promise.resolve([]) : this.donorRepo.find({ order: { createdAt: 'DESC' } }),
       isStudent ? Promise.resolve([]) : this.projRepo.find({ order: { createdAt: 'DESC' } }),
       isStudent ? Promise.resolve([]) : this.expRepo.find({ order: { recordedAt: 'DESC' } }),
-      isStudent ? Promise.resolve([]) : this.findingRepo.find({ order: { createdAt: 'DESC' } }),
-      isStudent ? Promise.resolve([]) : this.caRepo.find({ order: { createdAt: 'DESC' } }),
-      isStudent ? Promise.resolve([]) : this.decRepo.find({ order: { createdAt: 'DESC' } }),
-      isStudent ? Promise.resolve([]) : this.intRepo.find(),
-      isStudent ? Promise.resolve([]) : this.intLogRepo.find({ order: { createdAt: 'DESC' }, take: 100 }),
-      this.surveyRepo.find({ order: { createdAt: 'DESC' } }),
-      this.surveyQRepo.find(),
-      this.surveyRespRepo.find(),
-      this.sugRepo.find({ order: { submittedAt: 'DESC' } }),
-      this.annRepo.find({ order: { publishedAt: 'DESC' } }),
-      this.notifRepo.find({ where: user.roles.map((r) => ({ targetRole: r })), order: { createdAt: 'DESC' } }),
-      this.userRepo.find(),
+      isStudent || !this.wpRepo ? Promise.resolve([]) : this.wpRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.pActRepo ? Promise.resolve([]) : this.pActRepo.find({ order: { dueDate: 'ASC' } }),
+      isStudent || !this.milestoneRepo ? Promise.resolve([]) : this.milestoneRepo.find({ order: { dueDate: 'ASC' } }),
+      isStudent || !this.deliverableRepo ? Promise.resolve([]) : this.deliverableRepo.find({ order: { dueDate: 'ASC' } }),
+      isStudent || !this.allocRepo ? Promise.resolve([]) : this.allocRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.revRepo ? Promise.resolve([]) : this.revRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.indRepo ? Promise.resolve([]) : this.indRepo.find({ order: { code: 'ASC' } }),
+      isStudent || !this.physRepo ? Promise.resolve([]) : this.physRepo.find({ order: { recordedAt: 'DESC' } }),
     ]);
+
+    const [surveys, surveyQuestions, surveyResponses, suggestions, announcements, notifications] =
+      await Promise.all([
+        isDonorCoord ? Promise.resolve([]) : this.surveyRepo.find({ order: { createdAt: 'DESC' } }),
+        isDonorCoord ? Promise.resolve([]) : this.surveyQRepo.find(),
+        isDonorCoord ? Promise.resolve([]) : this.surveyRespRepo.find(),
+        isDonorCoord ? Promise.resolve([]) : this.sugRepo.find({ order: { submittedAt: 'DESC' } }),
+        this.annRepo.find({ order: { publishedAt: 'DESC' } }),
+        this.notifRepo.find({ where: user.roles.map((r) => ({ targetRole: r })), order: { createdAt: 'DESC' } }),
+      ]);
+
+    const sanitizeDocs = (list: typeof documents) =>
+      list.map(({ storagePath: _storagePath, ...rest }) => rest);
 
     // Organizational access control: College Deans / Directorate Heads only
     // receive records that belong to their own unit or authorised subordinate
-    // units; Department Heads only receive their own unit's records.
+    // units; Department Heads only receive their own unit's records;
+    // Donor Project Coordinators only receive their assigned projects & donors.
     const isDean = user.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD);
     const isDeptHead = user.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON);
     const allowedUnitIds: Set<string> | null = isDean
@@ -816,7 +862,6 @@ export class DashboardsService {
         ? new Set(user.orgUnitId ? [user.orgUnitId] : [])
         : null;
 
-    const userRoles = await this.userRoleRepo.find({ relations: ['role'] });
     const roleByUserId = new Map(userRoles.map((ur) => [ur.userId, ur.role?.name || 'STUDENT']));
     const orgUnitNameById = new Map(orgUnits.map((u) => [u.id, u.name]));
     const serializeUser = (u: (typeof users)[number]) => ({
@@ -835,10 +880,65 @@ export class DashboardsService {
       createdAt: u.createdAt,
     });
 
+    if (isDonorCoord) {
+      const myProjects = donorProjects.filter((p) => p.coordinatorId === user.userId);
+      const myProjectIds = new Set(myProjects.map((p) => p.id));
+      const myDonorIds = new Set(myProjects.map((p) => p.donorId));
+      const myDonors = donors.filter((d) => myDonorIds.has(d.id) || d.createdById === user.userId);
+      const allAllowedDonorIds = new Set(myDonors.map((d) => d.id));
+      const myDocs = documents.filter(
+        (d) =>
+          (d.projectId && myProjectIds.has(d.projectId)) ||
+          (d.donorId && allAllowedDonorIds.has(d.donorId)) ||
+          d.uploadedById === user.userId
+      );
+      return {
+        users: users.map(serializeUser),
+        orgUnits,
+        reportingCycles,
+        strategicPlans,
+        pillars,
+        objectives,
+        actionPlans: [],
+        activities: [],
+        kpis,
+        kpiMeasurements: [],
+        reports: reports.filter((r) => Boolean(r.projectId) && myProjectIds.has(r.projectId as string)),
+        evidence: sanitizeDocs(myDocs),
+        donors: myDonors,
+        donorProjects: myProjects,
+        donorExpenditures: donorExpenditures.filter((e) => myProjectIds.has(e.projectId)),
+        projectWorkPackages: workPackages.filter((w) => myProjectIds.has(w.projectId)),
+        projectActivities: projectActivities.filter((a) => myProjectIds.has(a.projectId)),
+        projectMilestones: projectMilestones.filter((m) => myProjectIds.has(m.projectId)),
+        projectDeliverables: projectDeliverables.filter((d) => myProjectIds.has(d.projectId)),
+        projectBudgetAllocations: projectBudgetAllocations.filter((a) => myProjectIds.has(a.projectId)),
+        projectBudgetRevisions: projectBudgetRevisions.filter((r) => myProjectIds.has(r.projectId)),
+        projectIndicators: projectIndicators.filter((i) => myProjectIds.has(i.projectId)),
+        projectPhysicalAccomplishments: projectPhysicalAccomplishments.filter((a) => myProjectIds.has(a.projectId)),
+        auditFindings: auditFindings.filter((f) => f.orgUnitId === user.orgUnitId),
+        correctiveActions: correctiveActions.filter((c) => c.orgUnitId === user.orgUnitId),
+        decisions: [],
+        integrations: [],
+        integrationLogs: [],
+        surveys: [],
+        surveyQuestions: [],
+        mySurveyResponseIds: [],
+        surveyResponseCounts: {},
+        suggestions: [],
+        announcements: filterAnnouncementsForUser(announcements, user),
+        notifications,
+        userNamesById: Object.fromEntries(users.map((u) => [u.id, u.fullName])),
+      };
+    }
+
     if (allowedUnitIds) {
       const scope: Set<string> = allowedUnitIds;
       const scopedOrgUnits = orgUnits.filter((u) => scope.has(u.id));
       const scopedUsers = users.filter((u) => Boolean(u.orgUnitId) && scope.has(u.orgUnitId as string));
+      const scopedProjects = donorProjects.filter((p) => scope.has(p.orgUnitId));
+      const scopedProjectIds = new Set(scopedProjects.map((p) => p.id));
+      const scopedDonorIds = new Set(scopedProjects.map((p) => p.donorId));
       return {
         users: scopedUsers.map(serializeUser),
         orgUnits: scopedOrgUnits,
@@ -853,10 +953,18 @@ export class DashboardsService {
           kpis.some((k) => k.id === m.kpiId && scope.has(k.orgUnitId)),
         ),
         reports: reports.filter((r) => scope.has(r.orgUnitId)),
-        evidence: documents.filter((d) => scope.has(d.orgUnitId)),
-        donors: isDeptHead ? [] : donors,
-        donorProjects: isDeptHead ? [] : donorProjects,
-        donorExpenditures: isDeptHead ? [] : donorExpenditures,
+        evidence: sanitizeDocs(documents.filter((d) => scope.has(d.orgUnitId) && !d.isConfidential)),
+        donors: isDeptHead ? [] : donors.filter((d) => scopedDonorIds.has(d.id)),
+        donorProjects: isDeptHead ? [] : scopedProjects,
+        donorExpenditures: isDeptHead ? [] : donorExpenditures.filter((e) => scopedProjectIds.has(e.projectId)),
+        projectWorkPackages: workPackages.filter((w) => scopedProjectIds.has(w.projectId)),
+        projectActivities: projectActivities.filter((a) => scope.has(a.orgUnitId) || scopedProjectIds.has(a.projectId)),
+        projectMilestones: isDeptHead ? [] : projectMilestones.filter((m) => scopedProjectIds.has(m.projectId)),
+        projectDeliverables: isDeptHead ? [] : projectDeliverables.filter((d) => scopedProjectIds.has(d.projectId)),
+        projectBudgetAllocations: isDeptHead ? [] : projectBudgetAllocations.filter((a) => scopedProjectIds.has(a.projectId)),
+        projectBudgetRevisions: isDeptHead ? [] : projectBudgetRevisions.filter((r) => scopedProjectIds.has(r.projectId)),
+        projectIndicators: isDeptHead ? [] : projectIndicators.filter((i) => scopedProjectIds.has(i.projectId)),
+        projectPhysicalAccomplishments: isDeptHead ? [] : projectPhysicalAccomplishments.filter((a) => scopedProjectIds.has(a.projectId)),
         auditFindings: isDeptHead ? [] : auditFindings,
         correctiveActions: isDeptHead ? [] : correctiveActions,
         decisions: isDeptHead ? [] : decisions,
@@ -888,10 +996,18 @@ export class DashboardsService {
       kpis,
       kpiMeasurements,
       reports,
-      evidence: documents,
+      evidence: sanitizeDocs(documents),
       donors,
       donorProjects,
       donorExpenditures,
+      projectWorkPackages: workPackages,
+      projectActivities,
+      projectMilestones,
+      projectDeliverables,
+      projectBudgetAllocations,
+      projectBudgetRevisions,
+      projectIndicators,
+      projectPhysicalAccomplishments,
       auditFindings,
       correctiveActions,
       decisions,
@@ -961,8 +1077,8 @@ export class DashboardsController {
 
   @Get('donor')
   @Roles(CoreActorRole.DONOR_PROJECT_COORDINATOR)
-  donor() {
-    return this.service.getDonorDashboard();
+  donor(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.getDonorDashboard(user);
   }
 
   @Get('auditor')

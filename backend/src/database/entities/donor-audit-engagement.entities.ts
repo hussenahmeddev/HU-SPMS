@@ -27,6 +27,9 @@ export class DonorEntity {
   @Column({ type: 'varchar', length: 180 })
   name: string;
 
+  @Column({ type: 'varchar', length: 80, default: 'Multilateral' })
+  category: string;
+
   @Column({ type: 'varchar', length: 80 })
   country: string;
 
@@ -36,14 +39,50 @@ export class DonorEntity {
   @Column({ name: 'contact_email', type: 'varchar', length: 160 })
   contactEmail: string;
 
+  @Column({ type: 'varchar', length: 50, nullable: true })
+  phone: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  address: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  website: string | null;
+
   @Column({ name: 'focus_area', type: 'varchar', length: 220 })
   focusArea: string;
+
+  @Column({ name: 'agreement_reference', type: 'varchar', length: 120, nullable: true })
+  agreementReference: string | null;
+
+  @Column({ name: 'agreement_start_date', type: 'date', nullable: true })
+  agreementStartDate: string | null;
+
+  @Column({ name: 'agreement_end_date', type: 'date', nullable: true })
+  agreementEndDate: string | null;
+
+  @Column({ name: 'reporting_requirements', type: 'text', nullable: true })
+  reportingRequirements: string | null;
+
+  @Column({ name: 'communication_notes', type: 'text', nullable: true })
+  communicationNotes: string | null;
+
+  @Column({ type: 'varchar', length: 10, default: 'ETB' })
+  currency: string;
 
   @Column({ name: 'total_committed_etb', type: 'decimal', precision: 15, scale: 2, default: 0 })
   totalCommittedEtb: number;
 
+  @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
+  status: string;
+
+  @Column({ name: 'created_by_id', type: 'varchar', length: 36, nullable: true })
+  createdById: string | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
 }
 
 @Entity('donor_projects')
@@ -61,6 +100,18 @@ export class DonorProjectEntity {
   @Column({ type: 'text', nullable: true })
   description: string | null;
 
+  @Column({ type: 'text', nullable: true })
+  objectives: string | null;
+
+  @Column({ name: 'expected_outcomes', type: 'text', nullable: true })
+  expectedOutcomes: string | null;
+
+  @Column({ type: 'varchar', length: 180, nullable: true })
+  location: string | null;
+
+  @Column({ name: 'agreement_reference', type: 'varchar', length: 120, nullable: true })
+  agreementReference: string | null;
+
   @Index()
   @Column({ name: 'donor_id', type: 'varchar', length: 36 })
   donorId: string;
@@ -70,20 +121,45 @@ export class DonorProjectEntity {
   orgUnitId: string;
 
   @Index()
+  @Column({ name: 'strategic_objective_id', type: 'varchar', length: 36, nullable: true })
+  strategicObjectiveId: string | null;
+
+  @Index()
   @Column({ name: 'coordinator_id', type: 'varchar', length: 36 })
   coordinatorId: string;
 
-  @Column({ type: 'enum', enum: ProjectStatus, default: ProjectStatus.ACTIVE })
+  @Column({ type: 'enum', enum: ProjectStatus, default: ProjectStatus.DRAFT })
   status: ProjectStatus;
+
+  @Column({ type: 'varchar', length: 10, default: 'ETB' })
+  currency: string;
+
+  @Column({ name: 'exchange_rate_to_etb', type: 'decimal', precision: 12, scale: 4, default: 1 })
+  exchangeRateToEtb: number;
+
+  @Column({ name: 'approved_budget_native', type: 'decimal', precision: 15, scale: 2, default: 0 })
+  approvedBudgetNative: number;
+
+  @Column({ name: 'funding_received_native', type: 'decimal', precision: 15, scale: 2, default: 0 })
+  fundingReceivedNative: number;
 
   @Column({ name: 'approved_budget_etb', type: 'decimal', precision: 15, scale: 2 })
   approvedBudgetEtb: number;
 
+  @Column({ name: 'funding_received_etb', type: 'decimal', precision: 15, scale: 2, default: 0 })
+  fundingReceivedEtb: number;
+
   @Column({ name: 'allocated_budget_etb', type: 'decimal', precision: 15, scale: 2 })
   allocatedBudgetEtb: number;
 
+  @Column({ name: 'committed_amount_etb', type: 'decimal', precision: 15, scale: 2, default: 0 })
+  committedAmountEtb: number;
+
   @Column({ name: 'expenditure_etb', type: 'decimal', precision: 15, scale: 2, default: 0 })
   expenditureEtb: number;
+
+  @Column({ name: 'funding_period', type: 'varchar', length: 80, nullable: true })
+  fundingPeriod: string | null;
 
   @Column({ name: 'physical_target_percent', type: 'decimal', precision: 5, scale: 2, default: 100 })
   physicalTargetPercent: number;
@@ -103,6 +179,30 @@ export class DonorProjectEntity {
   @Column({ name: 'end_date', type: 'date' })
   endDate: string;
 
+  @Column({ name: 'approved_by_id', type: 'varchar', length: 36, nullable: true })
+  approvedById: string | null;
+
+  @Column({ name: 'approved_at', type: 'datetime', nullable: true })
+  approvedAt: Date | null;
+
+  @Column({ name: 'approval_comment', type: 'text', nullable: true })
+  approvalComment: string | null;
+
+  @Column({ name: 'closure_requested_at', type: 'datetime', nullable: true })
+  closureRequestedAt: Date | null;
+
+  @Column({ name: 'closed_by_id', type: 'varchar', length: 36, nullable: true })
+  closedById: string | null;
+
+  @Column({ name: 'closed_at', type: 'datetime', nullable: true })
+  closedAt: Date | null;
+
+  @Column({ name: 'closure_notes', type: 'text', nullable: true })
+  closureNotes: string | null;
+
+  @Column({ name: 'created_by_id', type: 'varchar', length: 36, nullable: true })
+  createdById: string | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
@@ -110,7 +210,325 @@ export class DonorProjectEntity {
   updatedAt: Date;
 }
 
+@Entity('project_work_packages')
+export class ProjectWorkPackageEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Column({ type: 'varchar', length: 40 })
+  code: string;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Column({ type: 'text' })
+  objectives: string;
+
+  @Column({ name: 'output_link', type: 'varchar', length: 220, nullable: true })
+  outputLink: string | null;
+
+  @Column({ name: 'responsible_person', type: 'varchar', length: 140 })
+  responsiblePerson: string;
+
+  @Column({ name: 'org_unit_id', type: 'varchar', length: 36, nullable: true })
+  orgUnitId: string | null;
+
+  @Column({ name: 'start_date', type: 'date' })
+  startDate: string;
+
+  @Column({ name: 'end_date', type: 'date' })
+  endDate: string;
+
+  @Column({ name: 'progress_percent', type: 'decimal', precision: 5, scale: 2, default: 0 })
+  progressPercent: number;
+
+  @Column({ type: 'varchar', length: 30, default: 'ACTIVE' })
+  status: string;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('project_activities')
+export class ProjectActivityEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Index()
+  @Column({ name: 'work_package_id', type: 'varchar', length: 36, nullable: true })
+  workPackageId: string | null;
+
+  @Index()
+  @Column({ name: 'org_unit_id', type: 'varchar', length: 36 })
+  orgUnitId: string;
+
+  @Column({ name: 'responsible_person', type: 'varchar', length: 140 })
+  responsiblePerson: string;
+
+  @Column({ name: 'responsible_user_id', type: 'varchar', length: 36, nullable: true })
+  responsibleUserId: string | null;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  @Column({ name: 'start_date', type: 'date' })
+  startDate: string;
+
+  @Column({ name: 'due_date', type: 'date' })
+  dueDate: string;
+
+  @Column({ type: 'varchar', length: 30, default: 'IN_PROGRESS' })
+  status: string;
+
+  @Column({ name: 'progress_percent', type: 'decimal', precision: 5, scale: 2, default: 0 })
+  progressPercent: number;
+
+  @Column({ type: 'text', nullable: true })
+  challenges: string | null;
+
+  @Column({ name: 'corrective_actions', type: 'text', nullable: true })
+  correctiveActions: string | null;
+
+  @Column({ name: 'evidence_ids_json', type: 'json', nullable: true })
+  evidenceIdsJson: string[] | null;
+
+  @Column({ name: 'completion_notes', type: 'text', nullable: true })
+  completionNotes: string | null;
+
+  @Column({ name: 'completed_at', type: 'datetime', nullable: true })
+  completedAt: Date | null;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('project_milestones')
+export class ProjectMilestoneEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Column({ name: 'work_package_id', type: 'varchar', length: 36, nullable: true })
+  workPackageId: string | null;
+
+  @Column({ name: 'activity_id', type: 'varchar', length: 36, nullable: true })
+  activityId: string | null;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  @Column({ name: 'due_date', type: 'date' })
+  dueDate: string;
+
+  @Column({ name: 'responsible_person', type: 'varchar', length: 140 })
+  responsiblePerson: string;
+
+  @Column({ type: 'varchar', length: 30, default: 'PENDING' })
+  status: string;
+
+  @Column({ name: 'achieved_at', type: 'date', nullable: true })
+  achievedAt: string | null;
+
+  @Column({ name: 'achievement_notes', type: 'text', nullable: true })
+  achievementNotes: string | null;
+
+  @Column({ name: 'evidence_id', type: 'varchar', length: 36, nullable: true })
+  evidenceId: string | null;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('project_deliverables')
+export class ProjectDeliverableEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Column({ name: 'work_package_id', type: 'varchar', length: 36, nullable: true })
+  workPackageId: string | null;
+
+  @Column({ name: 'milestone_id', type: 'varchar', length: 36, nullable: true })
+  milestoneId: string | null;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Column({ type: 'text' })
+  description: string;
+
+  @Column({ name: 'due_date', type: 'date' })
+  dueDate: string;
+
+  @Column({ name: 'submitted_at', type: 'datetime', nullable: true })
+  submittedAt: Date | null;
+
+  @Column({ name: 'document_id', type: 'varchar', length: 36, nullable: true })
+  documentId: string | null;
+
+  @Column({ name: 'submission_status', type: 'varchar', length: 30, default: 'PENDING' })
+  submissionStatus: string;
+
+  @Column({ name: 'reviewer_comment', type: 'text', nullable: true })
+  reviewerComment: string | null;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'review_history_json', type: 'json', nullable: true })
+  reviewHistoryJson: Array<Record<string, unknown>> | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('project_budget_allocations')
+export class ProjectBudgetAllocationEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Column({ name: 'work_package_id', type: 'varchar', length: 36, nullable: true })
+  workPackageId: string | null;
+
+  @Column({ name: 'activity_id', type: 'varchar', length: 36, nullable: true })
+  activityId: string | null;
+
+  @Column({ type: 'varchar', length: 120 })
+  category: string;
+
+  @Column({ name: 'allocated_amount', type: 'decimal', precision: 15, scale: 2 })
+  allocatedAmount: number;
+
+  @Column({ name: 'committed_amount', type: 'decimal', precision: 15, scale: 2, default: 0 })
+  committedAmount: number;
+
+  @Column({ type: 'varchar', length: 10, default: 'ETB' })
+  currency: string;
+
+  @Column({ name: 'exchange_rate_to_etb', type: 'decimal', precision: 12, scale: 4, default: 1 })
+  exchangeRateToEtb: number;
+
+  @Column({ type: 'text', nullable: true })
+  notes: string | null;
+
+  @Column({ type: 'varchar', length: 30, default: 'PENDING_APPROVAL' })
+  status: string;
+
+  @Column({ name: 'requested_by_id', type: 'varchar', length: 36 })
+  requestedById: string;
+
+  @Column({ name: 'approved_by_id', type: 'varchar', length: 36, nullable: true })
+  approvedById: string | null;
+
+  @Column({ name: 'approved_at', type: 'datetime', nullable: true })
+  approvedAt: Date | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('project_budget_revisions')
+export class ProjectBudgetRevisionEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Column({ name: 'revision_type', type: 'varchar', length: 40 })
+  revisionType: string;
+
+  @Column({ name: 'from_category', type: 'varchar', length: 120, nullable: true })
+  fromCategory: string | null;
+
+  @Column({ name: 'to_category', type: 'varchar', length: 120, nullable: true })
+  toCategory: string | null;
+
+  @Column({ type: 'decimal', precision: 15, scale: 2 })
+  amount: number;
+
+  @Column({ type: 'varchar', length: 10, default: 'ETB' })
+  currency: string;
+
+  @Column({ type: 'text' })
+  reason: string;
+
+  @Column({ type: 'varchar', length: 30, default: 'PENDING_APPROVAL' })
+  status: string;
+
+  @Column({ name: 'requested_by_id', type: 'varchar', length: 36 })
+  requestedById: string;
+
+  @Column({ name: 'reviewed_by_id', type: 'varchar', length: 36, nullable: true })
+  reviewedById: string | null;
+
+  @Column({ name: 'reviewed_at', type: 'datetime', nullable: true })
+  reviewedAt: Date | null;
+
+  @Column({ name: 'review_comment', type: 'text', nullable: true })
+  reviewComment: string | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+}
+
 @Entity('project_expenditures')
+@Index(['projectId', 'referenceNumber'], { unique: true })
 export class ProjectExpenditureEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -119,11 +537,35 @@ export class ProjectExpenditureEntity {
   @Column({ name: 'project_id', type: 'varchar', length: 36 })
   projectId: string;
 
+  @Column({ name: 'allocation_id', type: 'varchar', length: 36, nullable: true })
+  allocationId: string | null;
+
+  @Column({ name: 'activity_id', type: 'varchar', length: 36, nullable: true })
+  activityId: string | null;
+
   @Column({ name: 'period_label', type: 'varchar', length: 80 })
   periodLabel: string;
 
   @Column({ type: 'varchar', length: 120 })
   category: string;
+
+  @Column({ name: 'transaction_date', type: 'date', nullable: true })
+  transactionDate: string | null;
+
+  @Column({ name: 'reference_number', type: 'varchar', length: 100, nullable: true })
+  referenceNumber: string | null;
+
+  @Column({ type: 'varchar', length: 10, default: 'ETB' })
+  currency: string;
+
+  @Column({ name: 'original_amount', type: 'decimal', precision: 15, scale: 2, nullable: true })
+  originalAmount: number | null;
+
+  @Column({ name: 'exchange_rate', type: 'decimal', precision: 12, scale: 4, default: 1 })
+  exchangeRate: number;
+
+  @Column({ name: 'reporting_currency', type: 'varchar', length: 10, default: 'ETB' })
+  reportingCurrency: string;
 
   @Column({ name: 'amount_etb', type: 'decimal', precision: 15, scale: 2 })
   amountEtb: number;
@@ -131,11 +573,93 @@ export class ProjectExpenditureEntity {
   @Column({ type: 'text' })
   description: string;
 
+  @Column({ name: 'document_id', type: 'varchar', length: 36, nullable: true })
+  documentId: string | null;
+
+  @Column({ name: 'verification_status', type: 'varchar', length: 20, default: 'PENDING' })
+  verificationStatus: string;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'verification_comment', type: 'text', nullable: true })
+  verificationComment: string | null;
+
+  @Column({ name: 'is_adjustment', type: 'boolean', default: false })
+  isAdjustment: boolean;
+
+  @Column({ name: 'adjusts_expenditure_id', type: 'varchar', length: 36, nullable: true })
+  adjustsExpenditureId: string | null;
+
   @Column({ name: 'recorded_by_id', type: 'varchar', length: 36 })
   recordedById: string;
 
   @CreateDateColumn({ name: 'recorded_at' })
   recordedAt: Date;
+}
+
+@Entity('project_indicators')
+export class ProjectIndicatorEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36 })
+  projectId: string;
+
+  @Column({ name: 'objective_id', type: 'varchar', length: 36, nullable: true })
+  objectiveId: string | null;
+
+  @Column({ name: 'work_package_id', type: 'varchar', length: 36, nullable: true })
+  workPackageId: string | null;
+
+  @Column({ type: 'varchar', length: 40 })
+  code: string;
+
+  @Column({ type: 'varchar', length: 220 })
+  name: string;
+
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  @Column({ type: 'varchar', length: 40 })
+  unit: string;
+
+  @Column({ name: 'measurement_method', type: 'varchar', length: 30, default: 'NUMBER' })
+  measurementMethod: string;
+
+  @Column({ type: 'varchar', length: 30, default: 'HIGHER_IS_BETTER' })
+  direction: string;
+
+  @Column({ name: 'baseline_value', type: 'decimal', precision: 14, scale: 2, default: 0 })
+  baselineValue: number;
+
+  @Column({ name: 'target_value', type: 'decimal', precision: 14, scale: 2 })
+  targetValue: number;
+
+  @Column({ name: 'current_value', type: 'decimal', precision: 14, scale: 2, default: 0 })
+  currentValue: number;
+
+  @Column({ name: 'achievement_percent', type: 'decimal', precision: 6, scale: 2, default: 0 })
+  achievementPercent: number;
+
+  @Column({ type: 'varchar', length: 40, default: 'QUARTERLY' })
+  frequency: string;
+
+  @Column({ name: 'approval_status', type: 'varchar', length: 20, default: 'DRAFT' })
+  approvalStatus: string;
+
+  @Column({ name: 'approved_by_id', type: 'varchar', length: 36, nullable: true })
+  approvedById: string | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
 }
 
 @Entity('project_physical_accomplishments')
@@ -147,6 +671,22 @@ export class ProjectPhysicalAccomplishmentEntity {
   @Column({ name: 'project_id', type: 'varchar', length: 36 })
   projectId: string;
 
+  @Index()
+  @Column({ name: 'indicator_id', type: 'varchar', length: 36, nullable: true })
+  indicatorId: string | null;
+
+  @Column({ name: 'work_package_id', type: 'varchar', length: 36, nullable: true })
+  workPackageId: string | null;
+
+  @Column({ name: 'achievement_date', type: 'date', nullable: true })
+  achievementDate: string | null;
+
+  @Column({ name: 'quantity_achieved', type: 'decimal', precision: 14, scale: 2, nullable: true })
+  quantityAchieved: number | null;
+
+  @Column({ name: 'measurement_unit', type: 'varchar', length: 40, nullable: true })
+  measurementUnit: string | null;
+
   @Column({ name: 'physical_actual_percent', type: 'decimal', precision: 5, scale: 2 })
   physicalActualPercent: number;
 
@@ -155,6 +695,24 @@ export class ProjectPhysicalAccomplishmentEntity {
 
   @Column({ name: 'deliverables_summary', type: 'text' })
   deliverablesSummary: string;
+
+  @Column({ type: 'text', nullable: true })
+  explanation: string | null;
+
+  @Column({ name: 'document_id', type: 'varchar', length: 36, nullable: true })
+  documentId: string | null;
+
+  @Column({ name: 'verification_status', type: 'varchar', length: 20, default: 'PENDING' })
+  verificationStatus: string;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'review_comment', type: 'text', nullable: true })
+  reviewComment: string | null;
 
   @Column({ name: 'recorded_by_id', type: 'varchar', length: 36 })
   recordedById: string;
@@ -194,6 +752,16 @@ export class DocumentEntity {
   @Index()
   @Column({ name: 'project_id', type: 'varchar', length: 36, nullable: true })
   projectId: string | null;
+
+  @Index()
+  @Column({ name: 'donor_id', type: 'varchar', length: 36, nullable: true })
+  donorId: string | null;
+
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  category: string | null;
+
+  @Column({ name: 'is_confidential', type: 'boolean', default: false })
+  isConfidential: boolean;
 
   @Column({ name: 'uploaded_by_id', type: 'varchar', length: 36 })
   uploadedById: string;

@@ -70,6 +70,15 @@ import { DeptEvidenceWorkspace } from '@/pages/modules/dept/DeptEvidenceWorkspac
 import { DeptAnalyticsWorkspace } from '@/pages/modules/dept/DeptAnalyticsWorkspace';
 import { DeptHistoryWorkspace } from '@/pages/modules/dept/DeptHistoryWorkspace';
 import { DeptProfileWorkspace } from '@/pages/modules/dept/DeptProfileWorkspace';
+import { DonorManagementWorkspace } from '@/pages/modules/donor/DonorManagementWorkspace';
+import { DonorProjectManagementWorkspace } from '@/pages/modules/donor/DonorProjectManagementWorkspace';
+import { DonorActivitiesWorkspace } from '@/pages/modules/donor/DonorActivitiesWorkspace';
+import { DonorBudgetWorkspace } from '@/pages/modules/donor/DonorBudgetWorkspace';
+import { DonorPhysicalWorkspace } from '@/pages/modules/donor/DonorPhysicalWorkspace';
+import { DonorReportsWorkspace } from '@/pages/modules/donor/DonorReportsWorkspace';
+import { DonorDocumentsWorkspace } from '@/pages/modules/donor/DonorDocumentsWorkspace';
+import { DonorAnalyticsWorkspace } from '@/pages/modules/donor/DonorAnalyticsWorkspace';
+import { DonorProfileWorkspace } from '@/pages/modules/donor/DonorProfileWorkspace';
 
 const HomeRedirect: React.FC = () => {
   const { isAuthenticated, getHomePath } = useAuth();
@@ -338,34 +347,34 @@ export const AppRouter: React.FC = () => {
       <Route element={<ProtectedRoute allowedRoles={['DONOR_COORDINATOR']} />}>
         <Route path="/donor" element={<PortalShell />}>
           <Route index element={<DonorDashboard />} />
-          <Route path="donors" element={<DonorProjectsWorkspace mode="donors" />} />
-          <Route path="donors/add" element={<DonorProjectsWorkspace mode="add-donor" />} />
-          <Route path="donors/details" element={<DonorProjectsWorkspace mode="donors" />} />
-          <Route path="projects" element={<DonorProjectsWorkspace mode="projects" />} />
-          <Route path="projects/register" element={<DonorProjectsWorkspace mode="register" />} />
-          <Route path="projects/active" element={<DonorProjectsWorkspace mode="projects" />} />
-          <Route path="projects/completed" element={<DonorProjectsWorkspace mode="projects" />} />
-          <Route path="projects/suspended" element={<DonorProjectsWorkspace mode="risks" />} />
-          <Route path="activities" element={<ActionPlansWorkspace mode="activities" />} />
-          <Route path="activities/work-packages" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="activities/milestones" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="activities/deliverables" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="budget/approved" element={<DonorProjectsWorkspace mode="budget" />} />
-          <Route path="budget/allocations" element={<DonorProjectsWorkspace mode="budget" />} />
-          <Route path="budget/expenditure" element={<DonorProjectsWorkspace mode="budget" />} />
-          <Route path="budget/remaining" element={<DonorProjectsWorkspace mode="budget" />} />
-          <Route path="physical/targets" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="physical/accomplishments" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="physical/indicators" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" />} />
-          <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" />} />
-          <Route path="reports/annual" element={<PerformanceReportsWorkspace mode="annual" />} />
-          <Route path="reports/financial" element={<DonorProjectsWorkspace mode="budget" />} />
-          <Route path="reports/physical" element={<DonorProjectsWorkspace mode="physical" />} />
-          <Route path="documents" element={<EvidenceWorkspace mode="all" />} />
-          <Route path="analytics" element={<DonorProjectsWorkspace mode="projects" />} />
+          <Route path="donors" element={<DonorManagementWorkspace mode="all" />} />
+          <Route path="donors/add" element={<DonorManagementWorkspace mode="add" />} />
+          <Route path="donors/details" element={<DonorManagementWorkspace mode="details" />} />
+          <Route path="projects" element={<DonorProjectManagementWorkspace mode="all" />} />
+          <Route path="projects/register" element={<DonorProjectManagementWorkspace mode="register" />} />
+          <Route path="projects/active" element={<DonorProjectManagementWorkspace mode="active" />} />
+          <Route path="projects/completed" element={<DonorProjectManagementWorkspace mode="completed" />} />
+          <Route path="projects/suspended" element={<DonorProjectManagementWorkspace mode="suspended" />} />
+          <Route path="activities" element={<DonorActivitiesWorkspace mode="activities" />} />
+          <Route path="activities/work-packages" element={<DonorActivitiesWorkspace mode="work-packages" />} />
+          <Route path="activities/milestones" element={<DonorActivitiesWorkspace mode="milestones" />} />
+          <Route path="activities/deliverables" element={<DonorActivitiesWorkspace mode="deliverables" />} />
+          <Route path="budget/approved" element={<DonorBudgetWorkspace mode="approved" />} />
+          <Route path="budget/allocations" element={<DonorBudgetWorkspace mode="allocations" />} />
+          <Route path="budget/expenditure" element={<DonorBudgetWorkspace mode="expenditure" />} />
+          <Route path="budget/remaining" element={<DonorBudgetWorkspace mode="remaining" />} />
+          <Route path="physical/targets" element={<DonorPhysicalWorkspace mode="targets" />} />
+          <Route path="physical/accomplishments" element={<DonorPhysicalWorkspace mode="accomplishments" />} />
+          <Route path="physical/indicators" element={<DonorPhysicalWorkspace mode="indicators" />} />
+          <Route path="reports/quarterly" element={<DonorReportsWorkspace mode="quarterly" />} />
+          <Route path="reports/midterm" element={<DonorReportsWorkspace mode="midterm" />} />
+          <Route path="reports/annual" element={<DonorReportsWorkspace mode="annual" />} />
+          <Route path="reports/financial" element={<DonorReportsWorkspace mode="financial" />} />
+          <Route path="reports/physical" element={<DonorReportsWorkspace mode="physical" />} />
+          <Route path="documents" element={<DonorDocumentsWorkspace />} />
+          <Route path="analytics" element={<DonorAnalyticsWorkspace />} />
           <Route path="notifications" element={<NotificationsWorkspace />} />
-          <Route path="profile" element={<ProfileWorkspace />} />
+          <Route path="profile" element={<DonorProfileWorkspace />} />
         </Route>
       </Route>
 

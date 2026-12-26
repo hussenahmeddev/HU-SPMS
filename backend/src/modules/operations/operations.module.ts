@@ -371,8 +371,26 @@ export class OperationsService {
       objectiveId?: string | null;
       activityId?: string | null;
       projectId?: string | null;
-    }
+      donorId?: string | null;
+    },
+    actor?: AuthenticatedUser
   ) {
+    const isDonorCoord = Boolean(actor?.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR));
+    if (links.projectId && this.projectRepo) {
+      const proj = await this.projectRepo.findOne({ where: { id: links.projectId.trim() } });
+      if (!proj) throw new BadRequestException('Linked project was not found.');
+      if (isDonorCoord && proj.coordinatorId !== actor?.userId) {
+        throw new ForbiddenException('You can only attach documents to projects assigned to you.');
+      }
+      if (!isDonorCoord && proj.orgUnitId !== orgUnitId) {
+        throw new BadRequestException('Linked project must belong to the same organizational unit as the evidence.');
+      }
+    }
+    if (links.donorId && this.donorRepo) {
+      const donor = await this.donorRepo.findOne({ where: { id: links.donorId.trim() } });
+      if (!donor) throw new BadRequestException('Linked donor was not found.');
+    }
+
     const check = async (
       repo: Repository<any> | undefined,
       id: string | null | undefined,
@@ -382,10 +400,10 @@ export class OperationsService {
       if (!value || !repo) return;
       const record = await repo.findOne({ where: { id: value } });
       if (!record) throw new BadRequestException(`Linked ${label} was not found.`);
-      if (record.orgUnitId && record.orgUnitId !== orgUnitId) {
+      if (!isDonorCoord && record.orgUnitId && record.orgUnitId !== orgUnitId) {
         throw new BadRequestException(`Linked ${label} must belong to the same organizational unit as the evidence.`);
       }
-      if (record.assignedUnitId && record.assignedUnitId !== orgUnitId) {
+      if (!isDonorCoord && record.assignedUnitId && record.assignedUnitId !== orgUnitId) {
         throw new BadRequestException(`Linked ${label} must belong to the same organizational unit as the evidence.`);
       }
     };
@@ -393,15 +411,41 @@ export class OperationsService {
     await check(this.kpiRepo, links.kpiId, 'KPI');
     await check(this.objRepo, links.objectiveId, 'strategic objective');
     await check(this.actRepo, links.activityId, 'activity');
-    await check(this.projectRepo, links.projectId, 'project');
+  }
+
+  private async getCoordinatorDocumentScope(actor: AuthenticatedUser): Promise<{
+    projectIds: Set<string>;
+    donorIds: Set<string>;
+  }> {
+    const projects = await this.projectRepo.find({ where: { coordinatorId: actor.userId } });
+    const projectIds = new Set(projects.map((p) => p.id));
+    const donorIds = new Set(projects.map((p) => p.donorId));
+    const ownDonors = await this.donorRepo.find({ where: { createdById: actor.userId } });
+    for (const d of ownDonors) donorIds.add(d.id);
+    return { projectIds, donorIds };
   }
 
   async listDocuments(actor?: AuthenticatedUser) {
     const docs = await this.docRepo.find({ order: { uploadedAt: 'DESC' } });
+    if (actor?.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR)) {
+      const { projectIds, donorIds } = await this.getCoordinatorDocumentScope(actor);
+      return docs
+        .filter(
+          (doc) =>
+            (doc.projectId && projectIds.has(doc.projectId)) ||
+            (doc.donorId && donorIds.has(doc.donorId)) ||
+            doc.uploadedById === actor.userId
+        )
+        .map((doc) => this.sanitizeDocument(doc));
+    }
+    if (actor?.roles.includes(CoreActorRole.STUDENT) && actor.roles.length === 1) {
+      return [];
+    }
     const allowed = this.allowedUnitIds(actor);
-    return (allowed ? docs.filter((doc) => allowed.has(doc.orgUnitId)) : docs).map((doc) =>
-      this.sanitizeDocument(doc)
-    );
+    const visible = allowed
+      ? docs.filter((doc) => allowed.has(doc.orgUnitId) && !doc.isConfidential)
+      : docs;
+    return visible.map((doc) => this.sanitizeDocument(doc));
   }
 
   async saveUploadedDocument(
@@ -410,6 +454,9 @@ export class OperationsService {
       title: string;
       reportId?: string;
       projectId?: string;
+      donorId?: string;
+      category?: string;
+      isConfidential?: boolean | string;
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;
@@ -431,7 +478,7 @@ export class OperationsService {
       file.mimetype,
       file.size ? Math.ceil(file.size / 1024) : undefined
     );
-    await this.validateEvidenceLinks(orgUnitId, body);
+    await this.validateEvidenceLinks(orgUnitId, body, actor);
 
     const doc = this.docRepo.create({
       id: uuid(),
@@ -443,6 +490,9 @@ export class OperationsService {
       orgUnitId,
       reportId: body.reportId || null,
       projectId: body.projectId || null,
+      donorId: body.donorId || null,
+      category: body.category?.trim() || null,
+      isConfidential: body.isConfidential === true || body.isConfidential === 'true',
       objectiveId: body.objectiveId || null,
       kpiId: body.kpiId || null,
       activityId: body.activityId || null,
@@ -477,6 +527,9 @@ export class OperationsService {
       orgUnitId?: string;
       reportId?: string;
       projectId?: string;
+      donorId?: string;
+      category?: string;
+      isConfidential?: boolean;
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;
@@ -502,12 +555,12 @@ export class OperationsService {
     }
     this.assertUnitInScope(actor, targetUnitId, 'upload evidence');
     this.validateEvidenceFile(fileName, body.fileType, body.sizeKb);
-    await this.validateEvidenceLinks(targetUnitId, body);
+    await this.validateEvidenceLinks(targetUnitId, body, actor);
 
     // Version management: re-uploading the same evidence title for the same unit/report creates a new version.
     const existingDocs = await this.docRepo.find({ where: { orgUnitId: targetUnitId, title } });
     const previous = existingDocs
-      .filter((d) => (d.reportId || null) === (body.reportId || null))
+      .filter((d) => (d.reportId || null) === (body.reportId || null) && (d.projectId || null) === (body.projectId || null))
       .sort((a, b) => Number(b.version || 1) - Number(a.version || 1))[0];
     const versionHistory = previous
       ? [
@@ -534,6 +587,9 @@ export class OperationsService {
         orgUnitId: targetUnitId,
         reportId: body.reportId || null,
         projectId: body.projectId || null,
+        donorId: body.donorId || null,
+        category: body.category?.trim() || null,
+        isConfidential: Boolean(body.isConfidential),
         objectiveId: body.objectiveId || null,
         kpiId: body.kpiId || null,
         activityId: body.activityId || null,
@@ -608,7 +664,24 @@ export class OperationsService {
   async downloadDocument(id: string, actor: AuthenticatedUser, res: Response) {
     const doc = await this.docRepo.findOne({ where: { id } });
     if (!doc) throw new NotFoundException('Document not found');
-    this.assertUnitInScope(actor, doc.orgUnitId, 'download evidence');
+    if (actor.roles.includes(CoreActorRole.STUDENT) && actor.roles.length === 1) {
+      throw new ForbiddenException('Students cannot download internal or donor documents.');
+    }
+    if (actor.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR)) {
+      const { projectIds, donorIds } = await this.getCoordinatorDocumentScope(actor);
+      const inScope =
+        (doc.projectId && projectIds.has(doc.projectId)) ||
+        (doc.donorId && donorIds.has(doc.donorId)) ||
+        doc.uploadedById === actor.userId;
+      if (!inScope) {
+        throw new ForbiddenException('You are not authorized to download documents for unrelated projects or donors.');
+      }
+    } else {
+      this.assertUnitInScope(actor, doc.orgUnitId, 'download evidence');
+      if (doc.isConfidential && this.allowedUnitIds(actor)) {
+        throw new ForbiddenException('This document is marked confidential.');
+      }
+    }
     const safeName = (doc.originalFilename || `${doc.title}.bin`).replace(/[^a-zA-Z0-9._-]/g, '_');
     if (doc.storagePath && !doc.storagePath.startsWith('metadata/') && fs.existsSync(doc.storagePath)) {
       res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
@@ -1567,63 +1640,11 @@ export class OperationsService {
   }
 }
 
-@ApiTags('Donor, Audit, Decision, Integrations & Engagement')
+@ApiTags('Audit, Decision, Integrations & Engagement')
 @ApiBearerAuth()
 @Controller()
 export class OperationsController {
   constructor(private readonly service: OperationsService) {}
-
-  @Get('donors')
-  listDonors() {
-    return this.service.listDonors();
-  }
-
-  @Post('donors')
-  @RequirePermissions({ resource: 'donor_projects', action: 'create' })
-  createDonor(@Body() dto: CreateDonorDto) {
-    return this.service.createDonor(dto);
-  }
-
-  @Get('projects')
-  listProjects() {
-    return this.service.listProjects();
-  }
-
-  @Post('projects')
-  @RequirePermissions({ resource: 'donor_projects', action: 'create' })
-  createProject(@Body() dto: CreateProjectDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.service.createProject(dto, user);
-  }
-
-  @Post('projects/:id/expenditures')
-  @RequirePermissions({ resource: 'donor_projects', action: 'update' })
-  recordExp(@Param('id') id: string, @Body() dto: RecordExpenditureDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.service.recordExpenditure(id, dto, user);
-  }
-
-  @Post('projects/:id/accomplishments')
-  @RequirePermissions({ resource: 'donor_projects', action: 'update' })
-  recordPhys(@Param('id') id: string, @Body() dto: RecordPhysicalDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.service.recordPhysicalAccomplishment(id, dto, user);
-  }
-
-  @Patch('projects/:id/physical')
-  @RequirePermissions({ resource: 'donor_projects', action: 'update' })
-  updatePhysAlias(
-    @Param('id') id: string,
-    @Body() body: { physicalActualPercent: number; milestonesCompleted: number; deliverablesSummary?: string },
-    @CurrentUser() user: AuthenticatedUser
-  ) {
-    return this.service.recordPhysicalAccomplishment(
-      id,
-      {
-        physicalActualPercent: body.physicalActualPercent,
-        milestonesCompleted: body.milestonesCompleted,
-        deliverablesSummary: body.deliverablesSummary || 'Milestone update',
-      },
-      user
-    );
-  }
 
   @Get('documents')
   listDocuments(@CurrentUser() user: AuthenticatedUser) {
@@ -1648,6 +1669,9 @@ export class OperationsController {
       orgUnitId?: string;
       reportId?: string;
       projectId?: string;
+      donorId?: string;
+      category?: string;
+      isConfidential?: boolean;
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;
@@ -1701,6 +1725,9 @@ export class OperationsController {
       title: string;
       reportId?: string;
       projectId?: string;
+      donorId?: string;
+      category?: string;
+      isConfidential?: boolean | string;
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;

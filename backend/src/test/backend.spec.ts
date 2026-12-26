@@ -22,6 +22,7 @@ import {
   isAnnouncementVisible,
 } from '../common/utilities/announcement-access';
 import { AuthService } from '../modules/auth/auth.module';
+import { DonorService } from '../modules/donor/donor.module';
 import { KpiReportingService } from '../modules/kpi-reporting/kpi-reporting.module';
 import { OperationsService } from '../modules/operations/operations.module';
 import { PlanningService } from '../modules/planning/planning.module';
@@ -3220,5 +3221,405 @@ describe('HU-SPMS Department Head Workspace Scope & Workflows', () => {
     expect(body).toContain('Version: v1');
     expect(body).toContain('Verification Status: VERIFIED');
     expect(body).not.toContain('secret-lab.jpg');
+  });
+});
+
+describe('HU-SPMS Actor 6: DonorService Governance, Scoping & Financial Integrity', () => {
+  function buildDonorService() {
+    const createRepo = (initial: any[] = []) => {
+      const rows = initial.map((r) => ({ ...r }));
+      return {
+        rows,
+        create: jest.fn((data: any) => ({ ...data })),
+        save: jest.fn(async (entity: any) => {
+          const idx = rows.findIndex((r) => r.id === entity.id);
+          if (idx >= 0) {
+            rows[idx] = { ...rows[idx], ...entity };
+            return rows[idx];
+          }
+          rows.push({ ...entity });
+          return rows[rows.length - 1];
+        }),
+        find: jest.fn(async (opts?: any) => {
+          if (!opts?.where) return rows.map((r) => ({ ...r }));
+          return rows.filter((r) =>
+            Object.entries(opts.where).every(([k, v]) => r[k] === v)
+          );
+        }),
+        findOne: jest.fn(async (opts?: any) => {
+          if (!opts?.where) return rows[0] ? { ...rows[0] } : null;
+          return (
+            rows.find((r) =>
+              Object.entries(opts.where).every(([k, v]) => r[k] === v)
+            ) || null
+          );
+        }),
+      } as any;
+    };
+
+    const donorRepo = createRepo([
+      {
+        id: 'don-1',
+        code: 'USAID',
+        name: 'USAID Ethiopia Mission',
+        category: 'Bilateral',
+        country: 'USA',
+        contactPerson: 'Mulugeta',
+        contactEmail: 'grants@usaid.gov',
+        focusArea: 'Agriculture',
+        totalCommittedEtb: 45000000,
+        status: 'ACTIVE',
+        createdById: 'u-donor-1',
+      },
+      {
+        id: 'don-2',
+        code: 'OTHER',
+        name: 'Other Coordinator Donor',
+        category: 'Foundation',
+        country: 'Germany',
+        contactPerson: 'Klaus',
+        contactEmail: 'klaus@other.org',
+        focusArea: 'Energy',
+        totalCommittedEtb: 10000000,
+        status: 'ACTIVE',
+        createdById: 'u-donor-2',
+      },
+    ]);
+    const projectRepo = createRepo([
+      {
+        id: 'proj-1',
+        code: 'DP-2026-01',
+        title: 'Haramaya Climate Seed Innovation',
+        donorId: 'don-1',
+        orgUnitId: 'org-res',
+        coordinatorId: 'u-donor-1',
+        coordinatorName: 'Selamawit Bekele',
+        status: 'ACTIVE',
+        currency: 'USD',
+        exchangeRateToEtb: 120,
+        approvedBudgetEtb: 24000000,
+        approvedBudgetNative: 200000,
+        fundingReceivedEtb: 12000000,
+        fundingReceivedNative: 100000,
+        allocatedBudgetEtb: 12000000,
+        committedAmountEtb: 0,
+        expenditureEtb: 0,
+        physicalTargetPercent: 60,
+        physicalActualPercent: 25,
+        startDate: '2026-01-01',
+        endDate: '2028-12-31',
+        milestonesCompleted: 0,
+        totalMilestones: 4,
+      },
+      {
+        id: 'proj-other',
+        code: 'DP-2026-99',
+        title: 'Restricted Other Coordinator Project',
+        donorId: 'don-2',
+        orgUnitId: 'org-eng',
+        coordinatorId: 'u-donor-2',
+        coordinatorName: 'Other Coordinator',
+        status: 'ACTIVE',
+        currency: 'ETB',
+        exchangeRateToEtb: 1,
+        approvedBudgetEtb: 10000000,
+        fundingReceivedEtb: 5000000,
+        allocatedBudgetEtb: 5000000,
+        committedAmountEtb: 0,
+        expenditureEtb: 0,
+        physicalTargetPercent: 50,
+        physicalActualPercent: 30,
+        startDate: '2026-01-01',
+        endDate: '2027-12-31',
+        milestonesCompleted: 0,
+        totalMilestones: 4,
+      },
+    ]);
+    const wpRepo = createRepo();
+    const actRepo = createRepo();
+    const milestoneRepo = createRepo();
+    const deliverableRepo = createRepo();
+    const allocRepo = createRepo();
+    const revRepo = createRepo();
+    const expRepo = createRepo();
+    const indRepo = createRepo();
+    const physRepo = createRepo();
+    const docRepo = createRepo([
+      {
+        id: 'doc-1',
+        title: 'Signed Grant Agreement',
+        fileName: 'agreement.pdf',
+        orgUnitId: 'org-res',
+        projectId: 'proj-1',
+        verificationStatus: 'VERIFIED',
+      },
+    ]);
+    const reportRepo = createRepo();
+    const orgUnitRepo = createRepo([
+      { id: 'org-res', name: 'Research Directorate', type: 'DIRECTORATE' },
+      { id: 'org-eng', name: 'Engineering College', type: 'COLLEGE' },
+    ]);
+    const objRepo = createRepo([{ id: 'obj-3', code: 'SO-3', title: 'Research Excellence' }]);
+    const notifRepo = createRepo();
+    const logRepo = createRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) } as any;
+    const repoFor = (entity: any) => {
+      const name = typeof entity === 'function' ? entity.name : entity?.constructor?.name || '';
+      if (name.includes('DonorProject') || entity?.approvedBudgetEtb !== undefined) return projectRepo;
+      if (name.includes('ProjectBudgetAllocation') || entity?.allocatedAmount !== undefined) return allocRepo;
+      if (name.includes('ProjectBudgetRevision') || entity?.revisionType !== undefined) return revRepo;
+      if (name.includes('ProjectExpenditure') || entity?.amountEtb !== undefined) return expRepo;
+      return donorRepo;
+    };
+    const manager = {
+      getRepository: jest.fn((entity: any) => repoFor(entity)),
+      find: jest.fn((entity: any, opts?: any) => repoFor(entity).find(opts)),
+      findOne: jest.fn((entity: any, opts?: any) => repoFor(entity).findOne(opts)),
+      create: jest.fn((entity: any, data: any) => repoFor(entity).create(data)),
+      save: jest.fn((entityOrRecord: any, maybeRecord?: any) =>
+        maybeRecord ? repoFor(entityOrRecord).save(maybeRecord) : repoFor(entityOrRecord).save(entityOrRecord)
+      ),
+    };
+    const dataSource = {
+      transaction: jest.fn(async (cb: any) => cb(manager)),
+    } as any;
+
+    const service = new DonorService(
+      dataSource,
+      donorRepo,
+      projectRepo,
+      wpRepo,
+      actRepo,
+      milestoneRepo,
+      deliverableRepo,
+      allocRepo,
+      revRepo,
+      expRepo,
+      indRepo,
+      physRepo,
+      docRepo,
+      reportRepo,
+      orgUnitRepo,
+      objRepo,
+      notifRepo,
+      logRepo,
+      auditTrail
+    );
+
+    return {
+      service,
+      donorRepo,
+      projectRepo,
+      actRepo,
+      allocRepo,
+      expRepo,
+      indRepo,
+      notifRepo,
+      auditTrail,
+    };
+  }
+
+  const coordinator = {
+    userId: 'u-donor-1',
+    fullName: 'Selamawit Bekele',
+    roles: [CoreActorRole.DONOR_PROJECT_COORDINATOR],
+    permissions: [
+      'donor_projects:view',
+      'donor_projects:create',
+      'donor_projects:update',
+      'donor_projects:submit',
+    ],
+  } as any;
+
+  const spdo = {
+    userId: 'u-spdo',
+    fullName: 'Dr. Bereket Alemu',
+    roles: [CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE],
+    permissions: [
+      'donor_projects:view',
+      'donor_projects:review',
+      'donor_projects:approve',
+    ],
+  } as any;
+
+  const auditor = {
+    userId: 'u-aud',
+    fullName: 'Meron Tadele',
+    roles: [CoreActorRole.INTERNAL_AUDITOR_EVALUATOR],
+    permissions: ['donor_projects:view', 'donor_projects:review'],
+  } as any;
+
+  const student = {
+    userId: 'u-student',
+    fullName: 'Student User',
+    roles: [CoreActorRole.STUDENT],
+    permissions: ['announcements:view'],
+  } as any;
+
+  it('isolates coordinator scope, blocks student access, and prevents duplicate donors/projects', async () => {
+    const { service } = buildDonorService();
+
+    const scopedProjects = await service.listProjects(coordinator);
+    expect(scopedProjects.map((p: any) => p.id)).toEqual(['proj-1']);
+
+    await expect(service.listProjects(student)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.assertProjectAccess('proj-other', coordinator)).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
+
+    await expect(
+      service.createDonor(
+        {
+          code: 'USAID',
+          name: 'Duplicate USAID',
+          country: 'USA',
+          contactPerson: 'Jane',
+          contactEmail: 'jane@usaid.gov',
+          focusArea: 'Agriculture',
+          totalCommittedEtb: 100000,
+        },
+        coordinator
+      )
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('separates coordinator execution from SPDO/President approvals, budget ceilings, activity evidence & auditor expenditure verification', async () => {
+    const { service, auditTrail } = buildDonorService();
+
+    const draftProj: any = await service.createProject(
+      {
+        code: 'DP-2026-50',
+        title: 'Water Harvesting Innovation',
+        donorId: 'don-1',
+        orgUnitId: 'org-res',
+        approvedBudgetEtb: 1000000,
+        allocatedBudgetEtb: 500000,
+        totalMilestones: 4,
+        currency: 'ETB',
+        startDate: '2026-06-01',
+        endDate: '2028-06-01',
+      },
+      coordinator
+    );
+    expect(draftProj.status).toBe('DRAFT');
+
+    await service.submitProjectForApproval(draftProj.id, coordinator);
+
+    // Coordinator cannot self-approve registration
+    await expect(
+      service.approveProject(draftProj.id, { decision: 'APPROVED' }, coordinator)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const approvedProj: any = await service.approveProject(
+      draftProj.id,
+      { decision: 'APPROVED', comment: 'Approved by SPDO' },
+      spdo
+    );
+    expect(approvedProj.status).toBe('APPROVED');
+
+    // Budget allocation exceeding approved budget is blocked
+    await expect(
+      service.createAllocation(
+        'proj-1',
+        { category: 'Excessive Line', allocatedAmount: 500000, currency: 'USD', exchangeRateToEtb: 120 },
+        coordinator
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Activity cannot be marked COMPLETED without evidenceIds
+    const act: any = await service.createProjectActivity(
+      'proj-1',
+      {
+        orgUnitId: 'org-res',
+        responsiblePerson: 'Dr. Dawit',
+        title: 'Install Automated Weather Station',
+        startDate: '2026-12-01',
+        dueDate: '2027-02-01',
+        status: 'IN_PROGRESS',
+        progressPercent: 50,
+      },
+      coordinator
+    );
+    await expect(
+      service.updateProjectActivity(act.id, { status: 'COMPLETED', progressPercent: 100 }, coordinator)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Expenditure verification blocked for coordinator; Auditor verifies; adjustment preserves original
+    const expRes: any = await service.recordExpenditure(
+      'proj-1',
+      {
+        periodLabel: '2026-Q4',
+        category: 'Equipment',
+        transactionDate: '2026-12-15',
+        referenceNumber: 'PV-USD-101',
+        currency: 'USD',
+        originalAmount: 5000,
+        exchangeRate: 120,
+        amountEtb: 600000,
+        description: 'Automated Weather Hardware',
+        documentId: 'doc-1',
+      },
+      coordinator
+    );
+    expect(expRes.expenditure.verificationStatus).toBe('PENDING');
+
+    await expect(
+      service.verifyExpenditure(expRes.expenditure.id, { decision: 'VERIFIED' }, coordinator)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const verifiedExp: any = await service.verifyExpenditure(
+      expRes.expenditure.id,
+      { decision: 'VERIFIED', comment: 'Voucher verified.' },
+      auditor
+    );
+    expect(verifiedExp.expenditure.verificationStatus).toBe('VERIFIED');
+
+    // Duplicate reference fails
+    await expect(
+      service.recordExpenditure(
+        'proj-1',
+        {
+          periodLabel: '2026-Q4',
+          category: 'Equipment',
+          transactionDate: '2026-12-15',
+          referenceNumber: 'PV-USD-101',
+          amountEtb: 600000,
+          description: 'Duplicate entry',
+        },
+        coordinator
+      )
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    // Indicator calculation respects LOWER_IS_BETTER vs HIGHER_IS_BETTER
+    const lowerInd: any = await service.createIndicator(
+      'proj-1',
+      {
+        code: 'IND-LOW-1',
+        name: 'Processing Delay Days',
+        unit: 'days',
+        measurementMethod: 'NUMBER',
+        direction: 'LOWER_IS_BETTER',
+        baselineValue: 20,
+        targetValue: 10,
+      },
+      coordinator
+    );
+    expect(lowerInd.direction).toBe(KpiDirection.LOWER_IS_BETTER);
+
+    const phys: any = await service.recordPhysicalAccomplishment(
+      'proj-1',
+      {
+        indicatorId: lowerInd.id,
+        quantityAchieved: 15,
+        physicalActualPercent: 70,
+        milestonesCompleted: 2,
+        deliverablesSummary: 'Reduced processing delay halfway from 20 to 15 days.',
+        documentId: 'doc-1',
+      },
+      coordinator
+    );
+    // LOWER_IS_BETTER (baseline 20 -> target 10, actual 15) = 50% achievement
+    expect(phys.accomplishment.physicalActualPercent).toBe(50);
+    expect(auditTrail.log).toHaveBeenCalled();
   });
 });

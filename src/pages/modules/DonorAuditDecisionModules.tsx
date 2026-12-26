@@ -65,7 +65,7 @@ export const DonorProjectsWorkspace: React.FC<{
   mode?: 'projects' | 'register' | 'donors' | 'add-donor' | 'budget' | 'physical' | 'risks' | 'reports';
 }> = ({ mode = 'projects' }) => {
   const { data: store, isLoading, error, refetch } = useSpmsData();
-  const { user, canCreate, canUpdate, canExport } = useAuth();
+  const { user, canCreate, canUpdate, canApprove, canReview, canExport } = useAuth();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -1038,6 +1038,106 @@ export const DonorProjectsWorkspace: React.FC<{
               </p>
             </div>
 
+            {user?.role !== 'DONOR_COORDINATOR' && (canApprove('donor_projects') || canReview('donor_projects')) && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#1166A5]">
+                  Institutional Governance & Approval Actions
+                </h4>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {detailProject.status === 'pending_approval' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await spmsService.approveDonorProject(
+                              detailProject.id,
+                              'APPROVED',
+                              'Approved by institutional authority.'
+                            );
+                            await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                            setDetailProject((prev) => (prev ? { ...prev, status: 'approved' } : prev));
+                            notify({ type: 'success', title: 'Project Approved', message: `${detailProject.code} approved.` });
+                          } catch (err) {
+                            notify({ type: 'error', title: 'Approval Failed', message: (err as Error).message });
+                          }
+                        }}
+                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Approve Registration & Budget
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await spmsService.approveDonorProject(
+                              detailProject.id,
+                              'RETURNED',
+                              'Returned to coordinator for clarification.'
+                            );
+                            await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                            setDetailProject((prev) => (prev ? { ...prev, status: 'draft' } : prev));
+                            notify({ type: 'info', title: 'Returned to Draft', message: `${detailProject.code} returned.` });
+                          } catch (err) {
+                            notify({ type: 'error', title: 'Action Failed', message: (err as Error).message });
+                          }
+                        }}
+                        className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800"
+                      >
+                        Return to Draft
+                      </button>
+                    </>
+                  )}
+                  {detailProject.closureRequestedAt && detailProject.status !== 'closed' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await spmsService.approveProjectClosure(
+                            detailProject.id,
+                            'CLOSED',
+                            'Institutional closure approved after final deliverables and audit checks.'
+                          );
+                          await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                          setDetailProject((prev) => (prev ? { ...prev, status: 'closed' } : prev));
+                          notify({ type: 'success', title: 'Project Closed', message: `${detailProject.code} formally closed.` });
+                        } catch (err) {
+                          notify({ type: 'error', title: 'Closure Failed', message: (err as Error).message });
+                        }
+                      }}
+                      className="rounded-xl bg-[#1166A5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0D4D82]"
+                    >
+                      Approve Formal Project Closure
+                    </button>
+                  )}
+                  {(store.projectBudgetRevisions || [])
+                    .filter((rev) => rev.projectId === detailProject.id && rev.status === 'pending_approval')
+                    .map((rev) => (
+                      <button
+                        key={rev.id}
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await spmsService.reviewBudgetRevision(
+                              rev.id,
+                              'APPROVED',
+                              'Budget revision approved by institutional leadership.'
+                            );
+                            await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                            notify({ type: 'success', title: 'Budget Revision Approved', message: rev.reason });
+                          } catch (err) {
+                            notify({ type: 'error', title: 'Revision Failed', message: (err as Error).message });
+                          }
+                        }}
+                        className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                      >
+                        Approve Revision ({rev.amount.toLocaleString()} {rev.currency})
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#64748B]">
                 Expenditure Log ({detailExpenditures.length})
@@ -1057,6 +1157,7 @@ export const DonorProjectsWorkspace: React.FC<{
                         <th className="px-3 py-2 text-right">Amount (ETB)</th>
                         <th className="px-3 py-2">Recorded By</th>
                         <th className="px-3 py-2">Date</th>
+                        <th className="px-3 py-2">Status</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1068,6 +1169,31 @@ export const DonorProjectsWorkspace: React.FC<{
                           <td className="px-3 py-2 text-right font-semibold text-[#1166A5]">{exp.amountEtb.toLocaleString()}</td>
                           <td className="px-3 py-2">{exp.recordedBy}</td>
                           <td className="px-3 py-2">{exp.recordedAt}</td>
+                          <td className="px-3 py-2">
+                            {exp.verificationStatus === 'pending' && user?.role !== 'DONOR_COORDINATOR' && (canApprove('donor_projects') || canReview('donor_projects')) ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await spmsService.verifyDonorExpenditure(
+                                      exp.id,
+                                      'VERIFIED',
+                                      'Verified against project receipt.'
+                                    );
+                                    await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+                                    notify({ type: 'success', title: 'Expenditure Verified', message: exp.category });
+                                  } catch (err) {
+                                    notify({ type: 'error', title: 'Verification Failed', message: (err as Error).message });
+                                  }
+                                }}
+                                className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white"
+                              >
+                                Verify
+                              </button>
+                            ) : (
+                              <StatusBadge status={exp.verificationStatus || 'verified'} />
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1077,7 +1203,7 @@ export const DonorProjectsWorkspace: React.FC<{
                         <td className="px-3 py-2 text-right text-[#1166A5]">
                           {detailExpenditures.reduce((sum, e) => sum + e.amountEtb, 0).toLocaleString()}
                         </td>
-                        <td className="px-3 py-2" colSpan={2} />
+                        <td className="px-3 py-2" colSpan={3} />
                       </tr>
                     </tfoot>
                   </table>

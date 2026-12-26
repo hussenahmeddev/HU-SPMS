@@ -176,12 +176,46 @@ export class PerformanceReportEntity {
   orgUnitId: string;
 
   @Index()
-  @Column({ name: 'objective_id', type: 'varchar', length: 36 })
-  objectiveId: string;
+  @Column({ name: 'objective_id', type: 'varchar', length: 36, nullable: true })
+  objectiveId: string | null;
 
   @Index()
-  @Column({ name: 'kpi_id', type: 'varchar', length: 36 })
-  kpiId: string;
+  @Column({ name: 'kpi_id', type: 'varchar', length: 36, nullable: true })
+  kpiId: string | null;
+
+  @Index()
+  @Column({ name: 'project_id', type: 'varchar', length: 36, nullable: true })
+  projectId: string | null;
+
+  @Column({ name: 'donor_report_category', type: 'varchar', length: 30, nullable: true })
+  donorReportCategory: string | null;
+
+  @Column({ name: 'financial_summary_json', type: 'json', nullable: true })
+  financialSummaryJson: Record<string, unknown> | null;
+
+  @Column({ name: 'physical_summary_json', type: 'json', nullable: true })
+  physicalSummaryJson: Record<string, unknown> | null;
+
+  @Column({ name: 'risk_assessment', type: 'text', nullable: true })
+  riskAssessment: string | null;
+
+  @Column({ name: 'lessons_learned', type: 'text', nullable: true })
+  lessonsLearned: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  recommendations: string | null;
+
+  @Column({ name: 'expected_remaining_outputs', type: 'text', nullable: true })
+  expectedRemainingOutputs: string | null;
+
+  @Column({ name: 'milestone_progress', type: 'text', nullable: true })
+  milestoneProgress: string | null;
+
+  @Column({ name: 'deliverable_status', type: 'text', nullable: true })
+  deliverableStatus: string | null;
+
+  @Column({ name: 'donor_template_ref', type: 'varchar', length: 160, nullable: true })
+  donorTemplateRef: string | null;
 
   @Column({ name: 'planned_target', type: 'decimal', precision: 14, scale: 2 })
   plannedTarget: number;
