@@ -16,6 +16,7 @@ import { AuditTrailService } from './common/utilities/audit-trail.service';
 import { appConfig, authConfig, storageConfig } from './config/app.config';
 import { databaseConfig } from './config/database.config';
 import { ALL_ENTITIES } from './database/data-source';
+import { AuditController, AuditService } from './modules/audit/audit.module';
 import { AuthController, AuthService } from './modules/auth/auth.module';
 import { JwtStrategy } from './modules/auth/jwt.strategy';
 import { DashboardsController, DashboardsService } from './modules/dashboards/dashboards.module';
@@ -74,6 +75,7 @@ export class HealthController {
     KpiReportingController,
     OperationsController,
     DonorController,
+    AuditController,
     DashboardsController,
   ],
   providers: [
@@ -85,6 +87,7 @@ export class HealthController {
     KpiReportingService,
     OperationsService,
     DonorService,
+    AuditService,
     DashboardsService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

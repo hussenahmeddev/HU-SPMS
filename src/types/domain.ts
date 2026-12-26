@@ -33,8 +33,10 @@ export type ResourceType =
   | 'kpis'
   | 'reports'
   | 'donor_projects'
+  | 'audit_planning'
   | 'audit_findings'
   | 'corrective_actions'
+  | 'audit_reports'
   | 'evidence'
   | 'decision_support'
   | 'integrations'
@@ -425,7 +427,13 @@ export interface EvidenceDocument {
   isConfidential?: boolean;
   uploadedBy: string;
   uploadedAt: string;
-  verificationStatus: 'pending' | 'verified' | 'rejected' | 'missing';
+  verificationStatus:
+    | 'pending'
+    | 'under_review'
+    | 'verified'
+    | 'rejected'
+    | 'additional_evidence_required'
+    | 'missing';
   verifiedBy?: string;
   verifiedAt?: string;
   reviewComment?: string;
@@ -700,21 +708,69 @@ export interface ProjectPhysicalAccomplishment {
   recordedAt: string;
 }
 
+export type AuditFindingStatus =
+  | 'draft'
+  | 'under_review'
+  | 'open'
+  | 'issued'
+  | 'management_response_pending'
+  | 'corrective_action_pending'
+  | 'in_progress'
+  | 'resolved'
+  | 'closed';
+
 export interface AuditFinding {
   id: string;
   code: string;
   title: string;
+  assignmentId?: string;
   reportId?: string;
+  relatedEntityType?: string;
+  relatedEntityId?: string;
   orgUnitId: string;
   orgUnitName: string;
+  responsibleUnitId?: string;
+  responsibleUnitName?: string;
+  assignedPersonId?: string;
+  assignedPersonName?: string;
   severity: 'critical' | 'high' | 'medium' | 'low';
-  status: 'open' | 'in_progress' | 'resolved';
-  findingType: 'compliance' | 'evidence_gap' | 'data_variance' | 'delay';
+  status: AuditFindingStatus;
+  findingType: 'compliance' | 'evidence_gap' | 'data_variance' | 'delay' | 'financial' | 'governance';
+  findingCategory?: string;
   description: string;
+  auditCriteria?: string;
+  observedCondition?: string;
+  supportingEvidenceIds?: string[];
+  rootCause?: string;
+  riskImpact?: string;
   recommendation: string;
+  findingDate?: string;
+  responseDeadline?: string;
+  managementResponse?: string;
+  managementRespondedBy?: string;
+  managementRespondedAt?: string;
+  closedBy?: string;
+  closedAt?: string;
+  history?: Array<{
+    timestamp: string;
+    actorName: string;
+    action: string;
+    details: string;
+  }>;
   auditorName: string;
   createdAt: string;
 }
+
+export type CorrectiveActionStatus =
+  | 'pending'
+  | 'assigned'
+  | 'in_progress'
+  | 'submitted_for_verification'
+  | 'returned_for_action'
+  | 'completed'
+  | 'overdue'
+  | 'verified'
+  | 'closed';
 
 export interface CorrectiveAction {
   id: string;
@@ -722,11 +778,220 @@ export interface CorrectiveAction {
   orgUnitId: string;
   orgUnitName: string;
   title: string;
+  actionDescription?: string;
+  expectedOutcome?: string;
   assignedTo: string;
+  assignedToUserId?: string;
+  startDate?: string;
   dueDate: string;
-  status: 'pending' | 'in_progress' | 'overdue' | 'completed' | 'verified';
+  priority?: 'critical' | 'high' | 'medium' | 'low';
+  progressPercent?: number;
+  status: CorrectiveActionStatus;
   evidenceSubmitted: boolean;
+  evidenceIds?: string[];
+  completionNotes?: string;
+  submittedBy?: string;
+  submittedAt?: string;
+  completionDate?: string;
+  verificationStatus?: 'pending' | 'under_review' | 'verified' | 'returned';
+  verifiedBy?: string;
+  verifiedAt?: string;
   auditorRemarks?: string;
+  history?: Array<{
+    timestamp: string;
+    actorName: string;
+    action: string;
+    details: string;
+  }>;
+}
+
+export interface AuditSchedule {
+  id: string;
+  code: string;
+  title: string;
+  auditType: string;
+  academicYearId?: string;
+  strategicPeriodId?: string;
+  reportingPeriodId?: string;
+  plannedStartDate: string;
+  plannedEndDate: string;
+  actualStartDate?: string;
+  actualEndDate?: string;
+  status: 'planned' | 'in_progress' | 'delayed' | 'completed' | 'cancelled';
+  leadAuditorId: string;
+  leadAuditorName: string;
+  description?: string;
+}
+
+export interface AuditScope {
+  id: string;
+  assignmentId: string;
+  objectives: string;
+  organizationalCoverage: string[];
+  recordsCovered: string;
+  reportingPeriodLabel?: string;
+  auditCriteria: string;
+  evaluationMethods: string;
+  applicablePolicies: string;
+  scopeLimitations?: string;
+  expectedDeliverables: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdBy?: string;
+}
+
+export interface AuditAssignment {
+  id: string;
+  code: string;
+  scheduleId: string;
+  title: string;
+  orgUnitId: string;
+  orgUnitName: string;
+  leadAuditorId: string;
+  leadAuditorName: string;
+  assignedAuditorIds: string[];
+  assignedAuditorNames: string[];
+  reviewerId?: string;
+  reviewerName?: string;
+  linkedEntityType: 'REPORT' | 'PROJECT' | 'KPI' | 'OBJECTIVE' | 'ACTION_PLAN' | 'PROCESS' | 'UNIT' | 'STUDENT';
+  linkedEntityId?: string;
+  reportingPeriodId?: string;
+  allowConfidential?: boolean;
+  allowStudentRecords?: boolean;
+  status: 'assigned' | 'in_progress' | 'under_review' | 'completed' | 'on_hold';
+  progressPercent: number;
+  dueDate: string;
+  completedAt?: string;
+  notes?: string;
+  scope?: AuditScope | null;
+  history?: Array<{
+    timestamp: string;
+    actorName: string;
+    action: string;
+    details: string;
+  }>;
+}
+
+export interface PerformanceEvaluation {
+  id: string;
+  code: string;
+  assignmentId?: string;
+  evaluationType: 'STRATEGIC_PLAN' | 'KPI' | 'OBJECTIVE' | 'ACTION_PLAN';
+  targetEntityId: string;
+  targetLabel?: string;
+  orgUnitId: string;
+  orgUnitName: string;
+  reportingPeriodLabel?: string;
+  rating: 'EXEMPLARY' | 'SATISFACTORY' | 'NEEDS_IMPROVEMENT' | 'UNSATISFACTORY' | 'INCONSISTENT';
+  alignmentScore?: number;
+  verifiedActual?: string;
+  reportedActual?: string;
+  calculationVerified: boolean;
+  evidenceSufficient: boolean;
+  observations: string;
+  gapsIdentified?: string;
+  recommendations: string;
+  evaluatorName: string;
+  createdAt: string;
+}
+
+export interface ReportInspection {
+  id: string;
+  reportId: string;
+  assignmentId?: string;
+  orgUnitId: string;
+  inspectionOutcome: 'VERIFIED_COMPLETE' | 'REQUIRES_FURTHER_REVIEW' | 'INCONSISTENT_DATA' | 'INSUFFICIENT_EVIDENCE';
+  completenessVerified: boolean;
+  periodVerified: boolean;
+  sourceConsistencyVerified: boolean;
+  observations: string;
+  inconsistenciesFound?: string;
+  flaggedForInvestigation: boolean;
+  inspectorName: string;
+  inspectedAt: string;
+  history?: Array<{
+    timestamp: string;
+    inspectorName: string;
+    outcome: string;
+    observations: string;
+    flagged: boolean;
+  }>;
+}
+
+export interface EvidenceVerificationRecord {
+  id: string;
+  documentId: string;
+  linkedRecordType?: string;
+  linkedRecordId?: string;
+  decision: EvidenceDocument['verificationStatus'];
+  auditorName: string;
+  comments?: string;
+  supportingObservations?: string;
+  verifiedAt: string;
+}
+
+export type AuditReportStatus =
+  | 'draft'
+  | 'submitted_for_review'
+  | 'returned_for_correction'
+  | 'approved'
+  | 'published';
+
+export interface AuditReport {
+  id: string;
+  code: string;
+  title: string;
+  auditType:
+    | 'AUDIT_PLANNING'
+    | 'STRATEGIC_PLAN_EVALUATION'
+    | 'KPI_EVALUATION'
+    | 'ORGANIZATIONAL_PERFORMANCE'
+    | 'DEPARTMENTAL_AUDIT'
+    | 'DONOR_PROJECT_AUDIT'
+    | 'FINANCIAL_BUDGET_REVIEW'
+    | 'EVIDENCE_VERIFICATION'
+    | 'CORRECTIVE_ACTION_FOLLOWUP'
+    | 'ANNUAL_INTERNAL_AUDIT'
+    | 'SPECIAL_AUDIT';
+  assignmentId?: string;
+  auditPeriod: string;
+  auditObjectives: string;
+  auditScope: string;
+  coveredOrgUnitIds: string[];
+  methodology: string;
+  evaluationCriteria: string;
+  inspectedRecordsSummary: string;
+  executiveSummary: string;
+  keyObservations: string;
+  findingIds: string[];
+  severitySummary?: Record<string, number>;
+  riskImpactAnalysis: string;
+  recommendations: string;
+  managementResponsesSummary?: string;
+  correctiveActionSummary?: string;
+  conclusion: string;
+  supportingEvidenceIds: string[];
+  status: AuditReportStatus;
+  versionNumber: number;
+  preparedBy: string;
+  preparedById?: string;
+  submittedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewComment?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdAt: string;
+}
+
+export interface AuditReportVersion {
+  id: string;
+  auditReportId: string;
+  versionNumber: number;
+  status: AuditReportStatus;
+  changedBy: string;
+  comment?: string;
+  createdAt: string;
 }
 
 export interface AuditTrailEntry {
@@ -738,6 +1003,9 @@ export interface AuditTrailEntry {
   entityType: string;
   entityId: string;
   summary: string;
+  previousValues?: Record<string, unknown> | null;
+  updatedValues?: Record<string, unknown> | null;
+  modificationReason?: string;
   ipAddress: string;
   severity: 'info' | 'warning' | 'security';
 }

@@ -1022,6 +1022,11 @@ export class KpiReportingService {
   }
 
   async reviewReport(id: string, dto: ReviewReportDto, actor: AuthenticatedUser) {
+    if (actor.roles.includes(CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)) {
+      throw new ForbiddenException(
+        'Internal Auditors cannot alter original performance report status. Record independent observations via report inspection.'
+      );
+    }
     const report = await this.reportRepo.findOne({ where: { id } });
     if (!report) throw new NotFoundException('Report not found');
 

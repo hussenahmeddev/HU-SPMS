@@ -8,12 +8,18 @@ import {
 import { Reflector } from '@nestjs/core';
 import {
   AccountStatus,
+  AuditReportStatus,
+  AuditSeverity,
   CoreActorRole,
+  CorrectiveActionStatus,
+  FindingStatus,
   KpiDirection,
   KpiMeasurementType,
+  OrgUnitType,
   PeriodStatus,
   ReportStatus,
   ReportingPeriodType,
+  VerificationStatus,
 } from '../common/enums/domain.enums';
 import { OrgScopeGuard, PermissionsGuard, RolesGuard } from '../common/guards/auth.guards';
 import { calculateKpiAchievement } from '../common/utilities/kpi-calculator';
@@ -21,6 +27,7 @@ import {
   filterAnnouncementsForUser,
   isAnnouncementVisible,
 } from '../common/utilities/announcement-access';
+import { AuditService } from '../modules/audit/audit.module';
 import { AuthService } from '../modules/auth/auth.module';
 import { DonorService } from '../modules/donor/donor.module';
 import { KpiReportingService } from '../modules/kpi-reporting/kpi-reporting.module';
@@ -3621,5 +3628,406 @@ describe('HU-SPMS Actor 6: DonorService Governance, Scoping & Financial Integrit
     // LOWER_IS_BETTER (baseline 20 -> target 10, actual 15) = 50% achievement
     expect(phys.accomplishment.physicalActualPercent).toBe(50);
     expect(auditTrail.log).toHaveBeenCalled();
+  });
+});
+
+describe('HU-SPMS Actor 7: Internal Auditor Governance, Scoping & Audit Lifecycle', () => {
+  function buildAuditService() {
+    const scheduleRepo = createMockRepo([
+      {
+        id: 'sch-1',
+        code: 'ASCH-2026-001',
+        title: 'Q2 Institutional Audit',
+        auditType: 'PERFORMANCE',
+        plannedStartDate: '2026-12-01',
+        plannedEndDate: '2027-01-20',
+        status: 'IN_PROGRESS',
+        leadAuditorId: 'u-aud',
+        createdById: 'u-aud',
+      },
+    ]);
+    const assignmentRepo = createMockRepo([
+      {
+        id: 'asn-1',
+        code: 'AASN-2026-001',
+        scheduleId: 'sch-1',
+        title: 'CCI Q2 Audit',
+        orgUnitId: 'org-cci',
+        leadAuditorId: 'u-aud',
+        assignedAuditorIdsJson: ['u-aud'],
+        reviewerId: 'u-pres',
+        allowConfidential: false,
+        allowStudentRecords: false,
+        status: 'IN_PROGRESS',
+        progressPercent: 50,
+        dueDate: '2027-01-15',
+        createdById: 'u-aud',
+      },
+    ]);
+    const scopeRepo = createMockRepo([
+      {
+        id: 'sc-1',
+        assignmentId: 'asn-1',
+        objectives: 'Verify CCI Q2 KPIs and reports',
+        organizationalCoverageJson: ['org-cci', 'org-se'],
+        recordsCovered: 'Q2 Reports & KPIs',
+        auditCriteria: 'HU SP 2025-2030',
+        evaluationMethods: 'Sampling & Verification',
+        applicablePolicies: 'HU Policy',
+        expectedDeliverables: 'Audit Report',
+        createdById: 'u-aud',
+      },
+    ]);
+    const evalRepo = createMockRepo<any>([]);
+    const inspectionRepo = createMockRepo<any>([]);
+    const evVerifRepo = createMockRepo<any>([]);
+    const auditReportRepo = createMockRepo<any>([]);
+    const auditReportVerRepo = createMockRepo<any>([]);
+    const findingRepo = createMockRepo<any>([]);
+    const caRepo = createMockRepo<any>([]);
+    const docRepo = createMockRepo([
+      {
+        id: 'doc-se',
+        title: 'SE Exam Sheet',
+        orgUnitId: 'org-se',
+        reportId: 'rep-se',
+        isConfidential: false,
+        uploadedById: 'u-dept',
+        verificationStatus: VerificationStatus.PENDING,
+      },
+      {
+        id: 'doc-conf',
+        title: 'Confidential Grant Voucher',
+        orgUnitId: 'org-se',
+        reportId: 'rep-se',
+        isConfidential: true,
+        uploadedById: 'u-dept',
+        verificationStatus: VerificationStatus.PENDING,
+      },
+      {
+        id: 'doc-out',
+        title: 'Unassigned CBE Document',
+        orgUnitId: 'org-cbe',
+        isConfidential: false,
+        uploadedById: 'u-cbe',
+        verificationStatus: VerificationStatus.PENDING,
+      },
+    ]);
+    const reportRepo = createMockRepo([
+      {
+        id: 'rep-se',
+        code: 'RPT-Q2-SE-001',
+        title: 'SE Q2 Report',
+        orgUnitId: 'org-se',
+        reportingPeriodLabel: 'FY 2026/27 Quarter 2',
+        status: ReportStatus.SUBMITTED,
+        preparedById: 'u-dept',
+        submittedAt: new Date('2026-12-15T10:00:00Z'),
+      },
+      {
+        id: 'rep-cbe',
+        code: 'RPT-Q2-CBE-001',
+        title: 'CBE Q2 Report',
+        orgUnitId: 'org-cbe',
+        reportingPeriodLabel: 'FY 2026/27 Quarter 2',
+        status: ReportStatus.SUBMITTED,
+        preparedById: 'u-cbe',
+        submittedAt: new Date('2026-12-15T10:00:00Z'),
+      },
+    ]);
+    const orgUnitRepo = createMockRepo([
+      { id: 'org-hu', code: 'HU-00', name: 'Haramaya University', type: OrgUnitType.UNIVERSITY, parentId: null, isActive: true },
+      { id: 'org-cci', code: 'COL-CCI', name: 'CCI', type: OrgUnitType.COLLEGE, parentId: 'org-hu', isActive: true },
+      { id: 'org-se', code: 'DEP-SE', name: 'SE Dept', type: OrgUnitType.DEPARTMENT, parentId: 'org-cci', isActive: true },
+      { id: 'org-cbe', code: 'COL-CBE', name: 'CBE', type: OrgUnitType.COLLEGE, parentId: 'org-hu', isActive: true },
+    ]);
+    const kpiRepo = createMockRepo([
+      { id: 'kpi-1', code: 'KPI-1', orgUnitId: 'org-se', name: 'Exit Exam Pass Rate' },
+    ]);
+    const objRepo = createMockRepo([{ id: 'obj-1', code: 'SO-1', assignedUnitId: 'org-se' }]);
+    const planRepo = createMockRepo([{ id: 'plan-1', code: 'HU-SP-2025' }]);
+    const actionPlanRepo = createMockRepo([{ id: 'ap-1', orgUnitId: 'org-se' }]);
+    const rpRepo = createMockRepo([
+      {
+        id: 'rp-q2',
+        name: 'FY 2026/27 Quarter 2',
+        periodType: ReportingPeriodType.QUARTERLY,
+        submissionDeadline: '2027-01-10',
+        status: PeriodStatus.OPEN,
+      },
+    ]);
+    const logRepo = createMockRepo([]);
+    const notifRepo = createMockRepo([]);
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const dataSource = {
+      transaction: async (cb: (em: any) => Promise<any>) =>
+        cb({
+          findOne: async (entity: any, opts: any) => {
+            if (entity.name === 'AuditReportEntity') return auditReportRepo.findOne(opts);
+            return null;
+          },
+          create: (_entity: any, data: any) => ({ ...data }),
+          save: async (data: any) => {
+            if (data.auditReportId) return auditReportVerRepo.save(data);
+            return auditReportRepo.save(data);
+          },
+        }),
+    };
+
+    const service = new AuditService(
+      dataSource as any,
+      scheduleRepo as any,
+      assignmentRepo as any,
+      scopeRepo as any,
+      evalRepo as any,
+      inspectionRepo as any,
+      evVerifRepo as any,
+      auditReportRepo as any,
+      auditReportVerRepo as any,
+      findingRepo as any,
+      caRepo as any,
+      docRepo as any,
+      reportRepo as any,
+      orgUnitRepo as any,
+      kpiRepo as any,
+      objRepo as any,
+      planRepo as any,
+      actionPlanRepo as any,
+      rpRepo as any,
+      logRepo as any,
+      notifRepo as any,
+      auditTrail as any
+    );
+
+    return {
+      service,
+      reportRepo,
+      docRepo,
+      evVerifRepo,
+      findingRepo,
+      caRepo,
+      auditReportRepo,
+      auditTrail,
+    };
+  }
+
+  const auditor = {
+    userId: 'u-aud',
+    fullName: 'Dawit Hailemariam',
+    roles: [CoreActorRole.INTERNAL_AUDITOR_EVALUATOR],
+    permissions: [
+      'audit_planning:view',
+      'audit_planning:create',
+      'audit_planning:update',
+      'audit_planning:approve',
+      'audit_findings:view',
+      'audit_findings:create',
+      'audit_findings:update',
+      'audit_findings:approve',
+      'corrective_actions:view',
+      'corrective_actions:create',
+      'corrective_actions:update',
+      'corrective_actions:approve',
+      'audit_reports:view',
+      'audit_reports:create',
+      'audit_reports:update',
+      'audit_reports:submit',
+      'evidence:review',
+    ],
+  } as any;
+
+  const deptHead = {
+    userId: 'u-dept',
+    fullName: 'Hussen Ahmed',
+    orgUnitId: 'org-se',
+    subordinateOrgUnitIds: [],
+    roles: [CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON],
+    permissions: ['audit_findings:update', 'corrective_actions:update'],
+  } as any;
+
+  const president = {
+    userId: 'u-pres',
+    fullName: 'Prof. Jemal Yousuf',
+    roles: [CoreActorRole.UNIVERSITY_PRESIDENT_VICE_PRESIDENT],
+    permissions: ['audit_reports:view', 'audit_reports:review', 'audit_reports:approve', 'audit_planning:approve'],
+  } as any;
+
+  it('enforces assignment-based organizational scoping, confidential restrictions & read-only original records', async () => {
+    const { service, reportRepo } = buildAuditService();
+
+    // Auditor cannot inspect report outside authorized assignment coverage (org-cbe)
+    await expect(
+      service.inspectReport(
+        'rep-cbe',
+        { inspectionOutcome: 'VERIFIED_COMPLETE', observations: 'Out of scope check' },
+        auditor
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Auditor cannot verify confidential document when assignment allowConfidential = false
+    await expect(
+      service.verifyEvidenceExtended(
+        'doc-conf',
+        { status: VerificationStatus.VERIFIED, comments: 'Attempted confidential access' },
+        auditor
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Separate report inspection leaves original report status intact
+    const insp: any = await service.inspectReport(
+      'rep-se',
+      {
+        assignmentId: 'asn-1',
+        inspectionOutcome: 'REQUIRES_FURTHER_REVIEW',
+        observations: 'Minor variance found in diagnostic sheet.',
+        flaggedForInvestigation: true,
+      },
+      auditor
+    );
+    expect(insp.flaggedForInvestigation).toBe(true);
+    const originalReport = await reportRepo.findOne({ where: { id: 'rep-se' } });
+    expect(originalReport!.status).toBe(ReportStatus.SUBMITTED);
+
+    // Auditor cannot approve their own audit scope
+    await expect(service.approveScope('asn-1', auditor)).rejects.toBeInstanceOf(ForbiddenException);
+    const approvedScope: any = await service.approveScope('asn-1', president);
+    expect(approvedScope.approvedById).toBe('u-pres');
+  });
+
+  it('enforces finding closure gates, corrective action independence, evidence history, compliance metrics & audit report approvals', async () => {
+    const { service, evVerifRepo, findingRepo, auditReportRepo } = buildAuditService();
+
+    // Evidence verification records immutable decision history
+    await service.verifyEvidenceExtended(
+      'doc-se',
+      {
+        status: VerificationStatus.ADDITIONAL_EVIDENCE_REQUIRED,
+        comments: 'Missing exam committee chair signature.',
+      },
+      auditor
+    );
+    const verifs = await evVerifRepo.find({ where: { documentId: 'doc-se' } });
+    expect(verifs).toHaveLength(1);
+    expect(verifs[0].decision).toBe(VerificationStatus.ADDITIONAL_EVIDENCE_REQUIRED);
+
+    // Create finding & corrective action
+    const finding: any = await service.createFindingExtended(
+      {
+        title: 'Missing Committee Signature',
+        orgUnitId: 'org-se',
+        assignmentId: 'asn-1',
+        severity: AuditSeverity.HIGH,
+        status: FindingStatus.ISSUED,
+        description: 'Attendance annex unsigned.',
+        recommendation: 'Upload countersigned sheet.',
+      },
+      auditor
+    );
+
+    const ca: any = await service.createCorrectiveActionExtended(
+      {
+        findingId: finding.id,
+        orgUnitId: 'org-se',
+        title: 'Upload Countersigned Attendance Sheet',
+        assignedToName: 'Hussen Ahmed',
+        dueDate: '2027-01-20',
+      },
+      auditor
+    );
+
+    // Auditor cannot record management response or complete unit corrective action
+    await expect(
+      service.recordManagementResponse(finding.id, { response: 'Self-response attempt.' }, auditor)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.submitCorrectiveActionImplementation(
+        ca.id,
+        { completionNotes: 'Self-complete attempt', evidenceIds: ['doc-se'], submitForVerification: true },
+        auditor
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Cannot verify corrective action before unit submits it with evidence
+    await expect(
+      service.verifyCorrectiveAction(ca.id, { decision: 'CLOSED', remarks: 'Premature close' }, auditor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Department Head records management response and submits implementation with evidence
+    await service.recordManagementResponse(
+      finding.id,
+      { response: 'Department committee will sign and upload the annex.' },
+      deptHead
+    );
+    await service.submitCorrectiveActionImplementation(
+      ca.id,
+      {
+        completionNotes: 'Signed exam committee annex uploaded.',
+        evidenceIds: ['doc-se'],
+        submitForVerification: true,
+      },
+      deptHead
+    );
+
+    // Finding cannot close while linked corrective action is still unverified
+    await expect(
+      service.updateFinding(finding.id, { status: FindingStatus.CLOSED }, auditor)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Auditor verifies corrective action and then closes finding
+    const verifiedCa: any = await service.verifyCorrectiveAction(
+      ca.id,
+      { decision: 'CLOSED', remarks: 'Verified signed annex.' },
+      auditor
+    );
+    expect(verifiedCa.status).toBe(CorrectiveActionStatus.CLOSED);
+
+    await service.updateFinding(
+      finding.id,
+      { status: FindingStatus.CLOSED, supportingEvidenceIds: ['doc-se'], comment: 'Closed after verification' },
+      auditor
+    );
+    const closedFinding = await findingRepo.findOne({ where: { id: finding.id } });
+    expect(closedFinding!.status).toBe(FindingStatus.CLOSED);
+
+    // Dashboard compliance metrics reflect obligation-based calculation (1/1 for org-cci/org-se: org-se met, org-cci no report = 50%)
+    const dash = await service.getAuditorDashboardMetrics(auditor);
+    expect(dash.kpis.reportingComplianceRate).toBe(50);
+    expect(dash.kpis.totalAuditFindings).toBe(1);
+
+    // Audit report draft -> submit -> self-approval blocked -> President approves
+    const auditRpt: any = await service.saveAuditReport(
+      {
+        title: 'Q2 CCI Audit Report',
+        auditType: 'ORGANIZATIONAL_PERFORMANCE',
+        assignmentId: 'asn-1',
+        auditPeriod: 'FY 2026/27 Quarter 2',
+        auditObjectives: 'Verify Q2 performance.',
+        auditScope: 'CCI and SE.',
+        coveredOrgUnitIds: ['org-cci', 'org-se'],
+        methodology: 'Inspection',
+        evaluationCriteria: 'HU Policy',
+        inspectedRecordsSummary: 'RPT-Q2-SE-001',
+        executiveSummary: 'Controls effective.',
+        keyObservations: '1 finding resolved.',
+        findingIds: [finding.id],
+        riskImpactAnalysis: 'Low',
+        recommendations: 'Maintain controls',
+        conclusion: 'Satisfactory',
+      },
+      auditor
+    );
+    await service.submitAuditReport(auditRpt.id, auditor);
+    await expect(
+      service.reviewAuditReport(auditRpt.id, { decision: AuditReportStatus.APPROVED }, auditor)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const approvedRpt: any = await service.reviewAuditReport(
+      auditRpt.id,
+      { decision: AuditReportStatus.APPROVED, comment: 'Approved for institutional archive.' },
+      president
+    );
+    expect(approvedRpt.status).toBe(AuditReportStatus.APPROVED);
+    const storedRpt = await auditReportRepo.findOne({ where: { id: auditRpt.id } });
+    expect(storedRpt!.approvedById).toBe('u-pres');
   });
 });

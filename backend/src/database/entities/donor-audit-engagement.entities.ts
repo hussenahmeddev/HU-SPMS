@@ -7,6 +7,9 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import {
+  AuditAssignmentStatus,
+  AuditReportStatus,
+  AuditScheduleStatus,
   AuditSeverity,
   CoreActorRole,
   CorrectiveActionStatus,
@@ -833,23 +836,93 @@ export class AuditFindingEntity {
   @Column({ name: 'report_id', type: 'varchar', length: 36, nullable: true })
   reportId: string | null;
 
+  @Index()
+  @Column({ name: 'assignment_id', type: 'varchar', length: 36, nullable: true })
+  assignmentId: string | null;
+
+  @Column({ name: 'related_entity_type', type: 'varchar', length: 40, nullable: true })
+  relatedEntityType: string | null;
+
+  @Column({ name: 'related_entity_id', type: 'varchar', length: 36, nullable: true })
+  relatedEntityId: string | null;
+
+  @Column({ name: 'finding_category', type: 'varchar', length: 60, default: 'COMPLIANCE' })
+  findingCategory: string;
+
   @Column({ type: 'enum', enum: AuditSeverity })
   severity: AuditSeverity;
 
-  @Column({ type: 'enum', enum: FindingStatus, default: FindingStatus.OPEN })
+  @Column({ type: 'enum', enum: FindingStatus, default: FindingStatus.DRAFT })
   status: FindingStatus;
 
   @Column({ type: 'text' })
   description: string;
 
+  @Column({ name: 'audit_criteria', type: 'text', nullable: true })
+  auditCriteria: string | null;
+
+  @Column({ name: 'observed_condition', type: 'text', nullable: true })
+  observedCondition: string | null;
+
+  @Column({ name: 'supporting_evidence_ids_json', type: 'json', nullable: true })
+  supportingEvidenceIdsJson: string[] | null;
+
+  @Column({ name: 'root_cause', type: 'text', nullable: true })
+  rootCause: string | null;
+
+  @Column({ name: 'risk_impact', type: 'text', nullable: true })
+  riskImpact: string | null;
+
   @Column({ type: 'text' })
   recommendation: string;
+
+  @Column({ name: 'responsible_unit_id', type: 'varchar', length: 36, nullable: true })
+  responsibleUnitId: string | null;
+
+  @Column({ name: 'assigned_person_id', type: 'varchar', length: 36, nullable: true })
+  assignedPersonId: string | null;
+
+  @Column({ name: 'assigned_person_name', type: 'varchar', length: 140, nullable: true })
+  assignedPersonName: string | null;
+
+  @Column({ name: 'finding_date', type: 'date', nullable: true })
+  findingDate: string | null;
+
+  @Column({ name: 'response_deadline', type: 'date', nullable: true })
+  responseDeadline: string | null;
+
+  @Column({ name: 'management_response', type: 'text', nullable: true })
+  managementResponse: string | null;
+
+  @Column({ name: 'management_responded_by_id', type: 'varchar', length: 36, nullable: true })
+  managementRespondedById: string | null;
+
+  @Column({ name: 'management_responded_at', type: 'datetime', nullable: true })
+  managementRespondedAt: Date | null;
+
+  @Column({ name: 'reviewed_by_id', type: 'varchar', length: 36, nullable: true })
+  reviewedById: string | null;
+
+  @Column({ name: 'reviewed_at', type: 'datetime', nullable: true })
+  reviewedAt: Date | null;
+
+  @Column({ name: 'closed_by_id', type: 'varchar', length: 36, nullable: true })
+  closedById: string | null;
+
+  @Column({ name: 'closed_at', type: 'datetime', nullable: true })
+  closedAt: Date | null;
+
+  @Column({ name: 'history_json', type: 'json', nullable: true })
+  historyJson: Array<Record<string, unknown>> | null;
 
   @Column({ name: 'auditor_id', type: 'varchar', length: 36 })
   auditorId: string;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
 }
 
 @Entity('corrective_actions')
@@ -868,11 +941,53 @@ export class CorrectiveActionEntity {
   @Column({ type: 'varchar', length: 220 })
   title: string;
 
+  @Column({ name: 'action_description', type: 'text', nullable: true })
+  actionDescription: string | null;
+
+  @Column({ name: 'expected_outcome', type: 'text', nullable: true })
+  expectedOutcome: string | null;
+
+  @Column({ name: 'assigned_to_user_id', type: 'varchar', length: 36, nullable: true })
+  assignedToUserId: string | null;
+
   @Column({ name: 'assigned_to_name', type: 'varchar', length: 140 })
   assignedToName: string;
 
+  @Column({ name: 'start_date', type: 'date', nullable: true })
+  startDate: string | null;
+
   @Column({ name: 'due_date', type: 'date' })
   dueDate: string;
+
+  @Column({ type: 'varchar', length: 20, default: 'MEDIUM' })
+  priority: string;
+
+  @Column({ name: 'progress_percent', type: 'decimal', precision: 5, scale: 2, default: 0 })
+  progressPercent: number;
+
+  @Column({ name: 'evidence_ids_json', type: 'json', nullable: true })
+  evidenceIdsJson: string[] | null;
+
+  @Column({ name: 'completion_notes', type: 'text', nullable: true })
+  completionNotes: string | null;
+
+  @Column({ name: 'submitted_by_id', type: 'varchar', length: 36, nullable: true })
+  submittedById: string | null;
+
+  @Column({ name: 'submitted_at', type: 'datetime', nullable: true })
+  submittedAt: Date | null;
+
+  @Column({ name: 'completion_date', type: 'date', nullable: true })
+  completionDate: string | null;
+
+  @Column({ name: 'verification_status', type: 'varchar', length: 30, default: 'PENDING' })
+  verificationStatus: string;
+
+  @Column({ name: 'verified_by_id', type: 'varchar', length: 36, nullable: true })
+  verifiedById: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime', nullable: true })
+  verifiedAt: Date | null;
 
   @Column({ type: 'enum', enum: CorrectiveActionStatus, default: CorrectiveActionStatus.PENDING })
   status: CorrectiveActionStatus;
@@ -880,8 +995,14 @@ export class CorrectiveActionEntity {
   @Column({ name: 'auditor_remarks', type: 'text', nullable: true })
   auditorRemarks: string | null;
 
+  @Column({ name: 'history_json', type: 'json', nullable: true })
+  historyJson: Array<Record<string, unknown>> | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
 }
 
 @Entity('audit_logs')
@@ -908,11 +1029,484 @@ export class AuditLogEntity {
   @Column({ type: 'text' })
   summary: string;
 
+  @Column({ name: 'previous_values_json', type: 'json', nullable: true })
+  previousValuesJson: Record<string, unknown> | null;
+
+  @Column({ name: 'updated_values_json', type: 'json', nullable: true })
+  updatedValuesJson: Record<string, unknown> | null;
+
+  @Column({ name: 'modification_reason', type: 'text', nullable: true })
+  modificationReason: string | null;
+
   @Column({ name: 'correlation_id', type: 'varchar', length: 64 })
   correlationId: string;
 
   @Column({ name: 'ip_address', type: 'varchar', length: 64, nullable: true })
   ipAddress: string | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+}
+
+@Entity('audit_schedules')
+export class AuditScheduleEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 40 })
+  code: string;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Column({ name: 'audit_type', type: 'varchar', length: 40, default: 'PERFORMANCE' })
+  auditType: string;
+
+  @Column({ name: 'academic_year_id', type: 'varchar', length: 36, nullable: true })
+  academicYearId: string | null;
+
+  @Column({ name: 'strategic_period_id', type: 'varchar', length: 36, nullable: true })
+  strategicPeriodId: string | null;
+
+  @Column({ name: 'reporting_period_id', type: 'varchar', length: 36, nullable: true })
+  reportingPeriodId: string | null;
+
+  @Column({ name: 'planned_start_date', type: 'date' })
+  plannedStartDate: string;
+
+  @Column({ name: 'planned_end_date', type: 'date' })
+  plannedEndDate: string;
+
+  @Column({ name: 'actual_start_date', type: 'date', nullable: true })
+  actualStartDate: string | null;
+
+  @Column({ name: 'actual_end_date', type: 'date', nullable: true })
+  actualEndDate: string | null;
+
+  @Column({ type: 'enum', enum: AuditScheduleStatus, default: AuditScheduleStatus.PLANNED })
+  status: AuditScheduleStatus;
+
+  @Column({ name: 'lead_auditor_id', type: 'varchar', length: 36 })
+  leadAuditorId: string;
+
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  @Column({ name: 'created_by_id', type: 'varchar', length: 36 })
+  createdById: string;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('audit_assignments')
+export class AuditAssignmentEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 40 })
+  code: string;
+
+  @Index()
+  @Column({ name: 'schedule_id', type: 'varchar', length: 36 })
+  scheduleId: string;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Index()
+  @Column({ name: 'org_unit_id', type: 'varchar', length: 36 })
+  orgUnitId: string;
+
+  @Index()
+  @Column({ name: 'lead_auditor_id', type: 'varchar', length: 36 })
+  leadAuditorId: string;
+
+  @Column({ name: 'assigned_auditor_ids_json', type: 'json', nullable: true })
+  assignedAuditorIdsJson: string[] | null;
+
+  @Column({ name: 'reviewer_id', type: 'varchar', length: 36, nullable: true })
+  reviewerId: string | null;
+
+  @Column({ name: 'linked_entity_type', type: 'varchar', length: 40, default: 'UNIT' })
+  linkedEntityType: string;
+
+  @Column({ name: 'linked_entity_id', type: 'varchar', length: 36, nullable: true })
+  linkedEntityId: string | null;
+
+  @Column({ name: 'reporting_period_id', type: 'varchar', length: 36, nullable: true })
+  reportingPeriodId: string | null;
+
+  @Column({ name: 'allow_confidential', type: 'boolean', default: false })
+  allowConfidential: boolean;
+
+  @Column({ name: 'allow_student_records', type: 'boolean', default: false })
+  allowStudentRecords: boolean;
+
+  @Column({ type: 'enum', enum: AuditAssignmentStatus, default: AuditAssignmentStatus.ASSIGNED })
+  status: AuditAssignmentStatus;
+
+  @Column({ name: 'progress_percent', type: 'decimal', precision: 5, scale: 2, default: 0 })
+  progressPercent: number;
+
+  @Column({ name: 'due_date', type: 'date' })
+  dueDate: string;
+
+  @Column({ name: 'completed_at', type: 'datetime', nullable: true })
+  completedAt: Date | null;
+
+  @Column({ type: 'text', nullable: true })
+  notes: string | null;
+
+  @Column({ name: 'history_json', type: 'json', nullable: true })
+  historyJson: Array<Record<string, unknown>> | null;
+
+  @Column({ name: 'created_by_id', type: 'varchar', length: 36 })
+  createdById: string;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('audit_scopes')
+export class AuditScopeEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index({ unique: true })
+  @Column({ name: 'assignment_id', type: 'varchar', length: 36 })
+  assignmentId: string;
+
+  @Column({ type: 'text' })
+  objectives: string;
+
+  @Column({ name: 'organizational_coverage_json', type: 'json' })
+  organizationalCoverageJson: string[];
+
+  @Column({ name: 'records_covered', type: 'text' })
+  recordsCovered: string;
+
+  @Column({ name: 'reporting_period_label', type: 'varchar', length: 120, nullable: true })
+  reportingPeriodLabel: string | null;
+
+  @Column({ name: 'audit_criteria', type: 'text' })
+  auditCriteria: string;
+
+  @Column({ name: 'evaluation_methods', type: 'text' })
+  evaluationMethods: string;
+
+  @Column({ name: 'applicable_policies', type: 'text' })
+  applicablePolicies: string;
+
+  @Column({ name: 'scope_limitations', type: 'text', nullable: true })
+  scopeLimitations: string | null;
+
+  @Column({ name: 'expected_deliverables', type: 'text' })
+  expectedDeliverables: string;
+
+  @Column({ name: 'approved_by_id', type: 'varchar', length: 36, nullable: true })
+  approvedById: string | null;
+
+  @Column({ name: 'approved_at', type: 'datetime', nullable: true })
+  approvedAt: Date | null;
+
+  @Column({ name: 'created_by_id', type: 'varchar', length: 36 })
+  createdById: string;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('performance_evaluations')
+export class PerformanceEvaluationEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 40 })
+  code: string;
+
+  @Index()
+  @Column({ name: 'assignment_id', type: 'varchar', length: 36, nullable: true })
+  assignmentId: string | null;
+
+  @Column({ name: 'evaluation_type', type: 'varchar', length: 30 })
+  evaluationType: string;
+
+  @Index()
+  @Column({ name: 'target_entity_id', type: 'varchar', length: 36 })
+  targetEntityId: string;
+
+  @Index()
+  @Column({ name: 'org_unit_id', type: 'varchar', length: 36 })
+  orgUnitId: string;
+
+  @Column({ name: 'reporting_period_label', type: 'varchar', length: 120, nullable: true })
+  reportingPeriodLabel: string | null;
+
+  @Column({ type: 'varchar', length: 30, default: 'SATISFACTORY' })
+  rating: string;
+
+  @Column({ name: 'alignment_score', type: 'decimal', precision: 5, scale: 2, nullable: true })
+  alignmentScore: number | null;
+
+  @Column({ name: 'verified_actual', type: 'varchar', length: 100, nullable: true })
+  verifiedActual: string | null;
+
+  @Column({ name: 'reported_actual', type: 'varchar', length: 100, nullable: true })
+  reportedActual: string | null;
+
+  @Column({ name: 'calculation_verified', type: 'boolean', default: true })
+  calculationVerified: boolean;
+
+  @Column({ name: 'evidence_sufficient', type: 'boolean', default: true })
+  evidenceSufficient: boolean;
+
+  @Column({ type: 'text' })
+  observations: string;
+
+  @Column({ name: 'gaps_identified', type: 'text', nullable: true })
+  gapsIdentified: string | null;
+
+  @Column({ type: 'text' })
+  recommendations: string;
+
+  @Column({ name: 'evaluator_id', type: 'varchar', length: 36 })
+  evaluatorId: string;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('report_inspections')
+export class ReportInspectionEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'report_id', type: 'varchar', length: 36 })
+  reportId: string;
+
+  @Index()
+  @Column({ name: 'assignment_id', type: 'varchar', length: 36, nullable: true })
+  assignmentId: string | null;
+
+  @Index()
+  @Column({ name: 'org_unit_id', type: 'varchar', length: 36 })
+  orgUnitId: string;
+
+  @Column({ name: 'inspection_outcome', type: 'varchar', length: 40 })
+  inspectionOutcome: string;
+
+  @Column({ name: 'completeness_verified', type: 'boolean', default: true })
+  completenessVerified: boolean;
+
+  @Column({ name: 'period_verified', type: 'boolean', default: true })
+  periodVerified: boolean;
+
+  @Column({ name: 'source_consistency_verified', type: 'boolean', default: true })
+  sourceConsistencyVerified: boolean;
+
+  @Column({ type: 'text' })
+  observations: string;
+
+  @Column({ name: 'inconsistencies_found', type: 'text', nullable: true })
+  inconsistenciesFound: string | null;
+
+  @Column({ name: 'flagged_for_investigation', type: 'boolean', default: false })
+  flaggedForInvestigation: boolean;
+
+  @Column({ name: 'inspector_id', type: 'varchar', length: 36 })
+  inspectorId: string;
+
+  @Column({ name: 'inspected_at', type: 'datetime' })
+  inspectedAt: Date;
+
+  @Column({ name: 'history_json', type: 'json', nullable: true })
+  historyJson: Array<Record<string, unknown>> | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('evidence_verifications')
+export class EvidenceVerificationEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'document_id', type: 'varchar', length: 36 })
+  documentId: string;
+
+  @Column({ name: 'linked_record_type', type: 'varchar', length: 40, nullable: true })
+  linkedRecordType: string | null;
+
+  @Column({ name: 'linked_record_id', type: 'varchar', length: 36, nullable: true })
+  linkedRecordId: string | null;
+
+  @Column({ type: 'enum', enum: VerificationStatus })
+  decision: VerificationStatus;
+
+  @Column({ name: 'auditor_id', type: 'varchar', length: 36 })
+  auditorId: string;
+
+  @Column({ type: 'text', nullable: true })
+  comments: string | null;
+
+  @Column({ name: 'supporting_observations', type: 'text', nullable: true })
+  supportingObservations: string | null;
+
+  @Column({ name: 'verified_at', type: 'datetime' })
+  verifiedAt: Date;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+}
+
+@Entity('audit_reports')
+export class AuditReportEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 40 })
+  code: string;
+
+  @Column({ type: 'varchar', length: 220 })
+  title: string;
+
+  @Column({ name: 'audit_type', type: 'varchar', length: 50 })
+  auditType: string;
+
+  @Index()
+  @Column({ name: 'assignment_id', type: 'varchar', length: 36, nullable: true })
+  assignmentId: string | null;
+
+  @Column({ name: 'audit_period', type: 'varchar', length: 120 })
+  auditPeriod: string;
+
+  @Column({ name: 'audit_objectives', type: 'text' })
+  auditObjectives: string;
+
+  @Column({ name: 'audit_scope', type: 'text' })
+  auditScope: string;
+
+  @Column({ name: 'covered_org_unit_ids_json', type: 'json' })
+  coveredOrgUnitIdsJson: string[];
+
+  @Column({ type: 'text' })
+  methodology: string;
+
+  @Column({ name: 'evaluation_criteria', type: 'text' })
+  evaluationCriteria: string;
+
+  @Column({ name: 'inspected_records_summary', type: 'text' })
+  inspectedRecordsSummary: string;
+
+  @Column({ name: 'executive_summary', type: 'text' })
+  executiveSummary: string;
+
+  @Column({ name: 'key_observations', type: 'text' })
+  keyObservations: string;
+
+  @Column({ name: 'finding_ids_json', type: 'json', nullable: true })
+  findingIdsJson: string[] | null;
+
+  @Column({ name: 'severity_summary_json', type: 'json', nullable: true })
+  severitySummaryJson: Record<string, number> | null;
+
+  @Column({ name: 'risk_impact_analysis', type: 'text' })
+  riskImpactAnalysis: string;
+
+  @Column({ type: 'text' })
+  recommendations: string;
+
+  @Column({ name: 'management_responses_summary', type: 'text', nullable: true })
+  managementResponsesSummary: string | null;
+
+  @Column({ name: 'corrective_action_summary', type: 'text', nullable: true })
+  correctiveActionSummary: string | null;
+
+  @Column({ type: 'text' })
+  conclusion: string;
+
+  @Column({ name: 'supporting_evidence_ids_json', type: 'json', nullable: true })
+  supportingEvidenceIdsJson: string[] | null;
+
+  @Column({ type: 'enum', enum: AuditReportStatus, default: AuditReportStatus.DRAFT })
+  status: AuditReportStatus;
+
+  @Column({ name: 'version_number', type: 'int', default: 1 })
+  versionNumber: number;
+
+  @Column({ name: 'prepared_by_id', type: 'varchar', length: 36 })
+  preparedById: string;
+
+  @Column({ name: 'submitted_at', type: 'datetime', nullable: true })
+  submittedAt: Date | null;
+
+  @Column({ name: 'reviewed_by_id', type: 'varchar', length: 36, nullable: true })
+  reviewedById: string | null;
+
+  @Column({ name: 'reviewed_at', type: 'datetime', nullable: true })
+  reviewedAt: Date | null;
+
+  @Column({ name: 'review_comment', type: 'text', nullable: true })
+  reviewComment: string | null;
+
+  @Column({ name: 'approved_by_id', type: 'varchar', length: 36, nullable: true })
+  approvedById: string | null;
+
+  @Column({ name: 'approved_at', type: 'datetime', nullable: true })
+  approvedAt: Date | null;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}
+
+@Entity('audit_report_versions')
+export class AuditReportVersionEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Index()
+  @Column({ name: 'audit_report_id', type: 'varchar', length: 36 })
+  auditReportId: string;
+
+  @Column({ name: 'version_number', type: 'int' })
+  versionNumber: number;
+
+  @Column({ type: 'enum', enum: AuditReportStatus })
+  status: AuditReportStatus;
+
+  @Column({ name: 'snapshot_json', type: 'json' })
+  snapshotJson: Record<string, unknown>;
+
+  @Column({ name: 'changed_by_id', type: 'varchar', length: 36 })
+  changedById: string;
+
+  @Column({ type: 'text', nullable: true })
+  comment: string | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

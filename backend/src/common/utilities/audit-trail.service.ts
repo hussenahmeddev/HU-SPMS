@@ -20,6 +20,9 @@ export class AuditTrailService {
     summary: string;
     correlationId?: string;
     ipAddress?: string | null;
+    previousValues?: Record<string, unknown> | null;
+    updatedValues?: Record<string, unknown> | null;
+    modificationReason?: string | null;
   }) {
     const entry = this.auditRepo.create({
       id: uuid(),
@@ -31,6 +34,9 @@ export class AuditTrailService {
       summary: params.summary,
       correlationId: params.correlationId || uuid(),
       ipAddress: params.ipAddress ?? null,
+      previousValuesJson: params.previousValues ?? null,
+      updatedValuesJson: params.updatedValues ?? null,
+      modificationReason: params.modificationReason ?? null,
     });
     return this.auditRepo.save(entry);
   }

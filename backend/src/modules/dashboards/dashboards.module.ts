@@ -19,31 +19,45 @@ import {
   UserEntity,
   UserRoleEntity,
 } from '../../database/entities/identity.entities';
-import { OrgUnitEntity, ReportingPeriodEntity } from '../../database/entities/organization.entities';
+import {
+  AcademicYearEntity,
+  OrgUnitEntity,
+  ReportingPeriodEntity,
+  StrategicPeriodEntity,
+} from '../../database/entities/organization.entities';
 import {
   ActionPlanActivityEntity,
   ActionPlanEntity,
   StrategicObjectiveEntity,
   StrategicPillarEntity,
   StrategicPlanEntity,
+  StrategicPlanVersionEntity,
 } from '../../database/entities/planning.entities';
 import {
   KpiEntity,
   KpiMeasurementEntity,
   PerformanceReportEntity,
+  ReportReviewEntity,
 } from '../../database/entities/kpi-reporting.entities';
 import {
   AnnouncementEntity,
+  AuditAssignmentEntity,
   AuditFindingEntity,
   AuditLogEntity,
+  AuditReportEntity,
+  AuditReportVersionEntity,
+  AuditScheduleEntity,
+  AuditScopeEntity,
   CorrectiveActionEntity,
   DecisionRecordEntity,
   DocumentEntity,
   DonorEntity,
   DonorProjectEntity,
+  EvidenceVerificationEntity,
   IntegrationSourceEntity,
   IntegrationSyncLogEntity,
   NotificationEntity,
+  PerformanceEvaluationEntity,
   ProjectActivityEntity,
   ProjectBudgetAllocationEntity,
   ProjectBudgetRevisionEntity,
@@ -53,11 +67,13 @@ import {
   ProjectMilestoneEntity,
   ProjectPhysicalAccomplishmentEntity,
   ProjectWorkPackageEntity,
+  ReportInspectionEntity,
   SuggestionEntity,
   SurveyEntity,
   SurveyQuestionEntity,
   SurveyResponseEntity,
 } from '../../database/entities/donor-audit-engagement.entities';
+import { AuditService } from '../audit/audit.module';
 
 @Injectable()
 export class DashboardsService {
@@ -99,7 +115,20 @@ export class DashboardsService {
     @Optional() @InjectRepository(ProjectBudgetAllocationEntity) private readonly allocRepo?: Repository<ProjectBudgetAllocationEntity>,
     @Optional() @InjectRepository(ProjectBudgetRevisionEntity) private readonly revRepo?: Repository<ProjectBudgetRevisionEntity>,
     @Optional() @InjectRepository(ProjectIndicatorEntity) private readonly indRepo?: Repository<ProjectIndicatorEntity>,
-    @Optional() @InjectRepository(ProjectPhysicalAccomplishmentEntity) private readonly physRepo?: Repository<ProjectPhysicalAccomplishmentEntity>
+    @Optional() @InjectRepository(ProjectPhysicalAccomplishmentEntity) private readonly physRepo?: Repository<ProjectPhysicalAccomplishmentEntity>,
+    @Optional() @InjectRepository(AcademicYearEntity) private readonly ayRepo?: Repository<AcademicYearEntity>,
+    @Optional() @InjectRepository(StrategicPeriodEntity) private readonly spRepo?: Repository<StrategicPeriodEntity>,
+    @Optional() @InjectRepository(AuditScheduleEntity) private readonly auditScheduleRepo?: Repository<AuditScheduleEntity>,
+    @Optional() @InjectRepository(AuditAssignmentEntity) private readonly auditAssignmentRepo?: Repository<AuditAssignmentEntity>,
+    @Optional() @InjectRepository(AuditScopeEntity) private readonly auditScopeRepo?: Repository<AuditScopeEntity>,
+    @Optional() @InjectRepository(PerformanceEvaluationEntity) private readonly perfEvalRepo?: Repository<PerformanceEvaluationEntity>,
+    @Optional() @InjectRepository(ReportInspectionEntity) private readonly reportInspRepo?: Repository<ReportInspectionEntity>,
+    @Optional() @InjectRepository(EvidenceVerificationEntity) private readonly evVerifRepo?: Repository<EvidenceVerificationEntity>,
+    @Optional() @InjectRepository(AuditReportEntity) private readonly auditReportRepo?: Repository<AuditReportEntity>,
+    @Optional() @InjectRepository(AuditReportVersionEntity) private readonly auditReportVerRepo?: Repository<AuditReportVersionEntity>,
+    @Optional() @InjectRepository(ReportReviewEntity) private readonly reportReviewRepo?: Repository<ReportReviewEntity>,
+    @Optional() @InjectRepository(StrategicPlanVersionEntity) private readonly planVerRepo?: Repository<StrategicPlanVersionEntity>,
+    @Optional() private readonly auditService?: AuditService
   ) {}
 
   async getAdminDashboard() {
@@ -734,7 +763,10 @@ export class DashboardsService {
     };
   }
 
-  async getAuditorDashboard() {
+  async getAuditorDashboard(user?: AuthenticatedUser) {
+    if (this.auditService && user) {
+      return this.auditService.getAuditorDashboardMetrics(user);
+    }
     const [findings, correctiveActions, pendingDocs, verifiedDocs, submittedReports] = await Promise.all([
       this.findingRepo.find(),
       this.caRepo.find(),
@@ -837,15 +869,45 @@ export class DashboardsService {
       isStudent || !this.physRepo ? Promise.resolve([]) : this.physRepo.find({ order: { recordedAt: 'DESC' } }),
     ]);
 
-    const [surveys, surveyQuestions, surveyResponses, suggestions, announcements, notifications] =
-      await Promise.all([
-        isDonorCoord ? Promise.resolve([]) : this.surveyRepo.find({ order: { createdAt: 'DESC' } }),
-        isDonorCoord ? Promise.resolve([]) : this.surveyQRepo.find(),
-        isDonorCoord ? Promise.resolve([]) : this.surveyRespRepo.find(),
-        isDonorCoord ? Promise.resolve([]) : this.sugRepo.find({ order: { submittedAt: 'DESC' } }),
-        this.annRepo.find({ order: { publishedAt: 'DESC' } }),
-        this.notifRepo.find({ where: user.roles.map((r) => ({ targetRole: r })), order: { createdAt: 'DESC' } }),
-      ]);
+    const [
+      surveys,
+      surveyQuestions,
+      surveyResponses,
+      suggestions,
+      announcements,
+      notifications,
+      academicYears,
+      strategicPeriods,
+      auditSchedules,
+      auditAssignments,
+      auditScopes,
+      performanceEvaluations,
+      reportInspections,
+      evidenceVerifications,
+      auditReports,
+      auditReportVersions,
+      reportReviews,
+      strategicPlanVersions,
+    ] = await Promise.all([
+      isDonorCoord ? Promise.resolve([]) : this.surveyRepo.find({ order: { createdAt: 'DESC' } }),
+      isDonorCoord ? Promise.resolve([]) : this.surveyQRepo.find(),
+      isDonorCoord ? Promise.resolve([]) : this.surveyRespRepo.find(),
+      isDonorCoord ? Promise.resolve([]) : this.sugRepo.find({ order: { submittedAt: 'DESC' } }),
+      this.annRepo.find({ order: { publishedAt: 'DESC' } }),
+      this.notifRepo.find({ where: user.roles.map((r) => ({ targetRole: r })), order: { createdAt: 'DESC' } }),
+      this.ayRepo ? this.ayRepo.find({ order: { startDate: 'DESC' } }) : Promise.resolve([]),
+      this.spRepo ? this.spRepo.find({ order: { startYear: 'DESC' } }) : Promise.resolve([]),
+      isStudent || !this.auditScheduleRepo ? Promise.resolve([]) : this.auditScheduleRepo.find({ order: { plannedStartDate: 'DESC' } }),
+      isStudent || !this.auditAssignmentRepo ? Promise.resolve([]) : this.auditAssignmentRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.auditScopeRepo ? Promise.resolve([]) : this.auditScopeRepo.find(),
+      isStudent || !this.perfEvalRepo ? Promise.resolve([]) : this.perfEvalRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.reportInspRepo ? Promise.resolve([]) : this.reportInspRepo.find({ order: { inspectedAt: 'DESC' } }),
+      isStudent || !this.evVerifRepo ? Promise.resolve([]) : this.evVerifRepo.find({ order: { verifiedAt: 'DESC' } }),
+      isStudent || !this.auditReportRepo ? Promise.resolve([]) : this.auditReportRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.auditReportVerRepo ? Promise.resolve([]) : this.auditReportVerRepo.find({ order: { createdAt: 'DESC' } }),
+      isStudent || !this.reportReviewRepo ? Promise.resolve([]) : this.reportReviewRepo.find({ order: { reviewedAt: 'DESC' } }),
+      isStudent || !this.planVerRepo ? Promise.resolve([]) : this.planVerRepo.find({ order: { createdAt: 'DESC' } }),
+    ]);
 
     const sanitizeDocs = (list: typeof documents) =>
       list.map(({ storagePath: _storagePath, ...rest }) => rest);
@@ -853,9 +915,11 @@ export class DashboardsService {
     // Organizational access control: College Deans / Directorate Heads only
     // receive records that belong to their own unit or authorised subordinate
     // units; Department Heads only receive their own unit's records;
-    // Donor Project Coordinators only receive their assigned projects & donors.
+    // Donor Project Coordinators only receive their assigned projects & donors;
+    // Internal Auditors only receive records in their authorized assignment scope.
     const isDean = user.roles.includes(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD);
     const isDeptHead = user.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON);
+    const isAuditor = user.roles.includes(CoreActorRole.INTERNAL_AUDITOR_EVALUATOR);
     const allowedUnitIds: Set<string> | null = isDean
       ? new Set([user.orgUnitId, ...(user.subordinateOrgUnitIds || [])].filter(Boolean) as string[])
       : isDeptHead
@@ -879,6 +943,82 @@ export class DashboardsService {
       lastLoginAt: u.lastLoginAt,
       createdAt: u.createdAt,
     });
+
+    if (isAuditor && this.auditService) {
+      const audScope = await this.auditService.getAuthorizedAuditScope(user);
+      const unitAllowed = (uid: string) => audScope.allowedUnitIds.has(uid);
+      const scopedProjects = donorProjects.filter((p) => unitAllowed(p.orgUnitId));
+      const scopedProjectIds = new Set(scopedProjects.map((p) => p.id));
+      const scopedDonorIds = new Set(scopedProjects.map((p) => p.donorId));
+      const scopedDocs = documents.filter(
+        (d) => unitAllowed(d.orgUnitId) && (!d.isConfidential || audScope.allowConfidential)
+      );
+      const scopedDocIds = new Set(scopedDocs.map((d) => d.id));
+      const scopedFindings = auditFindings.filter((f) => unitAllowed(f.orgUnitId));
+      const scopedActions = correctiveActions.filter((c) => unitAllowed(c.orgUnitId));
+      const [auditLogs, loginHistory] = await Promise.all([
+        this.logRepo.find({ order: { createdAt: 'DESC' }, take: 300 }),
+        this.loginRepo.find({ order: { createdAt: 'DESC' }, take: 200 }),
+      ]);
+      return {
+        users: users.map(serializeUser),
+        orgUnits,
+        academicYears,
+        strategicPeriods,
+        reportingCycles,
+        strategicPlans,
+        strategicPlanVersions,
+        pillars,
+        objectives: objectives.filter((o) => unitAllowed(o.assignedUnitId)),
+        actionPlans: actionPlans.filter((p) => unitAllowed(p.orgUnitId)),
+        activities: activities.filter((a) => unitAllowed(a.orgUnitId)),
+        kpis: kpis.filter((k) => unitAllowed(k.orgUnitId)),
+        kpiMeasurements: kpiMeasurements.filter((m) =>
+          kpis.some((k) => k.id === m.kpiId && unitAllowed(k.orgUnitId))
+        ),
+        reports: reports.filter((r) => unitAllowed(r.orgUnitId)),
+        reportReviews,
+        evidence: sanitizeDocs(scopedDocs),
+        donors: donors.filter((d) => scopedDonorIds.has(d.id)),
+        donorProjects: scopedProjects,
+        donorExpenditures: audScope.allowConfidential
+          ? donorExpenditures.filter((e) => scopedProjectIds.has(e.projectId))
+          : donorExpenditures.filter((e) => scopedProjectIds.has(e.projectId) && (!e.documentId || scopedDocIds.has(e.documentId))),
+        projectWorkPackages: workPackages.filter((w) => scopedProjectIds.has(w.projectId)),
+        projectActivities: projectActivities.filter((a) => unitAllowed(a.orgUnitId) || scopedProjectIds.has(a.projectId)),
+        projectMilestones: projectMilestones.filter((m) => scopedProjectIds.has(m.projectId)),
+        projectDeliverables: projectDeliverables.filter((d) => scopedProjectIds.has(d.projectId)),
+        projectBudgetAllocations: projectBudgetAllocations.filter((a) => scopedProjectIds.has(a.projectId)),
+        projectBudgetRevisions: projectBudgetRevisions.filter((r) => scopedProjectIds.has(r.projectId)),
+        projectIndicators: projectIndicators.filter((i) => scopedProjectIds.has(i.projectId)),
+        projectPhysicalAccomplishments: projectPhysicalAccomplishments.filter((a) => scopedProjectIds.has(a.projectId)),
+        auditSchedules,
+        auditAssignments: audScope.assignments,
+        auditScopes: auditScopes.filter((s) => audScope.assignments.some((a) => a.id === s.assignmentId)),
+        performanceEvaluations: performanceEvaluations.filter((e) => unitAllowed(e.orgUnitId)),
+        reportInspections: reportInspections.filter((i) => unitAllowed(i.orgUnitId)),
+        evidenceVerifications: evidenceVerifications.filter((ev) => scopedDocIds.has(ev.documentId)),
+        auditReports: auditReports.filter(
+          (r) => r.preparedById === user.userId || (r.coveredOrgUnitIdsJson || []).some((uid) => unitAllowed(uid))
+        ),
+        auditReportVersions,
+        auditFindings: scopedFindings,
+        correctiveActions: scopedActions,
+        auditTrail: auditLogs,
+        loginHistory,
+        decisions: [],
+        integrations: [],
+        integrationLogs: [],
+        surveys: audScope.allowStudentRecords ? surveys : [],
+        surveyQuestions: audScope.allowStudentRecords ? surveyQuestions : [],
+        mySurveyResponseIds: [],
+        surveyResponseCounts: {},
+        suggestions: audScope.allowStudentRecords ? suggestions : [],
+        announcements: filterAnnouncementsForUser(announcements, user),
+        notifications,
+        userNamesById: Object.fromEntries(users.map((u) => [u.id, u.fullName])),
+      };
+    }
 
     if (isDonorCoord) {
       const myProjects = donorProjects.filter((p) => p.coordinatorId === user.userId);
@@ -965,8 +1105,8 @@ export class DashboardsService {
         projectBudgetRevisions: isDeptHead ? [] : projectBudgetRevisions.filter((r) => scopedProjectIds.has(r.projectId)),
         projectIndicators: isDeptHead ? [] : projectIndicators.filter((i) => scopedProjectIds.has(i.projectId)),
         projectPhysicalAccomplishments: isDeptHead ? [] : projectPhysicalAccomplishments.filter((a) => scopedProjectIds.has(a.projectId)),
-        auditFindings: isDeptHead ? [] : auditFindings,
-        correctiveActions: isDeptHead ? [] : correctiveActions,
+        auditFindings: auditFindings.filter((f) => scope.has(f.orgUnitId)),
+        correctiveActions: correctiveActions.filter((c) => scope.has(c.orgUnitId)),
         decisions: isDeptHead ? [] : decisions,
         integrations: isDeptHead ? [] : integrations,
         integrationLogs: isDeptHead ? [] : integrationLogs,
@@ -1008,6 +1148,18 @@ export class DashboardsService {
       projectBudgetRevisions,
       projectIndicators,
       projectPhysicalAccomplishments,
+      academicYears,
+      strategicPeriods,
+      auditSchedules,
+      auditAssignments,
+      auditScopes,
+      performanceEvaluations,
+      reportInspections,
+      evidenceVerifications,
+      auditReports,
+      auditReportVersions,
+      reportReviews,
+      strategicPlanVersions,
       auditFindings,
       correctiveActions,
       decisions,
@@ -1083,8 +1235,8 @@ export class DashboardsController {
 
   @Get('auditor')
   @Roles(CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)
-  auditor() {
-    return this.service.getAuditorDashboard();
+  auditor(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.getAuditorDashboard(user);
   }
 
   @Get('student')

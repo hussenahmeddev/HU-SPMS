@@ -58,6 +58,7 @@ import {
   DocumentEntity,
   DonorEntity,
   DonorProjectEntity,
+  EvidenceVerificationEntity,
   IntegrationSourceEntity,
   IntegrationSyncLogEntity,
   NotificationEntity,
@@ -226,7 +227,10 @@ export class OperationsService {
     private readonly objRepo?: Repository<StrategicObjectiveEntity>,
     @Optional()
     @InjectRepository(ActionPlanActivityEntity)
-    private readonly actRepo?: Repository<ActionPlanActivityEntity>
+    private readonly actRepo?: Repository<ActionPlanActivityEntity>,
+    @Optional()
+    @InjectRepository(EvidenceVerificationEntity)
+    private readonly evVerifRepo?: Repository<EvidenceVerificationEntity>
   ) {}
 
   // Donors & Projects
@@ -618,19 +622,32 @@ export class OperationsService {
     const doc = await this.docRepo.findOne({ where: { id } });
     if (!doc) throw new NotFoundException('Document not found');
     this.assertUnitInScope(actor, doc.orgUnitId, 'review evidence');
-    if (
-      actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON) &&
-      actor.userId === doc.uploadedById
-    ) {
+    if (actor.userId === doc.uploadedById) {
       throw new ForbiddenException('You cannot verify or reject evidence that you uploaded yourself.');
     }
     const normalized = String(status || '').toUpperCase();
-    if (![VerificationStatus.VERIFIED, VerificationStatus.REJECTED].includes(normalized as VerificationStatus)) {
-      throw new BadRequestException('Evidence review decision must be VERIFIED or REJECTED.');
+    const allowedDecisions = [
+      VerificationStatus.UNDER_REVIEW,
+      VerificationStatus.VERIFIED,
+      VerificationStatus.REJECTED,
+      VerificationStatus.ADDITIONAL_EVIDENCE_REQUIRED,
+      VerificationStatus.MISSING,
+    ];
+    if (!allowedDecisions.includes(normalized as VerificationStatus)) {
+      throw new BadRequestException(
+        'Evidence review decision must be UNDER_REVIEW, VERIFIED, REJECTED, ADDITIONAL_EVIDENCE_REQUIRED, or MISSING.'
+      );
     }
     const comment = (notes || '').trim();
-    if (normalized === VerificationStatus.REJECTED && comment.length < 5) {
-      throw new BadRequestException('A rejection comment (at least 5 characters) is required.');
+    if (
+      [
+        VerificationStatus.REJECTED,
+        VerificationStatus.ADDITIONAL_EVIDENCE_REQUIRED,
+        VerificationStatus.MISSING,
+      ].includes(normalized as VerificationStatus) &&
+      comment.length < 5
+    ) {
+      throw new BadRequestException('A verification comment (at least 5 characters) is required.');
     }
     doc.verificationStatus = normalized as VerificationStatus;
     doc.verifiedById = actor.userId;
@@ -639,20 +656,40 @@ export class OperationsService {
     if (comment) doc.notes = comment;
     const saved = await this.docRepo.save(doc);
 
+    if (this.evVerifRepo) {
+      await this.evVerifRepo.save(
+        this.evVerifRepo.create({
+          id: uuid(),
+          documentId: saved.id,
+          linkedRecordType: saved.reportId ? 'REPORT' : saved.projectId ? 'PROJECT' : null,
+          linkedRecordId: saved.reportId || saved.projectId || null,
+          decision: normalized as VerificationStatus,
+          auditorId: actor.userId,
+          comments: comment || null,
+          verifiedAt: new Date(),
+        })
+      );
+    }
+
     await this.auditTrail.log({
       userId: actor.userId,
       actorName: actor.fullName,
-      action: normalized === VerificationStatus.VERIFIED ? 'EVIDENCE_VERIFIED' : 'EVIDENCE_REJECTED',
+      action: `EVIDENCE_${normalized}`,
       resourceType: 'Document',
       resourceId: saved.id,
-      summary: `${normalized === VerificationStatus.VERIFIED ? 'Verified' : 'Rejected'} evidence ${saved.title}${comment ? ` — ${comment}` : ''}.`,
+      summary: `${normalized} evidence ${saved.title}${comment ? ` — ${comment}` : ''}.`,
     });
     await this.notifRepo.save(
       this.notifRepo.create({
         id: uuid(),
         targetRole: CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON,
-        title: normalized === VerificationStatus.VERIFIED ? 'Evidence Verified' : 'Evidence Rejected',
-        message: `${saved.title} was ${normalized === VerificationStatus.VERIFIED ? 'verified' : `rejected: ${comment}`}.`,
+        title:
+          normalized === VerificationStatus.VERIFIED
+            ? 'Evidence Verified'
+            : normalized === VerificationStatus.ADDITIONAL_EVIDENCE_REQUIRED
+              ? 'Additional Evidence Required'
+              : `Evidence ${normalized.replace(/_/g, ' ')}`,
+        message: `${saved.title} was marked ${normalized.toLowerCase().replace(/_/g, ' ')}${comment ? `: ${comment}` : '.'}`,
         type: normalized === VerificationStatus.VERIFIED ? 'SUCCESS' : 'ACTION_REQUIRED',
         linkPath: '/department/evidence',
         isRead: false,
@@ -740,9 +777,32 @@ export class OperationsService {
     return this.caRepo.save(this.caRepo.create({ id: uuid(), ...dto }));
   }
 
-  async updateCorrectiveAction(id: string, status: CorrectiveActionStatus, remarks?: string) {
+  async updateCorrectiveAction(
+    id: string,
+    status: CorrectiveActionStatus,
+    remarks?: string,
+    actor?: AuthenticatedUser
+  ) {
     const item = await this.caRepo.findOne({ where: { id } });
     if (!item) throw new NotFoundException('Corrective action not found');
+    if (actor?.roles.includes(CoreActorRole.INTERNAL_AUDITOR_EVALUATOR)) {
+      if (
+        status === CorrectiveActionStatus.COMPLETED ||
+        status === CorrectiveActionStatus.SUBMITTED_FOR_VERIFICATION
+      ) {
+        throw new ForbiddenException(
+          'Independence violation: Internal Auditors cannot complete corrective action implementation on behalf of the responsible organizational unit.'
+        );
+      }
+      if (
+        (status === CorrectiveActionStatus.VERIFIED || status === CorrectiveActionStatus.CLOSED) &&
+        (!item.evidenceIdsJson || item.evidenceIdsJson.length === 0)
+      ) {
+        throw new BadRequestException(
+          'Corrective action cannot be verified or closed without attached completion evidence.'
+        );
+      }
+    }
     item.status = status;
     if (remarks) item.auditorRemarks = remarks;
     return this.caRepo.save(item);
@@ -1775,8 +1835,12 @@ export class OperationsController {
 
   @Patch('corrective-actions/:id')
   @RequirePermissions({ resource: 'corrective_actions', action: 'update' })
-  updateCA(@Param('id') id: string, @Body() body: { status: CorrectiveActionStatus; remarks?: string }) {
-    return this.service.updateCorrectiveAction(id, body.status, body.remarks);
+  updateCA(
+    @Param('id') id: string,
+    @Body() body: { status: CorrectiveActionStatus; remarks?: string },
+    @CurrentUser() user: AuthenticatedUser
+  ) {
+    return this.service.updateCorrectiveAction(id, body.status, body.remarks, user);
   }
 
   @Get('audit-logs')

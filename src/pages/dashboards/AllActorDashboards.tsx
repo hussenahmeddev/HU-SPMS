@@ -2722,72 +2722,7 @@ export { DonorDashboard } from './DonorDashboard';
 // ------------------------------------------------------------------
 // 7. INTERNAL AUDITOR / EVALUATOR DASHBOARD
 // ------------------------------------------------------------------
-export const AuditorDashboard: React.FC = () => {
-  const { user } = useAuth();
-  const navigate = useNavigate();
-  const { store, filters, setFilters, isLoading, error, refetch } = useFilteredDashboardData();
-
-  if (isLoading || !store) return <DashboardSkeleton />;
-  if (error) return <ErrorState message="Failed to load auditor dashboard." onRetry={() => refetch()} />;
-
-  const pendingEvidence = store.evidence.filter((e) => e.verificationStatus === 'pending').length;
-  const missingEvidence = store.evidence.filter((e) => e.verificationStatus === 'missing').length;
-  const verifiedEvidence = store.evidence.filter((e) => e.verificationStatus === 'verified').length;
-  const criticalFindings = store.auditFindings.filter((f) => f.severity === 'critical' || f.severity === 'high').length;
-  const pendingCorrective = store.correctiveActions.filter((c) => c.status !== 'verified').length;
-
-  return (
-    <div className="space-y-6">
-      <DashboardFilterBar filters={filters} onChange={setFilters} orgUnits={store.orgUnits} />
-
-      <WelcomeBanner
-        title={`Welcome back, ${user?.fullName}`}
-        subtitle="Independent Performance Verification, Evidence Inspection & Audit Compliance"
-        periodBadge={`${store.settings.currentAcademicYear} · Audit Cycle`}
-        onRefresh={() => refetch()}
-        metrics={[
-          { label: 'REPORTS INSPECTED', value: store.reports.filter((r) => r.status === 'approved' || r.status === 'returned').length, delta: `${store.reports.filter((r) => r.status === 'submitted').length} pending audit`, icon: ClipboardCheck },
-          { label: 'TOTAL AUDIT FINDINGS', value: store.auditFindings.length, delta: `${criticalFindings} high/critical`, icon: AlertTriangle },
-          { label: 'EVIDENCE VERIFIED', value: `${verifiedEvidence}/${store.evidence.length}`, delta: `${pendingEvidence} pending · ${missingEvidence} missing`, icon: FolderCheck },
-          { label: 'PENDING CORRECTIVE ACTIONS', value: pendingCorrective, delta: 'Read-only on submitted records', icon: ShieldCheck },
-        ]}
-      />
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <ChartCard title="Audit Findings by Severity" subtitle="Current open and resolved institutional findings" unit="Findings">
-          <ComparisonBarChart
-            data={[
-              { severity: 'Critical', count: store.auditFindings.filter((f) => f.severity === 'critical').length },
-              { severity: 'High', count: store.auditFindings.filter((f) => f.severity === 'high').length },
-              { severity: 'Medium', count: store.auditFindings.filter((f) => f.severity === 'medium').length },
-              { severity: 'Low', count: store.auditFindings.filter((f) => f.severity === 'low').length },
-            ]}
-            xKey="severity"
-            bars={[{ key: 'count', name: 'Findings', color: '#DC4652' }]}
-          />
-        </ChartCard>
-        <ChartCard title="Evidence Verification Breakdown" subtitle="Document verification status across units" unit="Docs">
-          <DistributionPieChart
-            data={[
-              { name: 'Verified', value: verifiedEvidence },
-              { name: 'Pending', value: pendingEvidence },
-              { name: 'Missing', value: missingEvidence },
-            ]}
-          />
-        </ChartCard>
-      </div>
-
-      <PendingActionsCard
-        title="Audit Verification & Compliance Queue"
-        items={[
-          { title: 'Evidence Pending Verification', description: 'Uploaded PDFs & registries awaiting auditor sign-off', count: pendingEvidence, buttonLabel: 'Verify Evidence', tone: 'blue', icon: FolderCheck, onClick: () => navigate('/auditor/evidence/pending') },
-          { title: 'Open Critical & High Findings', description: 'Findings requiring unit remediation plans', count: criticalFindings, buttonLabel: 'Inspect Findings', tone: 'rose', icon: AlertTriangle, onClick: () => navigate('/auditor/findings/critical') },
-          { title: 'Pending Corrective Actions', description: 'Corrective actions awaiting closure verification', count: pendingCorrective, buttonLabel: 'Track Actions', tone: 'amber', icon: ClipboardCheck, onClick: () => navigate('/auditor/corrective/pending') },
-        ]}
-      />
-    </div>
-  );
-};
+export { AuditorDashboard } from './AuditorDashboard';
 
 // ------------------------------------------------------------------
 // 8. STUDENT DASHBOARD

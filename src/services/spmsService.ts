@@ -10,7 +10,13 @@ import {
   ActorRole,
   Announcement,
   AppNotification,
+  AuditAssignment,
   AuditFinding,
+  AuditReport,
+  AuditReportStatus,
+  AuditReportVersion,
+  AuditSchedule,
+  AuditScope,
   AuditTrailEntry,
   CorrectiveAction,
   DecisionItem,
@@ -19,6 +25,7 @@ import {
   DonorProject,
   DonorProjectStatus,
   EvidenceDocument,
+  EvidenceVerificationRecord,
   IntegrationSyncLog,
   IntegrationSystem,
   KPIDefinition,
@@ -26,6 +33,7 @@ import {
   LoginHistoryEntry,
   NotificationPreferences,
   OrgUnit,
+  PerformanceEvaluation,
   PerformanceReport,
   PlanActivity,
   ProjectActivity,
@@ -37,6 +45,7 @@ import {
   ProjectPhysicalAccomplishment,
   ProjectWorkPackage,
   ReportHistoryPayload,
+  ReportInspection,
   ReportingCycle,
   ResourceType,
   PermissionAction,
@@ -1475,14 +1484,35 @@ export const spmsService = {
             id: String(f.id),
             code: String(f.code),
             title: String(f.title),
+            assignmentId: f.assignmentId ? String(f.assignmentId) : undefined,
+            reportId: f.reportId ? String(f.reportId) : undefined,
+            relatedEntityType: f.relatedEntityType ? String(f.relatedEntityType) : undefined,
+            relatedEntityId: f.relatedEntityId ? String(f.relatedEntityId) : undefined,
             orgUnitId: String(f.orgUnitId || ''),
             orgUnitName: orgNameById.get(String(f.orgUnitId || '')) || 'Haramaya University',
-            reportId: f.reportId ? String(f.reportId) : undefined,
+            responsibleUnitId: f.responsibleUnitId ? String(f.responsibleUnitId) : String(f.orgUnitId || ''),
+            responsibleUnitName: orgNameById.get(String(f.responsibleUnitId || f.orgUnitId || '')) || 'Haramaya University',
+            assignedPersonId: f.assignedPersonId ? String(f.assignedPersonId) : undefined,
+            assignedPersonName: f.assignedPersonName ? String(f.assignedPersonName) : undefined,
             severity: String(f.severity || 'medium').toLowerCase() as AuditFinding['severity'],
             status: String(f.status || 'open').toLowerCase() as AuditFinding['status'],
-            findingType: 'compliance',
+            findingType: (String(f.findingCategory || 'compliance').toLowerCase() as AuditFinding['findingType']),
+            findingCategory: f.findingCategory ? String(f.findingCategory) : 'COMPLIANCE',
             description: String(f.description || ''),
+            auditCriteria: f.auditCriteria ? String(f.auditCriteria) : undefined,
+            observedCondition: f.observedCondition ? String(f.observedCondition) : undefined,
+            supportingEvidenceIds: Array.isArray(f.supportingEvidenceIdsJson) ? (f.supportingEvidenceIdsJson as string[]) : [],
+            rootCause: f.rootCause ? String(f.rootCause) : undefined,
+            riskImpact: f.riskImpact ? String(f.riskImpact) : undefined,
             recommendation: String(f.recommendation || ''),
+            findingDate: f.findingDate ? String(f.findingDate).slice(0, 10) : String(f.createdAt || '').slice(0, 10),
+            responseDeadline: f.responseDeadline ? String(f.responseDeadline).slice(0, 10) : undefined,
+            managementResponse: f.managementResponse ? String(f.managementResponse) : undefined,
+            managementRespondedBy: f.managementRespondedById ? userNamesById[String(f.managementRespondedById)] : undefined,
+            managementRespondedAt: f.managementRespondedAt ? String(f.managementRespondedAt).slice(0, 10) : undefined,
+            closedBy: f.closedById ? userNamesById[String(f.closedById)] : undefined,
+            closedAt: f.closedAt ? String(f.closedAt).slice(0, 10) : undefined,
+            history: Array.isArray(f.historyJson) ? (f.historyJson as AuditFinding['history']) : undefined,
             auditorName: userNamesById[String(f.auditorId || '')] || 'Internal Auditor',
             createdAt: String(f.createdAt || '').slice(0, 10),
           }))
@@ -1495,11 +1525,205 @@ export const spmsService = {
             orgUnitId: String(c.orgUnitId || ''),
             orgUnitName: orgNameById.get(String(c.orgUnitId || '')) || 'Haramaya University',
             title: String(c.title),
+            actionDescription: c.actionDescription ? String(c.actionDescription) : undefined,
+            expectedOutcome: c.expectedOutcome ? String(c.expectedOutcome) : undefined,
             assignedTo: String(c.assignedToName || ''),
+            assignedToUserId: c.assignedToUserId ? String(c.assignedToUserId) : undefined,
+            startDate: c.startDate ? String(c.startDate).slice(0, 10) : undefined,
             dueDate: String(c.dueDate || '').slice(0, 10),
+            priority: String(c.priority || 'medium').toLowerCase() as CorrectiveAction['priority'],
+            progressPercent: Number(c.progressPercent || 0),
             status: String(c.status || 'pending').toLowerCase() as CorrectiveAction['status'],
-            evidenceSubmitted: false,
+            evidenceIds: Array.isArray(c.evidenceIdsJson) ? (c.evidenceIdsJson as string[]) : [],
+            evidenceSubmitted: Array.isArray(c.evidenceIdsJson) && c.evidenceIdsJson.length > 0,
+            completionNotes: c.completionNotes ? String(c.completionNotes) : undefined,
+            submittedBy: c.submittedById ? userNamesById[String(c.submittedById)] : undefined,
+            submittedAt: c.submittedAt ? String(c.submittedAt).slice(0, 10) : undefined,
+            completionDate: c.completionDate ? String(c.completionDate).slice(0, 10) : undefined,
+            verificationStatus: String(c.verificationStatus || 'pending').toLowerCase() as CorrectiveAction['verificationStatus'],
+            verifiedBy: c.verifiedById ? userNamesById[String(c.verifiedById)] : undefined,
+            verifiedAt: c.verifiedAt ? String(c.verifiedAt).slice(0, 10) : undefined,
             auditorRemarks: c.auditorRemarks ? String(c.auditorRemarks) : undefined,
+            history: Array.isArray(c.historyJson) ? (c.historyJson as CorrectiveAction['history']) : undefined,
+          }))
+        : [];
+
+      const auditSchedules: AuditSchedule[] = Array.isArray(boot.auditSchedules)
+        ? boot.auditSchedules.map((s: Record<string, unknown>) => ({
+            id: String(s.id),
+            code: String(s.code),
+            title: String(s.title),
+            auditType: String(s.auditType || 'PERFORMANCE'),
+            academicYearId: s.academicYearId ? String(s.academicYearId) : undefined,
+            strategicPeriodId: s.strategicPeriodId ? String(s.strategicPeriodId) : undefined,
+            reportingPeriodId: s.reportingPeriodId ? String(s.reportingPeriodId) : undefined,
+            plannedStartDate: String(s.plannedStartDate || '').slice(0, 10),
+            plannedEndDate: String(s.plannedEndDate || '').slice(0, 10),
+            actualStartDate: s.actualStartDate ? String(s.actualStartDate).slice(0, 10) : undefined,
+            actualEndDate: s.actualEndDate ? String(s.actualEndDate).slice(0, 10) : undefined,
+            status: String(s.status || 'planned').toLowerCase() as AuditSchedule['status'],
+            leadAuditorId: String(s.leadAuditorId || ''),
+            leadAuditorName: userNamesById[String(s.leadAuditorId || '')] || 'Internal Auditor',
+            description: s.description ? String(s.description) : undefined,
+          }))
+        : [];
+
+      const auditScopes: AuditScope[] = Array.isArray(boot.auditScopes)
+        ? boot.auditScopes.map((sc: Record<string, unknown>) => ({
+            id: String(sc.id),
+            assignmentId: String(sc.assignmentId || ''),
+            objectives: String(sc.objectives || ''),
+            organizationalCoverage: Array.isArray(sc.organizationalCoverageJson) ? (sc.organizationalCoverageJson as string[]) : [],
+            recordsCovered: String(sc.recordsCovered || ''),
+            reportingPeriodLabel: sc.reportingPeriodLabel ? String(sc.reportingPeriodLabel) : undefined,
+            auditCriteria: String(sc.auditCriteria || ''),
+            evaluationMethods: String(sc.evaluationMethods || ''),
+            applicablePolicies: String(sc.applicablePolicies || ''),
+            scopeLimitations: sc.scopeLimitations ? String(sc.scopeLimitations) : undefined,
+            expectedDeliverables: String(sc.expectedDeliverables || ''),
+            approvedBy: sc.approvedById ? userNamesById[String(sc.approvedById)] : undefined,
+            approvedAt: sc.approvedAt ? String(sc.approvedAt).slice(0, 10) : undefined,
+            createdBy: sc.createdById ? userNamesById[String(sc.createdById)] : undefined,
+          }))
+        : [];
+
+      const scopeByAssignmentId = new Map(auditScopes.map((sc) => [sc.assignmentId, sc]));
+      const auditAssignments: AuditAssignment[] = Array.isArray(boot.auditAssignments)
+        ? boot.auditAssignments.map((a: Record<string, unknown>) => {
+            const ids = Array.isArray(a.assignedAuditorIdsJson) ? (a.assignedAuditorIdsJson as string[]) : [];
+            return {
+              id: String(a.id),
+              code: String(a.code),
+              scheduleId: String(a.scheduleId || ''),
+              title: String(a.title),
+              orgUnitId: String(a.orgUnitId || ''),
+              orgUnitName: orgNameById.get(String(a.orgUnitId || '')) || 'Haramaya University',
+              leadAuditorId: String(a.leadAuditorId || ''),
+              leadAuditorName: userNamesById[String(a.leadAuditorId || '')] || 'Internal Auditor',
+              assignedAuditorIds: ids,
+              assignedAuditorNames: ids.map((id) => userNamesById[id] || id),
+              reviewerId: a.reviewerId ? String(a.reviewerId) : undefined,
+              reviewerName: a.reviewerId ? userNamesById[String(a.reviewerId)] : undefined,
+              linkedEntityType: (String(a.linkedEntityType || 'UNIT').toUpperCase() as AuditAssignment['linkedEntityType']),
+              linkedEntityId: a.linkedEntityId ? String(a.linkedEntityId) : undefined,
+              reportingPeriodId: a.reportingPeriodId ? String(a.reportingPeriodId) : undefined,
+              allowConfidential: Boolean(a.allowConfidential),
+              allowStudentRecords: Boolean(a.allowStudentRecords),
+              status: String(a.status || 'assigned').toLowerCase() as AuditAssignment['status'],
+              progressPercent: Number(a.progressPercent || 0),
+              dueDate: String(a.dueDate || '').slice(0, 10),
+              completedAt: a.completedAt ? String(a.completedAt).slice(0, 10) : undefined,
+              notes: a.notes ? String(a.notes) : undefined,
+              scope: scopeByAssignmentId.get(String(a.id)) || null,
+              history: Array.isArray(a.historyJson) ? (a.historyJson as AuditAssignment['history']) : undefined,
+            };
+          })
+        : [];
+
+      const performanceEvaluations: PerformanceEvaluation[] = Array.isArray(boot.performanceEvaluations)
+        ? boot.performanceEvaluations.map((e: Record<string, unknown>) => ({
+            id: String(e.id),
+            code: String(e.code),
+            assignmentId: e.assignmentId ? String(e.assignmentId) : undefined,
+            evaluationType: String(e.evaluationType || 'KPI') as PerformanceEvaluation['evaluationType'],
+            targetEntityId: String(e.targetEntityId || ''),
+            orgUnitId: String(e.orgUnitId || ''),
+            orgUnitName: orgNameById.get(String(e.orgUnitId || '')) || 'Haramaya University',
+            reportingPeriodLabel: e.reportingPeriodLabel ? String(e.reportingPeriodLabel) : undefined,
+            rating: String(e.rating || 'SATISFACTORY') as PerformanceEvaluation['rating'],
+            alignmentScore: e.alignmentScore !== undefined && e.alignmentScore !== null ? Number(e.alignmentScore) : undefined,
+            verifiedActual: e.verifiedActual ? String(e.verifiedActual) : undefined,
+            reportedActual: e.reportedActual ? String(e.reportedActual) : undefined,
+            calculationVerified: e.calculationVerified === undefined ? true : Boolean(e.calculationVerified),
+            evidenceSufficient: e.evidenceSufficient === undefined ? true : Boolean(e.evidenceSufficient),
+            observations: String(e.observations || ''),
+            gapsIdentified: e.gapsIdentified ? String(e.gapsIdentified) : undefined,
+            recommendations: String(e.recommendations || ''),
+            evaluatorName: userNamesById[String(e.evaluatorId || '')] || 'Internal Auditor',
+            createdAt: String(e.createdAt || '').slice(0, 10),
+          }))
+        : [];
+
+      const reportInspections: ReportInspection[] = Array.isArray(boot.reportInspections)
+        ? boot.reportInspections.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            reportId: String(r.reportId || ''),
+            assignmentId: r.assignmentId ? String(r.assignmentId) : undefined,
+            orgUnitId: String(r.orgUnitId || ''),
+            inspectionOutcome: String(r.inspectionOutcome || 'VERIFIED_COMPLETE') as ReportInspection['inspectionOutcome'],
+            completenessVerified: Boolean(r.completenessVerified),
+            periodVerified: Boolean(r.periodVerified),
+            sourceConsistencyVerified: Boolean(r.sourceConsistencyVerified),
+            observations: String(r.observations || ''),
+            inconsistenciesFound: r.inconsistenciesFound ? String(r.inconsistenciesFound) : undefined,
+            flaggedForInvestigation: Boolean(r.flaggedForInvestigation),
+            inspectorName: userNamesById[String(r.inspectorId || '')] || 'Internal Auditor',
+            inspectedAt: String(r.inspectedAt || ''),
+            history: Array.isArray(r.historyJson) ? (r.historyJson as ReportInspection['history']) : undefined,
+          }))
+        : [];
+
+      const evidenceVerifications: EvidenceVerificationRecord[] = Array.isArray(boot.evidenceVerifications)
+        ? boot.evidenceVerifications.map((ev: Record<string, unknown>) => ({
+            id: String(ev.id),
+            documentId: String(ev.documentId || ''),
+            linkedRecordType: ev.linkedRecordType ? String(ev.linkedRecordType) : undefined,
+            linkedRecordId: ev.linkedRecordId ? String(ev.linkedRecordId) : undefined,
+            decision: String(ev.decision || 'pending').toLowerCase() as EvidenceDocument['verificationStatus'],
+            auditorName: userNamesById[String(ev.auditorId || '')] || 'Internal Auditor',
+            comments: ev.comments ? String(ev.comments) : undefined,
+            supportingObservations: ev.supportingObservations ? String(ev.supportingObservations) : undefined,
+            verifiedAt: String(ev.verifiedAt || ''),
+          }))
+        : [];
+
+      const auditReports: AuditReport[] = Array.isArray(boot.auditReports)
+        ? boot.auditReports.map((ar: Record<string, unknown>) => ({
+            id: String(ar.id),
+            code: String(ar.code),
+            title: String(ar.title),
+            auditType: String(ar.auditType || 'SPECIAL_AUDIT') as AuditReport['auditType'],
+            assignmentId: ar.assignmentId ? String(ar.assignmentId) : undefined,
+            auditPeriod: String(ar.auditPeriod || ''),
+            auditObjectives: String(ar.auditObjectives || ''),
+            auditScope: String(ar.auditScope || ''),
+            coveredOrgUnitIds: Array.isArray(ar.coveredOrgUnitIdsJson) ? (ar.coveredOrgUnitIdsJson as string[]) : [],
+            methodology: String(ar.methodology || ''),
+            evaluationCriteria: String(ar.evaluationCriteria || ''),
+            inspectedRecordsSummary: String(ar.inspectedRecordsSummary || ''),
+            executiveSummary: String(ar.executiveSummary || ''),
+            keyObservations: String(ar.keyObservations || ''),
+            findingIds: Array.isArray(ar.findingIdsJson) ? (ar.findingIdsJson as string[]) : [],
+            severitySummary: (ar.severitySummaryJson as Record<string, number>) || undefined,
+            riskImpactAnalysis: String(ar.riskImpactAnalysis || ''),
+            recommendations: String(ar.recommendations || ''),
+            managementResponsesSummary: ar.managementResponsesSummary ? String(ar.managementResponsesSummary) : undefined,
+            correctiveActionSummary: ar.correctiveActionSummary ? String(ar.correctiveActionSummary) : undefined,
+            conclusion: String(ar.conclusion || ''),
+            supportingEvidenceIds: Array.isArray(ar.supportingEvidenceIdsJson) ? (ar.supportingEvidenceIdsJson as string[]) : [],
+            status: String(ar.status || 'draft').toLowerCase() as AuditReportStatus,
+            versionNumber: Number(ar.versionNumber || 1),
+            preparedBy: userNamesById[String(ar.preparedById || '')] || 'Internal Auditor',
+            preparedById: ar.preparedById ? String(ar.preparedById) : undefined,
+            submittedAt: ar.submittedAt ? String(ar.submittedAt).slice(0, 10) : undefined,
+            reviewedBy: ar.reviewedById ? userNamesById[String(ar.reviewedById)] : undefined,
+            reviewedAt: ar.reviewedAt ? String(ar.reviewedAt).slice(0, 10) : undefined,
+            reviewComment: ar.reviewComment ? String(ar.reviewComment) : undefined,
+            approvedBy: ar.approvedById ? userNamesById[String(ar.approvedById)] : undefined,
+            approvedAt: ar.approvedAt ? String(ar.approvedAt).slice(0, 10) : undefined,
+            createdAt: String(ar.createdAt || '').slice(0, 10),
+          }))
+        : [];
+
+      const auditReportVersions: AuditReportVersion[] = Array.isArray(boot.auditReportVersions)
+        ? boot.auditReportVersions.map((v: Record<string, unknown>) => ({
+            id: String(v.id),
+            auditReportId: String(v.auditReportId || ''),
+            versionNumber: Number(v.versionNumber || 1),
+            status: String(v.status || 'draft').toLowerCase() as AuditReportStatus,
+            changedBy: userNamesById[String(v.changedById || '')] || 'Auditor',
+            comment: v.comment ? String(v.comment) : undefined,
+            createdAt: String(v.createdAt || '').slice(0, 10),
           }))
         : [];
 
@@ -1633,11 +1857,49 @@ export const spmsService = {
       let users: UserAccount[] = Array.isArray(boot.users)
         ? (boot.users as Array<Record<string, unknown>>).map(normalizeUser)
         : [];
-      let academicYears: AcademicYear[] = [];
-      let strategicPeriods: StrategicPeriod[] = [];
+      let academicYears: AcademicYear[] = Array.isArray(boot.academicYears)
+        ? (boot.academicYears as Array<Record<string, unknown>>).map((a) => ({
+            id: String(a.id),
+            label: String(a.label),
+            startDate: String(a.startDate || '').slice(0, 10),
+            endDate: String(a.endDate || '').slice(0, 10),
+            isCurrent: a.isCurrent === true || String(a.isCurrent) === 'true',
+          }))
+        : [];
+      let strategicPeriods: StrategicPeriod[] = Array.isArray(boot.strategicPeriods)
+        ? (boot.strategicPeriods as Array<Record<string, unknown>>).map((s) => ({
+            id: String(s.id),
+            name: String(s.name),
+            startYear: Number(s.startYear),
+            endYear: Number(s.endYear),
+            status: String(s.status || 'open').toLowerCase() as StrategicPeriod['status'],
+          }))
+        : [];
       let settings = base.settings;
-      let auditTrail: AuditTrailEntry[] = [];
-      let loginHistory: LoginHistoryEntry[] = [];
+      let auditTrail: AuditTrailEntry[] = Array.isArray(boot.auditTrail)
+        ? (boot.auditTrail as Array<Record<string, unknown>>).map((l) => ({
+            id: String(l.id),
+            timestamp: String(l.createdAt || ''),
+            actorName: String(l.actorName || ''),
+            actorRole: 'AUDITOR',
+            action: String(l.action || ''),
+            entityType: String(l.resourceType || ''),
+            entityId: String(l.resourceId || ''),
+            summary: String(l.summary || ''),
+            previousValues: (l.previousValuesJson as Record<string, unknown>) || null,
+            updatedValues: (l.updatedValuesJson as Record<string, unknown>) || null,
+            modificationReason: l.modificationReason ? String(l.modificationReason) : undefined,
+            ipAddress: String(l.ipAddress || 'Internal'),
+            severity: /(FAILED|SUSPEND|SECURITY|REJECT)/i.test(String(l.action || ''))
+              ? 'security'
+              : /(RETURN|UPDATE|ROLE|SETTINGS)/i.test(String(l.action || ''))
+                ? 'warning'
+                : 'info',
+          }))
+        : [];
+      let loginHistory: LoginHistoryEntry[] = Array.isArray(boot.loginHistory)
+        ? (boot.loginHistory as LoginHistoryEntry[])
+        : [];
       let rolePermissions = base.rolePermissions;
 
       if (actor.role === 'SYSTEM_ADMIN') {
@@ -1802,6 +2064,14 @@ export const spmsService = {
         projectBudgetRevisions,
         projectIndicators,
         projectPhysicalAccomplishments,
+        auditSchedules,
+        auditAssignments,
+        auditScopes,
+        performanceEvaluations,
+        reportInspections,
+        evidenceVerifications,
+        auditReports,
+        auditReportVersions,
         auditFindings,
         correctiveActions,
         decisions,
@@ -1856,6 +2126,82 @@ export const spmsService = {
             (e.donorId && allAllowedDonorIds.has(e.donorId)) ||
             e.uploadedBy === actor.name
         ),
+      };
+    }
+    if (actor.role === 'AUDITOR') {
+      const myAssignments = snapshot.auditAssignments.filter(
+        (a) =>
+          a.leadAuditorId === actor.id ||
+          a.reviewerId === actor.id ||
+          a.assignedAuditorIds.includes(actor.id)
+      );
+      const myAssignIds = new Set(myAssignments.map((a) => a.id));
+      const myScopes = snapshot.auditScopes.filter((s) => myAssignIds.has(s.assignmentId));
+      const seedUnits = new Set<string>();
+      myAssignments.forEach((a) => {
+        if (a.orgUnitId) seedUnits.add(a.orgUnitId);
+      });
+      myScopes.forEach((s) => {
+        s.organizationalCoverage.forEach((uid) => seedUnits.add(uid));
+      });
+      const childrenByParent = new Map<string, string[]>();
+      snapshot.orgUnits.forEach((u) => {
+        if (u.parentId) {
+          childrenByParent.set(u.parentId, [...(childrenByParent.get(u.parentId) || []), u.id]);
+        }
+      });
+      const allowedUnits = new Set<string>();
+      const queue = Array.from(seedUnits);
+      while (queue.length) {
+        const id = queue.pop()!;
+        if (allowedUnits.has(id)) continue;
+        allowedUnits.add(id);
+        (childrenByParent.get(id) || []).forEach((cid) => {
+          if (!allowedUnits.has(cid)) queue.push(cid);
+        });
+      }
+      const allowConfidential = myAssignments.some((a) => Boolean(a.allowConfidential));
+      const allowStudentRecords = myAssignments.some((a) => Boolean(a.allowStudentRecords));
+      const scopedProjects = snapshot.donorProjects.filter((p) => allowedUnits.has(p.orgUnitId));
+      const scopedProjectIds = new Set(scopedProjects.map((p) => p.id));
+      const scopedDonorIds = new Set(scopedProjects.map((p) => p.donorId));
+      const scopedDocs = snapshot.evidence.filter(
+        (e) =>
+          allowedUnits.has(e.orgUnitId) &&
+          (!e.isConfidential || allowConfidential) &&
+          (!e.projectId || scopedProjectIds.has(e.projectId))
+      );
+      const scopedDocIds = new Set(scopedDocs.map((d) => d.id));
+      return {
+        ...snapshot,
+        orgUnits: snapshot.orgUnits.filter((u) => allowedUnits.has(u.id) || u.type === 'university'),
+        objectives: snapshot.objectives.filter((o) => allowedUnits.has(o.assignedUnitId)),
+        actionPlans: snapshot.actionPlans.filter((p) => allowedUnits.has(p.orgUnitId)),
+        activities: snapshot.activities.filter((a) => allowedUnits.has(a.orgUnitId)),
+        kpis: snapshot.kpis.filter((k) => allowedUnits.has(k.orgUnitId)),
+        kpiMeasurements: snapshot.kpiMeasurements.filter((m) =>
+          snapshot.kpis.some((k) => k.id === m.kpiId && allowedUnits.has(k.orgUnitId))
+        ),
+        reports: snapshot.reports.filter((r) => allowedUnits.has(r.orgUnitId)),
+        evidence: scopedDocs,
+        donors: snapshot.donors.filter((d) => scopedDonorIds.has(d.id)),
+        donorProjects: scopedProjects,
+        donorExpenditures: snapshot.donorExpenditures.filter((e) => scopedProjectIds.has(e.projectId)),
+        auditAssignments: myAssignments,
+        auditScopes: myScopes,
+        performanceEvaluations: snapshot.performanceEvaluations.filter((e) => allowedUnits.has(e.orgUnitId)),
+        reportInspections: snapshot.reportInspections.filter((i) => allowedUnits.has(i.orgUnitId)),
+        evidenceVerifications: snapshot.evidenceVerifications.filter((ev) => scopedDocIds.has(ev.documentId)),
+        auditFindings: snapshot.auditFindings.filter((f) => allowedUnits.has(f.orgUnitId)),
+        correctiveActions: snapshot.correctiveActions.filter((c) => allowedUnits.has(c.orgUnitId)),
+        auditReports: snapshot.auditReports.filter(
+          (r) =>
+            r.preparedBy === actor.name ||
+            r.preparedById === actor.id ||
+            r.coveredOrgUnitIds.some((uid) => allowedUnits.has(uid))
+        ),
+        surveys: allowStudentRecords ? snapshot.surveys : [],
+        suggestions: allowStudentRecords ? snapshot.suggestions : [],
       };
     }
     return snapshot;
@@ -4443,6 +4789,11 @@ export const spmsService = {
       return res;
     }
     const actor = currentActorInfo();
+    if (actor.role === 'AUDITOR') {
+      throw new Error(
+        'Internal Auditors cannot alter original performance report status. Record independent observations via report inspection.'
+      );
+    }
     mockDb.update((draft) => {
       const report = draft.reports.find((r) => r.id === reportId);
       if (report) {
@@ -6343,48 +6694,959 @@ export const spmsService = {
   },
 
   // ---------------- AUDIT & CORRECTIVE ACTIONS ----------------
-  async createAuditFinding(input: Omit<AuditFinding, 'id' | 'code' | 'createdAt'>) {
+  async createAuditSchedule(input: Omit<AuditSchedule, 'id' | 'code' | 'leadAuditorName'> & { code?: string }) {
     if (!ENV.USE_MOCK_API) {
-      const res = await apiClient.post<AuditFinding>('/api/v1/audit-findings', {
+      const res = await apiClient.post('/api/v1/audit/schedules', {
+        code: input.code,
         title: input.title,
-        orgUnitId: input.orgUnitId,
-        reportId: input.reportId,
-        severity: input.severity.toUpperCase(),
+        auditType: input.auditType,
+        academicYearId: input.academicYearId,
+        strategicPeriodId: input.strategicPeriodId,
+        reportingPeriodId: input.reportingPeriodId,
+        plannedStartDate: input.plannedStartDate,
+        plannedEndDate: input.plannedEndDate,
+        leadAuditorId: input.leadAuditorId,
         description: input.description,
-        recommendation: input.recommendation,
       });
       notifyLiveMutation();
       return res;
     }
+    const start = assertIsoDate(input.plannedStartDate, 'Planned start date');
+    const end = assertIsoDate(input.plannedEndDate, 'Planned end date');
+    if (end < start) throw new Error('Planned end date cannot precede start date.');
+    if (!input.title.trim()) throw new Error('Schedule title is required.');
+    const actor = currentActorInfo();
+    const leadUser = mockDb.getState().users.find((u) => u.id === input.leadAuditorId);
+    const created: AuditSchedule = {
+      id: nextMockId('asch'),
+      code: input.code?.trim() || `ASCH-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`,
+      title: input.title.trim(),
+      auditType: input.auditType || 'PERFORMANCE',
+      academicYearId: input.academicYearId,
+      strategicPeriodId: input.strategicPeriodId,
+      reportingPeriodId: input.reportingPeriodId,
+      plannedStartDate: start,
+      plannedEndDate: end,
+      status: input.status || 'planned',
+      leadAuditorId: input.leadAuditorId || actor.id,
+      leadAuditorName: leadUser?.fullName || actor.name,
+      description: input.description?.trim(),
+    };
+    mockDb.update((draft) => {
+      draft.auditSchedules.unshift(created);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_SCHEDULE_CREATED',
+        entityType: 'AuditSchedule',
+        entityId: created.id,
+        summary: `Created audit schedule ${created.code}: ${created.title}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+    return created;
+  },
+
+  async updateAuditSchedule(
+    id: string,
+    patch: { status?: AuditSchedule['status']; actualStartDate?: string; actualEndDate?: string; description?: string }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/audit/schedules/${id}`, {
+        ...patch,
+        status: patch.status?.toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const item = draft.auditSchedules.find((s) => s.id === id);
+      if (!item) throw new Error('Audit schedule not found.');
+      if (patch.status) item.status = patch.status;
+      if (patch.actualStartDate) item.actualStartDate = assertIsoDate(patch.actualStartDate, 'Actual start date');
+      if (patch.actualEndDate) item.actualEndDate = assertIsoDate(patch.actualEndDate, 'Actual end date');
+      if (patch.description !== undefined) item.description = patch.description.trim();
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_SCHEDULE_UPDATED',
+        entityType: 'AuditSchedule',
+        entityId: item.id,
+        summary: `Updated audit schedule ${item.code} to ${item.status}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async createAuditAssignment(input: {
+    scheduleId: string;
+    title: string;
+    orgUnitId: string;
+    leadAuditorId?: string;
+    assignedAuditorIds?: string[];
+    reviewerId?: string;
+    linkedEntityType?: AuditAssignment['linkedEntityType'];
+    linkedEntityId?: string;
+    reportingPeriodId?: string;
+    allowConfidential?: boolean;
+    allowStudentRecords?: boolean;
+    dueDate: string;
+    notes?: string;
+  }) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post('/api/v1/audit/assignments', input);
+      notifyLiveMutation();
+      return res;
+    }
+    const due = assertIsoDate(input.dueDate, 'Due date');
+    if (!input.title.trim()) throw new Error('Assignment title is required.');
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    const unit = state.orgUnits.find((u) => u.id === input.orgUnitId);
+    if (!unit) throw new Error('Selected organizational unit was not found.');
+    const leadId = input.leadAuditorId || actor.id;
+    if (input.reviewerId && input.reviewerId === leadId) {
+      throw new Error('The independent reviewer must be different from the lead auditor.');
+    }
+    const assignedIds = Array.from(new Set([...(input.assignedAuditorIds || []), leadId]));
+    const created: AuditAssignment = {
+      id: nextMockId('aasn'),
+      code: `AASN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`,
+      scheduleId: input.scheduleId,
+      title: input.title.trim(),
+      orgUnitId: unit.id,
+      orgUnitName: unit.name,
+      leadAuditorId: leadId,
+      leadAuditorName: state.users.find((u) => u.id === leadId)?.fullName || actor.name,
+      assignedAuditorIds: assignedIds,
+      assignedAuditorNames: assignedIds.map((id) => state.users.find((u) => u.id === id)?.fullName || id),
+      reviewerId: input.reviewerId,
+      reviewerName: input.reviewerId ? state.users.find((u) => u.id === input.reviewerId)?.fullName : undefined,
+      linkedEntityType: input.linkedEntityType || 'UNIT',
+      linkedEntityId: input.linkedEntityId,
+      reportingPeriodId: input.reportingPeriodId,
+      allowConfidential: Boolean(input.allowConfidential),
+      allowStudentRecords: Boolean(input.allowStudentRecords),
+      status: 'assigned',
+      progressPercent: 0,
+      dueDate: due,
+      notes: input.notes?.trim(),
+      history: [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: 'ASSIGNED',
+          details: `Assigned to ${unit.name} (due ${due}).`,
+        },
+      ],
+    };
+    mockDb.update((draft) => {
+      draft.auditAssignments.unshift(created);
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['AUDITOR'],
+        title: 'New Audit Assignment',
+        message: `Assigned ${created.code}: ${created.title} (${unit.name}).`,
+        type: 'action_required',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/auditor/planning/assignments',
+      });
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_ASSIGNMENT_CREATED',
+        entityType: 'AuditAssignment',
+        entityId: created.id,
+        summary: `Created audit assignment ${created.code} for ${unit.name}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+    return created;
+  },
+
+  async updateAuditAssignment(
+    id: string,
+    patch: { status?: AuditAssignment['status']; progressPercent?: number; reviewerId?: string; notes?: string }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/audit/assignments/${id}`, {
+        ...patch,
+        status: patch.status?.toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const item = draft.auditAssignments.find((a) => a.id === id);
+      if (!item) throw new Error('Audit assignment not found.');
+      if (patch.reviewerId && patch.reviewerId === item.leadAuditorId) {
+        throw new Error('The independent reviewer cannot be the same as the lead auditor.');
+      }
+      if (patch.progressPercent !== undefined) item.progressPercent = patch.progressPercent;
+      if (patch.notes !== undefined) item.notes = patch.notes.trim();
+      if (patch.status) {
+        item.status = patch.status;
+        if (patch.status === 'completed') {
+          item.completedAt = new Date().toISOString().slice(0, 10);
+          item.progressPercent = 100;
+        }
+      }
+      item.history = [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: `STATUS_${item.status.toUpperCase()}`,
+          details: `Progress ${item.progressPercent}%${patch.notes ? ` — ${patch.notes}` : ''}`,
+        },
+        ...(item.history || []),
+      ];
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_ASSIGNMENT_UPDATED',
+        entityType: 'AuditAssignment',
+        entityId: item.id,
+        summary: `Updated audit assignment ${item.code} to ${item.status}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async saveAuditScope(
+    assignmentId: string,
+    input: {
+      objectives: string;
+      organizationalCoverage: string[];
+      recordsCovered: string;
+      reportingPeriodLabel?: string;
+      auditCriteria: string;
+      evaluationMethods: string;
+      applicablePolicies: string;
+      scopeLimitations?: string;
+      expectedDeliverables: string;
+    }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/assignments/${assignmentId}/scope`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (!input.objectives.trim() || !input.auditCriteria.trim() || !input.evaluationMethods.trim()) {
+      throw new Error('Objectives, audit criteria, and evaluation methods are required.');
+    }
+    let saved!: AuditScope;
+    mockDb.update((draft) => {
+      const assignment = draft.auditAssignments.find((a) => a.id === assignmentId);
+      if (!assignment) throw new Error('Audit assignment not found.');
+      const existing = draft.auditScopes.find((s) => s.assignmentId === assignmentId);
+      if (existing) {
+        Object.assign(existing, {
+          objectives: input.objectives.trim(),
+          organizationalCoverage: input.organizationalCoverage,
+          recordsCovered: input.recordsCovered.trim(),
+          reportingPeriodLabel: input.reportingPeriodLabel?.trim(),
+          auditCriteria: input.auditCriteria.trim(),
+          evaluationMethods: input.evaluationMethods.trim(),
+          applicablePolicies: input.applicablePolicies.trim(),
+          scopeLimitations: input.scopeLimitations?.trim(),
+          expectedDeliverables: input.expectedDeliverables.trim(),
+        });
+        saved = existing;
+      } else {
+        saved = {
+          id: nextMockId('ascope'),
+          assignmentId,
+          objectives: input.objectives.trim(),
+          organizationalCoverage: input.organizationalCoverage,
+          recordsCovered: input.recordsCovered.trim(),
+          reportingPeriodLabel: input.reportingPeriodLabel?.trim(),
+          auditCriteria: input.auditCriteria.trim(),
+          evaluationMethods: input.evaluationMethods.trim(),
+          applicablePolicies: input.applicablePolicies.trim(),
+          scopeLimitations: input.scopeLimitations?.trim(),
+          expectedDeliverables: input.expectedDeliverables.trim(),
+          createdBy: actor.name,
+        };
+        draft.auditScopes.unshift(saved);
+      }
+      assignment.scope = saved;
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_SCOPE_SAVED',
+        entityType: 'AuditScope',
+        entityId: saved.id,
+        summary: `Saved audit scope for assignment ${assignment.code}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+    return saved;
+  },
+
+  async approveAuditScope(assignmentId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/assignments/${assignmentId}/scope/approve`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const scope = draft.auditScopes.find((s) => s.assignmentId === assignmentId);
+      if (!scope) throw new Error('Audit scope not found.');
+      if (scope.createdBy === actor.name) {
+        throw new Error('Segregation of duties: you cannot approve an audit scope that you authored.');
+      }
+      scope.approvedBy = actor.name;
+      scope.approvedAt = new Date().toISOString().slice(0, 10);
+    });
+  },
+
+  async createPerformanceEvaluation(input: {
+    assignmentId?: string;
+    evaluationType: PerformanceEvaluation['evaluationType'];
+    targetEntityId: string;
+    targetLabel?: string;
+    orgUnitId: string;
+    reportingPeriodLabel?: string;
+    rating: PerformanceEvaluation['rating'];
+    alignmentScore?: number;
+    verifiedActual?: string;
+    reportedActual?: string;
+    calculationVerified?: boolean;
+    evidenceSufficient?: boolean;
+    observations: string;
+    gapsIdentified?: string;
+    recommendations: string;
+  }) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post('/api/v1/audit/evaluations', input);
+      notifyLiveMutation();
+      return res;
+    }
+    if (!input.observations.trim() || !input.recommendations.trim()) {
+      throw new Error('Evaluation observations and recommendations are required.');
+    }
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    const unit = state.orgUnits.find((u) => u.id === input.orgUnitId);
+    const created: PerformanceEvaluation = {
+      id: nextMockId('peval'),
+      code: `EVAL-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`,
+      assignmentId: input.assignmentId,
+      evaluationType: input.evaluationType,
+      targetEntityId: input.targetEntityId,
+      targetLabel: input.targetLabel,
+      orgUnitId: input.orgUnitId,
+      orgUnitName: unit?.name || 'Haramaya University',
+      reportingPeriodLabel: input.reportingPeriodLabel,
+      rating: input.rating,
+      alignmentScore: input.alignmentScore,
+      verifiedActual: input.verifiedActual,
+      reportedActual: input.reportedActual,
+      calculationVerified: input.calculationVerified ?? true,
+      evidenceSufficient: input.evidenceSufficient ?? true,
+      observations: input.observations.trim(),
+      gapsIdentified: input.gapsIdentified?.trim(),
+      recommendations: input.recommendations.trim(),
+      evaluatorName: actor.name,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    mockDb.update((draft) => {
+      draft.performanceEvaluations.unshift(created);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'PERFORMANCE_EVALUATION_RECORDED',
+        entityType: 'PerformanceEvaluation',
+        entityId: created.id,
+        summary: `Recorded ${created.evaluationType} evaluation ${created.code} (${created.rating}) without modifying source record.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+    return created;
+  },
+
+  async inspectReport(
+    reportId: string,
+    input: {
+      assignmentId?: string;
+      inspectionOutcome: ReportInspection['inspectionOutcome'];
+      completenessVerified: boolean;
+      periodVerified: boolean;
+      sourceConsistencyVerified: boolean;
+      observations: string;
+      inconsistenciesFound?: string;
+      flaggedForInvestigation?: boolean;
+    }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/reports/${reportId}/inspect`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    if (!input.observations.trim()) throw new Error('Audit inspection observations are required.');
+    const actor = currentActorInfo();
+    const flagged = Boolean(input.flaggedForInvestigation || input.inspectionOutcome !== 'VERIFIED_COMPLETE');
+    let saved!: ReportInspection;
+    mockDb.update((draft) => {
+      const report = draft.reports.find((r) => r.id === reportId);
+      if (!report) throw new Error('Performance report not found.');
+      if (report.submittedBy === actor.name) {
+        throw new Error('Segregation of duties: you cannot inspect a report that you prepared.');
+      }
+      const existing = draft.reportInspections.find((i) => i.reportId === reportId);
+      const historyEntry = {
+        timestamp: new Date().toISOString(),
+        inspectorName: actor.name,
+        outcome: input.inspectionOutcome,
+        observations: input.observations.trim(),
+        flagged,
+      };
+      if (existing) {
+        Object.assign(existing, {
+          assignmentId: input.assignmentId ?? existing.assignmentId,
+          inspectionOutcome: input.inspectionOutcome,
+          completenessVerified: input.completenessVerified,
+          periodVerified: input.periodVerified,
+          sourceConsistencyVerified: input.sourceConsistencyVerified,
+          observations: input.observations.trim(),
+          inconsistenciesFound: input.inconsistenciesFound?.trim(),
+          flaggedForInvestigation: flagged,
+          inspectorName: actor.name,
+          inspectedAt: new Date().toISOString(),
+          history: [historyEntry, ...(existing.history || [])],
+        });
+        saved = existing;
+      } else {
+        saved = {
+          id: nextMockId('rinsp'),
+          reportId,
+          assignmentId: input.assignmentId,
+          orgUnitId: report.orgUnitId,
+          inspectionOutcome: input.inspectionOutcome,
+          completenessVerified: input.completenessVerified,
+          periodVerified: input.periodVerified,
+          sourceConsistencyVerified: input.sourceConsistencyVerified,
+          observations: input.observations.trim(),
+          inconsistenciesFound: input.inconsistenciesFound?.trim(),
+          flaggedForInvestigation: flagged,
+          inspectorName: actor.name,
+          inspectedAt: new Date().toISOString(),
+          history: [historyEntry],
+        };
+        draft.reportInspections.unshift(saved);
+      }
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: flagged ? 'REPORT_FLAGGED_FOR_INVESTIGATION' : 'REPORT_INSPECTED',
+        entityType: 'ReportInspection',
+        entityId: saved.id,
+        summary: `Inspected ${report.code} -> ${input.inspectionOutcome}.`,
+        ipAddress: '127.0.0.1',
+        severity: flagged ? 'warning' : 'info',
+      });
+    });
+    return saved;
+  },
+
+  async verifyEvidenceExtended(
+    evidenceId: string,
+    input: {
+      status: EvidenceDocument['verificationStatus'];
+      comments?: string;
+      supportingObservations?: string;
+      linkedRecordType?: string;
+      linkedRecordId?: string;
+    }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/audit/evidence/${evidenceId}/verify`, {
+        status: input.status.toUpperCase(),
+        comments: input.comments,
+        supportingObservations: input.supportingObservations,
+        linkedRecordType: input.linkedRecordType,
+        linkedRecordId: input.linkedRecordId,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const comment = (input.comments || '').trim();
+    if (
+      ['rejected', 'additional_evidence_required', 'missing'].includes(input.status) &&
+      comment.length < 5
+    ) {
+      throw new Error('Verification comments (at least 5 characters) are required for this decision.');
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const doc = draft.evidence.find((e) => e.id === evidenceId);
+      if (!doc) throw new Error('Evidence document not found.');
+      if (doc.uploadedBy === actor.name) {
+        throw new Error('Segregation of duties: you cannot verify evidence that you uploaded.');
+      }
+      const prevStatus = doc.verificationStatus;
+      doc.verificationStatus = input.status;
+      doc.verifiedBy = actor.name;
+      doc.verifiedAt = new Date().toISOString().slice(0, 10);
+      doc.reviewComment = comment || undefined;
+      if (comment) doc.notes = comment;
+      draft.evidenceVerifications.unshift({
+        id: nextMockId('evv'),
+        documentId: doc.id,
+        linkedRecordType: input.linkedRecordType || (doc.reportId ? 'REPORT' : doc.projectId ? 'PROJECT' : undefined),
+        linkedRecordId: input.linkedRecordId || doc.reportId || doc.projectId,
+        decision: input.status,
+        auditorName: actor.name,
+        comments: comment || undefined,
+        supportingObservations: input.supportingObservations?.trim(),
+        verifiedAt: new Date().toISOString(),
+      });
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: `EVIDENCE_${input.status.toUpperCase()}`,
+        entityType: 'Document',
+        entityId: doc.id,
+        summary: `Marked evidence "${doc.title}" as ${input.status}${comment ? ` — ${comment}` : ''}.`,
+        previousValues: { verificationStatus: prevStatus },
+        updatedValues: { verificationStatus: input.status },
+        modificationReason: comment || undefined,
+        ipAddress: '127.0.0.1',
+        severity: input.status === 'verified' ? 'info' : 'warning',
+      });
+      if (input.status === 'additional_evidence_required' || input.status === 'rejected') {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['DEPARTMENT_HEAD'],
+          title:
+            input.status === 'additional_evidence_required'
+              ? 'Additional Evidence Requested'
+              : 'Evidence Rejected by Auditor',
+          message: `"${doc.title}" requires attention: ${comment}`,
+          type: 'action_required',
+          createdAt: 'Just now',
+          isRead: false,
+          linkPath: '/department/evidence/documents',
+        });
+      }
+    });
+  },
+
+  async createAuditFinding(input: Omit<AuditFinding, 'id' | 'code' | 'createdAt'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<AuditFinding>('/api/v1/audit/findings', {
+        title: input.title,
+        orgUnitId: input.orgUnitId,
+        assignmentId: input.assignmentId,
+        reportId: input.reportId,
+        relatedEntityType: input.relatedEntityType,
+        relatedEntityId: input.relatedEntityId,
+        findingCategory: input.findingCategory || input.findingType?.toUpperCase() || 'COMPLIANCE',
+        severity: input.severity.toUpperCase(),
+        status: input.status ? input.status.toUpperCase() : 'ISSUED',
+        description: input.description,
+        auditCriteria: input.auditCriteria,
+        observedCondition: input.observedCondition,
+        supportingEvidenceIds: input.supportingEvidenceIds,
+        rootCause: input.rootCause,
+        riskImpact: input.riskImpact,
+        recommendation: input.recommendation,
+        responsibleUnitId: input.responsibleUnitId || input.orgUnitId,
+        assignedPersonName: input.assignedPersonName,
+        findingDate: input.findingDate,
+        responseDeadline: input.responseDeadline,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    if (input.findingDate && input.responseDeadline && input.responseDeadline < input.findingDate) {
+      throw new Error('Response deadline cannot precede finding date.');
+    }
+    const actor = currentActorInfo();
     const finding: AuditFinding = {
       ...input,
       id: nextMockId('af'),
-      code: `AUD-2026-${Math.floor(100 + Math.random() * 899)}`,
+      code: `AUD-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`,
+      findingDate: input.findingDate || new Date().toISOString().slice(0, 10),
+      history: [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: `FINDING_${(input.status || 'issued').toUpperCase()}`,
+          details: `Created ${input.severity} finding.`,
+        },
+      ],
       createdAt: new Date().toISOString().slice(0, 10),
     };
     mockDb.update((draft) => {
       draft.auditFindings.unshift(finding);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_FINDING_CREATED',
+        entityType: 'AuditFinding',
+        entityId: finding.id,
+        summary: `Created ${finding.severity} finding ${finding.code}: ${finding.title}.`,
+        ipAddress: '127.0.0.1',
+        severity: finding.severity === 'critical' ? 'security' : 'warning',
+      });
+      if (finding.status !== 'draft') {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['DEAN', 'DEPARTMENT_HEAD'],
+          title: `Audit Finding Issued (${finding.code})`,
+          message: `${finding.title} requires management response.`,
+          type: 'action_required',
+          createdAt: 'Just now',
+          isRead: false,
+          linkPath: '/dean',
+        });
+      }
     });
     return finding;
   },
 
-  async createCorrectiveAction(input: Omit<CorrectiveAction, 'id'>) {
+  async updateAuditFinding(
+    findingId: string,
+    patch: Partial<AuditFinding> & { comment?: string }
+  ) {
     if (!ENV.USE_MOCK_API) {
-      const res = await apiClient.post<CorrectiveAction>('/api/v1/corrective-actions', {
-        findingId: input.findingId,
-        orgUnitId: input.orgUnitId,
-        title: input.title,
-        assignedToName: input.assignedTo,
-        dueDate: input.dueDate,
+      const res = await apiClient.patch(`/api/v1/audit/findings/${findingId}`, {
+        title: patch.title,
+        severity: patch.severity?.toUpperCase(),
+        status: patch.status?.toUpperCase(),
+        description: patch.description,
+        auditCriteria: patch.auditCriteria,
+        observedCondition: patch.observedCondition,
+        supportingEvidenceIds: patch.supportingEvidenceIds,
+        rootCause: patch.rootCause,
+        riskImpact: patch.riskImpact,
+        recommendation: patch.recommendation,
+        responseDeadline: patch.responseDeadline,
+        comment: patch.comment,
       });
       notifyLiveMutation();
       return res;
     }
-    const action: CorrectiveAction = { ...input, id: nextMockId('ca') };
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const f = draft.auditFindings.find((item) => item.id === findingId);
+      if (!f) throw new Error('Audit finding not found.');
+      if (patch.status === 'resolved' || patch.status === 'closed') {
+        const linkedActions = draft.correctiveActions.filter((ca) => ca.findingId === f.id);
+        const evCount = (patch.supportingEvidenceIds || f.supportingEvidenceIds || []).length;
+        const verifiedCaEvidence = linkedActions.some(
+          (ca) => (ca.status === 'verified' || ca.status === 'closed') && (ca.evidenceIds?.length || 0) > 0
+        );
+        if (evCount === 0 && !verifiedCaEvidence) {
+          throw new Error(
+            'A finding cannot be marked resolved or closed without supporting evidence and independent verification.'
+          );
+        }
+        const unverified = linkedActions.filter((ca) => ca.status !== 'verified' && ca.status !== 'closed');
+        if (unverified.length > 0) {
+          throw new Error(
+            `Cannot close finding while ${unverified.length} linked corrective action(s) remain unverified.`
+          );
+        }
+        if (patch.status === 'closed') {
+          f.closedBy = actor.name;
+          f.closedAt = new Date().toISOString().slice(0, 10);
+        }
+      }
+      const prevStatus = f.status;
+      Object.assign(f, patch);
+      f.history = [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: `FINDING_${f.status.toUpperCase()}`,
+          details: patch.comment || `Status updated (${prevStatus} -> ${f.status}).`,
+        },
+        ...(f.history || []),
+      ];
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AUDIT_FINDING_UPDATED',
+        entityType: 'AuditFinding',
+        entityId: f.id,
+        summary: `Updated finding ${f.code} (${prevStatus} -> ${f.status}).`,
+        previousValues: { status: prevStatus },
+        updatedValues: { status: f.status },
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+    });
+  },
+
+  async recordFindingManagementResponse(findingId: string, response: string, assignedPersonName?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/findings/${findingId}/management-response`, {
+        response,
+        assignedPersonName,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (actor.role === 'AUDITOR') {
+      throw new Error(
+        'Independence violation: Internal Auditors cannot record management responses on behalf of the audited organizational unit.'
+      );
+    }
+    if (response.trim().length < 10) {
+      throw new Error('Management response must be at least 10 characters.');
+    }
+    mockDb.update((draft) => {
+      const f = draft.auditFindings.find((item) => item.id === findingId);
+      if (!f) throw new Error('Audit finding not found.');
+      f.managementResponse = response.trim();
+      f.managementRespondedBy = actor.name;
+      f.managementRespondedAt = new Date().toISOString().slice(0, 10);
+      if (assignedPersonName?.trim()) f.assignedPersonName = assignedPersonName.trim();
+      if (['open', 'issued', 'management_response_pending'].includes(f.status)) {
+        f.status = 'corrective_action_pending';
+      }
+      f.history = [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: 'MANAGEMENT_RESPONSE_RECORDED',
+          details: response.trim(),
+        },
+        ...(f.history || []),
+      ];
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['AUDITOR'],
+        title: `Management Response Recorded (${f.code})`,
+        message: `${actor.name} responded to ${f.code}: ${f.title}.`,
+        type: 'info',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/auditor/findings',
+      });
+    });
+  },
+
+  async createCorrectiveAction(input: Omit<CorrectiveAction, 'id'>) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<CorrectiveAction>('/api/v1/audit/corrective-actions', {
+        findingId: input.findingId,
+        orgUnitId: input.orgUnitId,
+        title: input.title,
+        actionDescription: input.actionDescription,
+        expectedOutcome: input.expectedOutcome,
+        assignedToUserId: input.assignedToUserId,
+        assignedToName: input.assignedTo,
+        startDate: input.startDate,
+        dueDate: input.dueDate,
+        priority: input.priority?.toUpperCase() || 'MEDIUM',
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    const action: CorrectiveAction = {
+      ...input,
+      id: nextMockId('ca'),
+      progressPercent: input.progressPercent ?? 0,
+      verificationStatus: input.verificationStatus || 'pending',
+      history: [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: 'ACTION_ASSIGNED',
+          details: `Assigned to ${input.assignedTo} (due ${input.dueDate}).`,
+        },
+      ],
+    };
     mockDb.update((draft) => {
       draft.correctiveActions.unshift(action);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'CORRECTIVE_ACTION_CREATED',
+        entityType: 'CorrectiveAction',
+        entityId: action.id,
+        summary: `Assigned corrective action "${action.title}" (due ${action.dueDate}).`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
     });
     return action;
+  },
+
+  async submitCorrectiveActionImplementation(
+    actionId: string,
+    input: {
+      progressPercent?: number;
+      completionNotes?: string;
+      evidenceIds?: string[];
+      submitForVerification?: boolean;
+    }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/corrective-actions/${actionId}/implement`, input);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (actor.role === 'AUDITOR') {
+      throw new Error(
+        'Independence violation: Internal Auditors cannot implement or mark unit corrective actions as completed on behalf of the responsible unit.'
+      );
+    }
+    mockDb.update((draft) => {
+      const item = draft.correctiveActions.find((c) => c.id === actionId);
+      if (!item) throw new Error('Corrective action not found.');
+      if (item.status === 'verified' || item.status === 'closed') {
+        throw new Error('Verified and closed corrective actions cannot be altered.');
+      }
+      const evidenceIds = Array.from(new Set([...(input.evidenceIds || []), ...(item.evidenceIds || [])].filter(Boolean)));
+      if (input.submitForVerification) {
+        const notes = (input.completionNotes || item.completionNotes || '').trim();
+        if (notes.length < 5) {
+          throw new Error('Completion notes (at least 5 characters) are required before submitting for verification.');
+        }
+        if (evidenceIds.length === 0) {
+          throw new Error('At least one supporting completion evidence document is required before submitting for auditor verification.');
+        }
+        item.status = 'submitted_for_verification';
+        item.progressPercent = 100;
+        item.completionDate = new Date().toISOString().slice(0, 10);
+        item.submittedBy = actor.name;
+        item.submittedAt = new Date().toISOString().slice(0, 10);
+        item.verificationStatus = 'under_review';
+      } else {
+        item.status = 'in_progress';
+        if (input.progressPercent !== undefined) item.progressPercent = input.progressPercent;
+      }
+      if (input.completionNotes !== undefined) item.completionNotes = input.completionNotes.trim();
+      item.evidenceIds = evidenceIds;
+      item.evidenceSubmitted = evidenceIds.length > 0;
+      item.history = [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: input.submitForVerification ? 'SUBMITTED_FOR_VERIFICATION' : 'PROGRESS_UPDATED',
+          details: input.completionNotes?.trim() || `Progress ${item.progressPercent}%`,
+        },
+        ...(item.history || []),
+      ];
+      if (input.submitForVerification) {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['AUDITOR'],
+          title: 'Corrective Action Submitted for Verification',
+          message: `"${item.title}" was submitted with evidence by ${actor.name}.`,
+          type: 'action_required',
+          createdAt: 'Just now',
+          isRead: false,
+          linkPath: '/auditor/corrective/completed',
+        });
+      }
+    });
+  },
+
+  async verifyCorrectiveAction(
+    actionId: string,
+    decision: 'VERIFIED' | 'CLOSED' | 'RETURNED_FOR_ACTION',
+    remarks?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/corrective-actions/${actionId}/verify`, {
+        decision,
+        remarks,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    const trimmed = (remarks || '').trim();
+    if (decision === 'RETURNED_FOR_ACTION' && trimmed.length < 5) {
+      throw new Error('Remarks (at least 5 characters) are required when returning a corrective action.');
+    }
+    mockDb.update((draft) => {
+      const item = draft.correctiveActions.find((c) => c.id === actionId);
+      if (!item) throw new Error('Corrective action not found.');
+      if (item.submittedBy === actor.name || item.assignedTo === actor.name) {
+        throw new Error(
+          'Segregation of duties: you cannot verify a corrective action that you implemented or were assigned to execute.'
+        );
+      }
+      if (decision === 'VERIFIED' || decision === 'CLOSED') {
+        if (!item.evidenceSubmitted && (!item.evidenceIds || item.evidenceIds.length === 0)) {
+          throw new Error('Corrective action cannot be verified or closed without attached completion evidence.');
+        }
+        if (!['submitted_for_verification', 'completed', 'verified'].includes(item.status)) {
+          throw new Error('Corrective action must be submitted for verification by the responsible unit first.');
+        }
+        item.status = decision === 'CLOSED' ? 'closed' : 'verified';
+        item.verificationStatus = 'verified';
+        item.verifiedBy = actor.name;
+        item.verifiedAt = new Date().toISOString().slice(0, 10);
+      } else {
+        item.status = 'returned_for_action';
+        item.verificationStatus = 'returned';
+      }
+      if (trimmed) item.auditorRemarks = trimmed;
+      item.history = [
+        {
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          action: `AUDITOR_${decision}`,
+          details: trimmed || `Marked ${decision}.`,
+        },
+        ...(item.history || []),
+      ];
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: `CORRECTIVE_ACTION_${decision}`,
+        entityType: 'CorrectiveAction',
+        entityId: item.id,
+        summary: `Auditor ${actor.name} set "${item.title}" to ${decision}.`,
+        ipAddress: '127.0.0.1',
+        severity: decision === 'RETURNED_FOR_ACTION' ? 'warning' : 'info',
+      });
+    });
   },
 
   async updateCorrectiveActionStatus(
@@ -6400,13 +7662,365 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
+    const actor = currentActorInfo();
+    if (actor.role === 'AUDITOR' && (status === 'completed' || status === 'submitted_for_verification')) {
+      throw new Error(
+        'Independence violation: Internal Auditors cannot complete corrective action implementation on behalf of the responsible organizational unit.'
+      );
+    }
     mockDb.update((draft) => {
       const item = draft.correctiveActions.find((c) => c.id === actionId);
       if (item) {
+        if (
+          actor.role === 'AUDITOR' &&
+          (status === 'verified' || status === 'closed') &&
+          !item.evidenceSubmitted &&
+          (!item.evidenceIds || item.evidenceIds.length === 0)
+        ) {
+          throw new Error('Corrective action cannot be verified or closed without attached completion evidence.');
+        }
         item.status = status;
         if (remarks) item.auditorRemarks = remarks;
       }
     });
+  },
+
+  async getAuditTrailTab(
+    tab: 'activity' | 'modifications' | 'approvals',
+    filters?: { search?: string; action?: string; from?: string; to?: string }
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const params = new URLSearchParams();
+      if (filters?.search) params.set('search', filters.search);
+      if (filters?.action && filters.action !== 'all') params.set('action', filters.action);
+      if (filters?.from) params.set('from', filters.from);
+      if (filters?.to) params.set('to', filters.to);
+      return apiClient.get<Array<Record<string, unknown>>>(
+        `/api/v1/audit/trail/${tab}?${params.toString()}`
+      );
+    }
+    const state = mockDb.getState();
+    const q = (filters?.search || '').toLowerCase();
+    const within = (ts: string) => {
+      const d = ts.slice(0, 10);
+      if (filters?.from && d < filters.from) return false;
+      if (filters?.to && d > filters.to) return false;
+      return true;
+    };
+    if (tab === 'approvals') {
+      const items = [
+        ...state.strategicPlanVersions.map((v) => ({
+          id: `spv-${v.id}`,
+          recordType: 'StrategicPlan',
+          recordId: v.planId,
+          decision: v.status.toUpperCase(),
+          reviewerName: v.changedBy,
+          timestamp: v.changedAt,
+          comments: v.remarks,
+          transition: `Plan ${v.version} -> ${v.status}`,
+        })),
+        ...state.auditReportVersions.map((v) => ({
+          id: `arv-${v.id}`,
+          recordType: 'AuditReport',
+          recordId: v.auditReportId,
+          decision: v.status.toUpperCase(),
+          reviewerName: v.changedBy,
+          timestamp: v.createdAt,
+          comments: v.comment || '',
+          transition: `Audit Report v${v.versionNumber} -> ${v.status}`,
+        })),
+        ...state.auditTrail
+          .filter((l) => /(APPROV|REJECT|RETURN|SUBMIT|VERIF|CLOSE|DECISION)/i.test(l.action))
+          .map((l) => ({
+            id: `log-${l.id}`,
+            recordType: l.entityType,
+            recordId: l.entityId,
+            decision: l.action,
+            reviewerName: l.actorName,
+            timestamp: l.timestamp,
+            comments: l.summary,
+            transition: l.action,
+          })),
+      ];
+      return items.filter((i) => within(i.timestamp) && (!q || JSON.stringify(i).toLowerCase().includes(q)));
+    }
+    if (tab === 'modifications') {
+      return state.auditTrail
+        .filter((l) =>
+          /(CREATE|UPDATE|EDIT|MODIFY|VERSION|REVISE|SUSPEND|ROLE|SETTINGS|VERIFIED|REJECTED|INSPECTED)/i.test(l.action) ||
+          l.previousValues ||
+          l.updatedValues
+        )
+        .filter((l) => within(l.timestamp) && (!q || JSON.stringify(l).toLowerCase().includes(q)));
+    }
+    const combined = [
+      ...state.auditTrail.map((l) => ({
+        id: l.id,
+        source: 'SYSTEM',
+        actorName: l.actorName,
+        action: l.action,
+        resourceType: l.entityType,
+        resourceId: l.entityId,
+        summary: l.summary,
+        ipAddress: l.ipAddress,
+        createdAt: l.timestamp,
+      })),
+      ...state.loginHistory.map((lh) => ({
+        id: `lh-${lh.id}`,
+        source: 'AUTH',
+        actorName: lh.email,
+        action: lh.success ? 'LOGIN_SUCCESS' : 'LOGIN_FAILED',
+        resourceType: 'AuthSession',
+        resourceId: lh.userId || '',
+        summary: lh.success ? `Authenticated session for ${lh.email}` : `Failed login: ${lh.failureReason || 'Invalid credentials'}`,
+        ipAddress: lh.ipAddress,
+        createdAt: lh.createdAt,
+      })),
+    ];
+    return combined
+      .filter((i) => within(i.createdAt) && (!q || JSON.stringify(i).toLowerCase().includes(q)))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async saveAuditReport(input: {
+    id?: string;
+    title: string;
+    auditType: AuditReport['auditType'];
+    assignmentId?: string;
+    auditPeriod: string;
+    auditObjectives: string;
+    auditScope: string;
+    coveredOrgUnitIds: string[];
+    methodology: string;
+    evaluationCriteria: string;
+    inspectedRecordsSummary: string;
+    executiveSummary: string;
+    keyObservations: string;
+    findingIds?: string[];
+    riskImpactAnalysis: string;
+    recommendations: string;
+    managementResponsesSummary?: string;
+    correctiveActionSummary?: string;
+    conclusion: string;
+    supportingEvidenceIds?: string[];
+  }) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post('/api/v1/audit/audit-reports', input);
+      notifyLiveMutation();
+      return res;
+    }
+    if (!input.coveredOrgUnitIds.length) {
+      throw new Error('Select at least one organizational unit covered by the audit report.');
+    }
+    const actor = currentActorInfo();
+    let saved!: AuditReport;
+    mockDb.update((draft) => {
+      const findings = draft.auditFindings.filter((f) => (input.findingIds || []).includes(f.id));
+      const severitySummary = {
+        critical: findings.filter((f) => f.severity === 'critical').length,
+        high: findings.filter((f) => f.severity === 'high').length,
+        medium: findings.filter((f) => f.severity === 'medium').length,
+        low: findings.filter((f) => f.severity === 'low').length,
+      };
+      if (input.id) {
+        const existing = draft.auditReports.find((r) => r.id === input.id);
+        if (!existing) throw new Error('Audit report not found.');
+        if (!['draft', 'returned_for_correction'].includes(existing.status)) {
+          throw new Error('Submitted or approved audit reports cannot be edited until returned for correction.');
+        }
+        Object.assign(existing, {
+          ...input,
+          findingIds: input.findingIds || [],
+          supportingEvidenceIds: input.supportingEvidenceIds || [],
+          severitySummary,
+          versionNumber: existing.versionNumber + 1,
+        });
+        saved = existing;
+      } else {
+        saved = {
+          id: nextMockId('arpt'),
+          code: `ARPT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`,
+          title: input.title.trim(),
+          auditType: input.auditType,
+          assignmentId: input.assignmentId,
+          auditPeriod: input.auditPeriod.trim(),
+          auditObjectives: input.auditObjectives.trim(),
+          auditScope: input.auditScope.trim(),
+          coveredOrgUnitIds: input.coveredOrgUnitIds,
+          methodology: input.methodology.trim(),
+          evaluationCriteria: input.evaluationCriteria.trim(),
+          inspectedRecordsSummary: input.inspectedRecordsSummary.trim(),
+          executiveSummary: input.executiveSummary.trim(),
+          keyObservations: input.keyObservations.trim(),
+          findingIds: input.findingIds || [],
+          severitySummary,
+          riskImpactAnalysis: input.riskImpactAnalysis.trim(),
+          recommendations: input.recommendations.trim(),
+          managementResponsesSummary: input.managementResponsesSummary?.trim(),
+          correctiveActionSummary: input.correctiveActionSummary?.trim(),
+          conclusion: input.conclusion.trim(),
+          supportingEvidenceIds: input.supportingEvidenceIds || [],
+          status: 'draft',
+          versionNumber: 1,
+          preparedBy: actor.name,
+          preparedById: actor.id,
+          createdAt: new Date().toISOString().slice(0, 10),
+        };
+        draft.auditReports.unshift(saved);
+      }
+      draft.auditReportVersions.unshift({
+        id: nextMockId('arv'),
+        auditReportId: saved.id,
+        versionNumber: saved.versionNumber,
+        status: saved.status,
+        changedBy: actor.name,
+        comment: input.id ? 'Draft updated' : 'Initial draft created',
+        createdAt: new Date().toISOString().slice(0, 10),
+      });
+    });
+    return saved;
+  },
+
+  async submitAuditReport(id: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/audit-reports/${id}/submit`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const r = draft.auditReports.find((item) => item.id === id);
+      if (!r) throw new Error('Audit report not found.');
+      if (!['draft', 'returned_for_correction'].includes(r.status)) {
+        throw new Error(`Cannot submit audit report from status ${r.status}.`);
+      }
+      r.status = 'submitted_for_review';
+      r.submittedAt = new Date().toISOString().slice(0, 10);
+      draft.auditReportVersions.unshift({
+        id: nextMockId('arv'),
+        auditReportId: r.id,
+        versionNumber: r.versionNumber,
+        status: r.status,
+        changedBy: actor.name,
+        comment: 'Submitted for authorized institutional review',
+        createdAt: new Date().toISOString().slice(0, 10),
+      });
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['PRESIDENT'],
+        title: `Internal Audit Report Submitted (${r.code})`,
+        message: `${r.title} (${r.auditPeriod}) awaits executive review.`,
+        type: 'action_required',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/executive',
+      });
+    });
+  },
+
+  async reviewAuditReport(
+    id: string,
+    decision: 'returned_for_correction' | 'approved' | 'published',
+    comment?: string
+  ) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/audit/audit-reports/${id}/review`, {
+        decision: decision.toUpperCase(),
+        comment,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (decision === 'returned_for_correction' && (!comment || comment.trim().length < 5)) {
+      throw new Error('Review comment (at least 5 characters) is required when returning an audit report.');
+    }
+    mockDb.update((draft) => {
+      const r = draft.auditReports.find((item) => item.id === id);
+      if (!r) throw new Error('Audit report not found.');
+      if (r.preparedById === actor.id || r.preparedBy === actor.name) {
+        throw new Error('Segregation of duties: you cannot review or approve an audit report that you authored.');
+      }
+      if (actor.role === 'AUDITOR') {
+        throw new Error('Audit reports require authorized institutional review (University President / SPDO).');
+      }
+      r.status = decision;
+      r.reviewedBy = actor.name;
+      r.reviewedAt = new Date().toISOString().slice(0, 10);
+      r.reviewComment = comment?.trim();
+      if (decision === 'approved' || decision === 'published') {
+        r.approvedBy = actor.name;
+        r.approvedAt = new Date().toISOString().slice(0, 10);
+      }
+      draft.auditReportVersions.unshift({
+        id: nextMockId('arv'),
+        auditReportId: r.id,
+        versionNumber: r.versionNumber,
+        status: r.status,
+        changedBy: actor.name,
+        comment: comment?.trim() || `Decision: ${decision}`,
+        createdAt: new Date().toISOString().slice(0, 10),
+      });
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['AUDITOR'],
+        title: `Audit Report ${decision === 'returned_for_correction' ? 'Returned' : 'Approved'} (${r.code})`,
+        message: `${r.title} was ${decision.replace(/_/g, ' ')} by ${actor.name}.`,
+        type: decision === 'returned_for_correction' ? 'action_required' : 'success',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/auditor/reports/audit',
+      });
+    });
+  },
+
+  async downloadAuditReportFile(id: string, format: 'pdf' | 'xlsx' | 'csv', code: string) {
+    if (!ENV.USE_MOCK_API) {
+      const blob = await apiClient.getBlob(`/api/v1/audit/audit-reports/${id}/export/${format}`);
+      triggerDownload(blob, `${code || id}.${format}`);
+      return;
+    }
+    const report = mockDb.getState().auditReports.find((r) => r.id === id);
+    if (!report) throw new Error('Audit report not found.');
+    const row = [
+      {
+        Code: report.code,
+        Title: report.title,
+        Type: report.auditType,
+        Period: report.auditPeriod,
+        Status: report.status,
+        Version: report.versionNumber,
+        Objectives: report.auditObjectives,
+        Scope: report.auditScope,
+        ExecutiveSummary: report.executiveSummary,
+        Recommendations: report.recommendations,
+        Conclusion: report.conclusion,
+      },
+    ];
+    if (format === 'csv') {
+      exportToCsv(report.code, row);
+      return;
+    }
+    if (format === 'xlsx') {
+      exportToExcel(report.code, 'AuditReport', row);
+      return;
+    }
+    const pdfBlob = buildSimplePdfBlob(
+      `${report.code}: ${report.title}`,
+      `HARAMAYA UNIVERSITY — INTERNAL AUDIT & EVALUATION | ${report.auditType} | ${report.auditPeriod} | ${report.status.toUpperCase()} (v${report.versionNumber})`,
+      [
+        { heading: 'Audit Objectives', body: report.auditObjectives },
+        { heading: 'Audit Scope', body: report.auditScope },
+        { heading: 'Methodology & Criteria', body: `${report.methodology}\nCriteria: ${report.evaluationCriteria}` },
+        { heading: 'Records Inspected', body: report.inspectedRecordsSummary },
+        { heading: 'Executive Summary', body: report.executiveSummary },
+        { heading: 'Key Observations', body: report.keyObservations },
+        { heading: 'Risk & Impact Analysis', body: report.riskImpactAnalysis },
+        { heading: 'Recommendations', body: report.recommendations },
+        { heading: 'Conclusion', body: report.conclusion },
+      ]
+    );
+    triggerDownload(pdfBlob, `${report.code}.pdf`);
   },
 
   // ---------------- DECISION SUPPORT ----------------

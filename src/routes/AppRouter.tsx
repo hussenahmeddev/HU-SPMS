@@ -79,6 +79,15 @@ import { DonorReportsWorkspace } from '@/pages/modules/donor/DonorReportsWorkspa
 import { DonorDocumentsWorkspace } from '@/pages/modules/donor/DonorDocumentsWorkspace';
 import { DonorAnalyticsWorkspace } from '@/pages/modules/donor/DonorAnalyticsWorkspace';
 import { DonorProfileWorkspace } from '@/pages/modules/donor/DonorProfileWorkspace';
+import { AuditorPlanningWorkspace } from '@/pages/modules/auditor/AuditorPlanningWorkspace';
+import { AuditorEvaluationWorkspace } from '@/pages/modules/auditor/AuditorEvaluationWorkspace';
+import { AuditorReportInspectionWorkspace } from '@/pages/modules/auditor/AuditorReportInspectionWorkspace';
+import { AuditorEvidenceWorkspace } from '@/pages/modules/auditor/AuditorEvidenceWorkspace';
+import { AuditorFindingsWorkspace } from '@/pages/modules/auditor/AuditorFindingsWorkspace';
+import { AuditorCorrectiveActionsWorkspace } from '@/pages/modules/auditor/AuditorCorrectiveActionsWorkspace';
+import { AuditorTrailWorkspace } from '@/pages/modules/auditor/AuditorTrailWorkspace';
+import { AuditorAuditReportsWorkspace } from '@/pages/modules/auditor/AuditorAuditReportsWorkspace';
+import { AuditorProfileWorkspace } from '@/pages/modules/auditor/AuditorProfileWorkspace';
 
 const HomeRedirect: React.FC = () => {
   const { isAuthenticated, getHomePath } = useAuth();
@@ -382,35 +391,35 @@ export const AppRouter: React.FC = () => {
       <Route element={<ProtectedRoute allowedRoles={['AUDITOR']} />}>
         <Route path="/auditor" element={<PortalShell />}>
           <Route index element={<AuditorDashboard />} />
-          <Route path="planning/schedule" element={<ReportingCyclesWorkspace filterType="all" />} />
-          <Route path="planning/assignments" element={<AuditWorkspace mode="findings" />} />
-          <Route path="planning/scope" element={<OrganizationalPerformanceWorkspace unitFilter="all" />} />
-          <Route path="evaluation/plans" element={<StrategicPlansWorkspace filterStatus="all" readOnlyPublic />} />
-          <Route path="evaluation/kpis" element={<KpiWorkspace mode="library" />} />
-          <Route path="evaluation/objectives" element={<ObjectivesWorkspace />} />
-          <Route path="evaluation/action-plans" element={<ActionPlansWorkspace mode="plans" />} />
-          <Route path="reports/submitted" element={<PerformanceReportsWorkspace mode="submitted" />} />
-          <Route path="reports/approved" element={<PerformanceReportsWorkspace mode="approved" />} />
-          <Route path="reports/historical" element={<PerformanceReportsWorkspace mode="historical" />} />
-          <Route path="reports/versions" element={<PerformanceReportsWorkspace mode="all" />} />
-          <Route path="evidence" element={<EvidenceWorkspace mode="all" />} />
-          <Route path="evidence/pending" element={<EvidenceWorkspace mode="pending" />} />
-          <Route path="evidence/verified" element={<EvidenceWorkspace mode="verified" />} />
-          <Route path="evidence/missing" element={<EvidenceWorkspace mode="missing" />} />
-          <Route path="findings" element={<AuditWorkspace mode="findings" />} />
-          <Route path="findings/create" element={<AuditWorkspace mode="create-finding" />} />
-          <Route path="findings/critical" element={<AuditWorkspace mode="critical" />} />
-          <Route path="findings/resolved" element={<AuditWorkspace mode="resolved" />} />
-          <Route path="corrective/required" element={<AuditWorkspace mode="corrective" />} />
-          <Route path="corrective/pending" element={<AuditWorkspace mode="pending-corrective" />} />
-          <Route path="corrective/overdue" element={<AuditWorkspace mode="overdue-corrective" />} />
-          <Route path="corrective/completed" element={<AuditWorkspace mode="completed-corrective" />} />
-          <Route path="trail/activity" element={<AuditWorkspace mode="trail" />} />
-          <Route path="trail/modifications" element={<AuditWorkspace mode="trail" />} />
-          <Route path="trail/approvals" element={<AuditWorkspace mode="trail" />} />
-          <Route path="reports/audit" element={<ReportGenerationCenter defaultCategory="institutional" />} />
+          <Route path="planning/schedule" element={<AuditorPlanningWorkspace mode="schedule" />} />
+          <Route path="planning/assignments" element={<AuditorPlanningWorkspace mode="assignments" />} />
+          <Route path="planning/scope" element={<AuditorPlanningWorkspace mode="scope" />} />
+          <Route path="evaluation/plans" element={<AuditorEvaluationWorkspace mode="plans" />} />
+          <Route path="evaluation/kpis" element={<AuditorEvaluationWorkspace mode="kpis" />} />
+          <Route path="evaluation/objectives" element={<AuditorEvaluationWorkspace mode="objectives" />} />
+          <Route path="evaluation/action-plans" element={<AuditorEvaluationWorkspace mode="action-plans" />} />
+          <Route path="reports/submitted" element={<AuditorReportInspectionWorkspace mode="submitted" />} />
+          <Route path="reports/approved" element={<AuditorReportInspectionWorkspace mode="approved" />} />
+          <Route path="reports/historical" element={<AuditorReportInspectionWorkspace mode="historical" />} />
+          <Route path="reports/versions" element={<AuditorReportInspectionWorkspace mode="versions" />} />
+          <Route path="evidence" element={<AuditorEvidenceWorkspace mode="all" />} />
+          <Route path="evidence/pending" element={<AuditorEvidenceWorkspace mode="pending" />} />
+          <Route path="evidence/verified" element={<AuditorEvidenceWorkspace mode="verified" />} />
+          <Route path="evidence/missing" element={<AuditorEvidenceWorkspace mode="missing" />} />
+          <Route path="findings" element={<AuditorFindingsWorkspace mode="all" />} />
+          <Route path="findings/create" element={<AuditorFindingsWorkspace mode="create" />} />
+          <Route path="findings/critical" element={<AuditorFindingsWorkspace mode="critical" />} />
+          <Route path="findings/resolved" element={<AuditorFindingsWorkspace mode="resolved" />} />
+          <Route path="corrective/required" element={<AuditorCorrectiveActionsWorkspace mode="required" />} />
+          <Route path="corrective/pending" element={<AuditorCorrectiveActionsWorkspace mode="pending" />} />
+          <Route path="corrective/overdue" element={<AuditorCorrectiveActionsWorkspace mode="overdue" />} />
+          <Route path="corrective/completed" element={<AuditorCorrectiveActionsWorkspace mode="completed" />} />
+          <Route path="trail/activity" element={<AuditorTrailWorkspace mode="activity" />} />
+          <Route path="trail/modifications" element={<AuditorTrailWorkspace mode="modifications" />} />
+          <Route path="trail/approvals" element={<AuditorTrailWorkspace mode="approvals" />} />
+          <Route path="reports/audit" element={<AuditorAuditReportsWorkspace />} />
           <Route path="notifications" element={<NotificationsWorkspace />} />
-          <Route path="profile" element={<ProfileWorkspace />} />
+          <Route path="profile" element={<AuditorProfileWorkspace />} />
         </Route>
       </Route>
 
