@@ -236,6 +236,9 @@ export class KpiReportingService {
 
   async listKpis(user: AuthenticatedUser) {
     const kpis = await this.kpiRepo.find({ order: { code: 'ASC' } });
+    if (user.roles.includes(CoreActorRole.STUDENT) && user.roles.length === 1) {
+      return kpis.filter((kpi) => kpi.isActive && kpi.isPublicVisible !== false);
+    }
     const allowed = this.allowedUnitIds(user);
     return allowed ? kpis.filter((kpi) => allowed.has(kpi.orgUnitId)) : kpis;
   }
@@ -1268,6 +1271,7 @@ export class KpiReportingController {
   }
 
   @Get('kpis/:id/history')
+  @RequirePermissions({ resource: 'kpis', action: 'view' })
   getKpiHistory(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.service.getKpiHistory(id, user);
   }
@@ -1283,6 +1287,7 @@ export class KpiReportingController {
   }
 
   @Get('performance/:scope')
+  @RequirePermissions({ resource: 'reports', action: 'view' })
   getPerformance(
     @Param('scope') scope: 'institutional' | 'organizational' | 'quarterly' | 'midterm' | 'annual' | 'variance'
   ) {

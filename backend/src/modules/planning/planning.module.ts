@@ -212,19 +212,48 @@ export class PlanningService {
     );
   }
 
+  private isStudentOnly(user?: AuthenticatedUser): boolean {
+    return Boolean(user && user.roles.includes(CoreActorRole.STUDENT) && user.roles.length === 1);
+  }
+
   async listPlans(user: AuthenticatedUser) {
-    if (user.roles.includes(CoreActorRole.STUDENT)) {
-      return this.planRepo.find({
-        where: { status: StrategicPlanStatus.PUBLISHED },
+    if (this.isStudentOnly(user)) {
+      const plans = await this.planRepo.find({
+        where: [
+          { status: StrategicPlanStatus.PUBLISHED },
+          { status: StrategicPlanStatus.ARCHIVED },
+        ],
         order: { startYear: 'DESC' },
       });
+      return plans
+        .filter((p) => p.status === StrategicPlanStatus.PUBLISHED || Boolean(p.publishedAt) || Boolean(p.approvedById))
+        .map(({ reviewComment: _rc, ...safe }) => safe);
     }
     return this.planRepo.find({ order: { createdAt: 'DESC' } });
   }
 
-  async getPlanHierarchy(id: string) {
+  async getPlanHierarchy(id: string, user?: AuthenticatedUser) {
     const plan = await this.planRepo.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Strategic plan not found');
+    if (this.isStudentOnly(user)) {
+      const isPublic =
+        plan.status === StrategicPlanStatus.PUBLISHED ||
+        (plan.status === StrategicPlanStatus.ARCHIVED && (Boolean(plan.publishedAt) || Boolean(plan.approvedById)));
+      if (!isPublic) {
+        throw new ForbiddenException('Only approved and published strategic plans are accessible to students.');
+      }
+      const [pillars, objectives] = await Promise.all([
+        this.pillarRepo.find({ where: { strategicPlanId: id } }),
+        this.objRepo.find({ where: { strategicPlanId: id, isPublicVisible: true } }),
+      ]);
+      const { reviewComment: _rc, ...safePlan } = plan;
+      return {
+        plan: safePlan,
+        pillars,
+        objectives: objectives.map(({ managementComment: _mc, progressUpdatedById: _pb, ...safeObj }) => safeObj),
+        actionPlans: [],
+      };
+    }
     const pillars = await this.pillarRepo.find({ where: { strategicPlanId: id } });
     const objectives = await this.objRepo.find({ where: { strategicPlanId: id } });
     const actionPlans = await this.apRepo.find();
@@ -348,7 +377,10 @@ export class PlanningService {
     });
   }
 
-  async listPlanVersions(id: string) {
+  async listPlanVersions(id: string, user?: AuthenticatedUser) {
+    if (this.isStudentOnly(user)) {
+      throw new ForbiddenException('Internal plan version history is restricted to authorized planning staff.');
+    }
     const plan = await this.planRepo.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Strategic plan not found');
     return this.versionRepo.find({
@@ -412,8 +444,14 @@ export class PlanningService {
     return plan;
   }
 
-  listPillars() {
-    return this.pillarRepo.find();
+  async listPillars(user?: AuthenticatedUser) {
+    const pillars = await this.pillarRepo.find();
+    if (this.isStudentOnly(user)) {
+      const publicPlans = await this.listPlans(user!);
+      const publicPlanIds = new Set(publicPlans.map((p) => p.id));
+      return pillars.filter((p) => publicPlanIds.has(p.strategicPlanId));
+    }
+    return pillars;
   }
 
   async createPillar(dto: CreatePillarDto, actor: AuthenticatedUser) {
@@ -431,6 +469,13 @@ export class PlanningService {
 
   async listObjectives(actor?: AuthenticatedUser) {
     const objectives = await this.objRepo.find();
+    if (this.isStudentOnly(actor)) {
+      const publicPlans = await this.listPlans(actor!);
+      const publicPlanIds = new Set(publicPlans.map((p) => p.id));
+      return objectives
+        .filter((o) => publicPlanIds.has(o.strategicPlanId) && o.isPublicVisible !== false)
+        .map(({ managementComment: _mc, progressUpdatedById: _pb, ...safe }) => safe);
+    }
     const allowed = this.allowedUnitIds(actor);
     return allowed ? objectives.filter((o) => allowed.has(o.assignedUnitId)) : objectives;
   }
@@ -501,6 +546,7 @@ export class PlanningService {
   }
 
   async listActionPlans(actor?: AuthenticatedUser) {
+    if (this.isStudentOnly(actor)) return [];
     const plans = await this.apRepo.find({ order: { createdAt: 'DESC' } });
     const allowed = this.allowedUnitIds(actor);
     return allowed ? plans.filter((plan) => allowed.has(plan.orgUnitId)) : plans;
@@ -520,6 +566,7 @@ export class PlanningService {
   }
 
   async listActivities(actor?: AuthenticatedUser) {
+    if (this.isStudentOnly(actor)) return [];
     const activities = await this.actRepo.find();
     const allowed = this.allowedUnitIds(actor);
     return allowed ? activities.filter((activity) => allowed.has(activity.orgUnitId)) : activities;
@@ -909,8 +956,8 @@ export class PlanningController {
   }
 
   @Get('strategic-plans/:id')
-  getPlan(@Param('id') id: string) {
-    return this.service.getPlanHierarchy(id);
+  getPlan(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.getPlanHierarchy(id, user);
   }
 
   @Post('strategic-plans')
@@ -920,8 +967,8 @@ export class PlanningController {
   }
 
   @Get('strategic-plans/:id/versions')
-  listPlanVersions(@Param('id') id: string) {
-    return this.service.listPlanVersions(id);
+  listPlanVersions(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.listPlanVersions(id, user);
   }
 
   @Patch('strategic-plans/:id')
@@ -969,8 +1016,8 @@ export class PlanningController {
   }
 
   @Get('strategic-pillars')
-  listPillars() {
-    return this.service.listPillars();
+  listPillars(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listPillars(user);
   }
 
   @Post('strategic-pillars')

@@ -1288,6 +1288,7 @@ export class UsersOrgService {
     'auditRetentionDays',
     'deadlineReminderDays',
     'digestFrequency',
+    'allowAnonymousSuggestions',
   ]);
 
   // Internal rows such as per-user notification preferences or integration secrets must never leak.

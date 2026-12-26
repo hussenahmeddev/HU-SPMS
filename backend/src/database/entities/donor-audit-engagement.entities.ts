@@ -203,6 +203,9 @@ export class DonorProjectEntity {
   @Column({ name: 'closure_notes', type: 'text', nullable: true })
   closureNotes: string | null;
 
+  @Column({ name: 'is_public_visible', type: 'boolean', default: false })
+  isPublicVisible: boolean;
+
   @Column({ name: 'created_by_id', type: 'varchar', length: 36, nullable: true })
   createdById: string | null;
 
@@ -1624,14 +1627,53 @@ export class SurveyEntity {
   @Column({ type: 'text' })
   description: string;
 
+  @Column({ type: 'text', nullable: true })
+  purpose: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  instructions: string | null;
+
+  @Column({ type: 'varchar', length: 80, default: 'Institutional Feedback' })
+  category: string;
+
+  @Column({ name: 'estimated_minutes', type: 'int', nullable: true })
+  estimatedMinutes: number | null;
+
   @Column({ name: 'reporting_period_label', type: 'varchar', length: 80 })
   reportingPeriodLabel: string;
 
   @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
   status: string;
 
+  @Column({ name: 'start_date', type: 'date', nullable: true })
+  startDate: string | null;
+
   @Column({ type: 'date' })
   deadline: string;
+
+  @Column({ name: 'is_anonymous', type: 'boolean', default: true })
+  isAnonymous: boolean;
+
+  @Column({ name: 'allow_multiple_submissions', type: 'boolean', default: false })
+  allowMultipleSubmissions: boolean;
+
+  @Column({ name: 'allow_response_edit', type: 'boolean', default: false })
+  allowResponseEdit: boolean;
+
+  @Column({ name: 'allow_save_progress', type: 'boolean', default: true })
+  allowSaveProgress: boolean;
+
+  @Column({ name: 'show_results_summary', type: 'boolean', default: false })
+  showResultsSummary: boolean;
+
+  @Column({ name: 'target_audience', type: 'varchar', length: 40, default: 'ALL_STUDENTS' })
+  targetAudience: string;
+
+  @Column({ name: 'target_org_unit_id', type: 'varchar', length: 36, nullable: true })
+  targetOrgUnitId: string | null;
+
+  @Column({ name: 'privacy_notice', type: 'text', nullable: true })
+  privacyNotice: string | null;
 
   @Column({ name: 'created_by_id', type: 'varchar', length: 36, nullable: true })
   createdById: string | null;
@@ -1652,12 +1694,30 @@ export class SurveyQuestionEntity {
   @Column({ type: 'text' })
   prompt: string;
 
-  @Column({ name: 'question_type', type: 'varchar', length: 20 })
+  @Column({ name: 'question_type', type: 'varchar', length: 30 })
   questionType: string;
+
+  @Column({ name: 'options_json', type: 'json', nullable: true })
+  optionsJson: string[] | null;
+
+  @Column({ name: 'is_required', type: 'boolean', default: true })
+  isRequired: boolean;
+
+  @Column({ name: 'sort_order', type: 'int', default: 0 })
+  sortOrder: number;
+
+  @Column({ name: 'scale_min', type: 'int', nullable: true })
+  scaleMin: number | null;
+
+  @Column({ name: 'scale_max', type: 'int', nullable: true })
+  scaleMax: number | null;
+
+  @Column({ name: 'scale_labels_json', type: 'json', nullable: true })
+  scaleLabelsJson: string[] | null;
 }
 
 @Entity('survey_responses')
-@Index(['surveyId', 'studentId'], { unique: true })
+@Index(['surveyId', 'studentId'])
 export class SurveyResponseEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -1665,20 +1725,33 @@ export class SurveyResponseEntity {
   @Column({ name: 'survey_id', type: 'varchar', length: 36 })
   surveyId: string;
 
-  @Column({ name: 'student_id', type: 'varchar', length: 36 })
-  studentId: string;
+  @Column({ name: 'student_id', type: 'varchar', length: 36, nullable: true })
+  studentId: string | null;
 
   @Column({ name: 'answers_json', type: 'json' })
   answersJson: Record<string, unknown>;
 
+  @Column({ type: 'varchar', length: 20, default: 'SUBMITTED' })
+  status: string;
+
+  @Column({ name: 'is_locked', type: 'boolean', default: false })
+  isLocked: boolean;
+
   @CreateDateColumn({ name: 'submitted_at' })
   submittedAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
 }
 
 @Entity('suggestions')
 export class SuggestionEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Index({ unique: true })
+  @Column({ name: 'reference_number', type: 'varchar', length: 40, nullable: true })
+  referenceNumber: string | null;
 
   @Column({ type: 'varchar', length: 220 })
   title: string;
@@ -1689,18 +1762,61 @@ export class SuggestionEntity {
   @Column({ type: 'text' })
   description: string;
 
-  @Index()
-  @Column({ name: 'student_id', type: 'varchar', length: 36 })
-  studentId: string;
+  @Column({ name: 'relevant_area', type: 'varchar', length: 140, nullable: true })
+  relevantArea: string | null;
 
-  @Column({ type: 'varchar', length: 30, default: 'SUBMITTED' })
+  @Index()
+  @Column({ name: 'assigned_unit_id', type: 'varchar', length: 36, nullable: true })
+  assignedUnitId: string | null;
+
+  @Index()
+  @Column({ name: 'student_id', type: 'varchar', length: 36, nullable: true })
+  studentId: string | null;
+
+  @Column({ name: 'is_anonymous', type: 'boolean', default: false })
+  isAnonymous: boolean;
+
+  @Column({ name: 'privacy_preference', type: 'varchar', length: 30, default: 'IDENTIFIED' })
+  privacyPreference: string;
+
+  @Column({ name: 'attachment_name', type: 'varchar', length: 220, nullable: true })
+  attachmentName: string | null;
+
+  @Column({ name: 'attachment_path', type: 'varchar', length: 255, nullable: true })
+  attachmentPath: string | null;
+
+  @Column({ name: 'attachment_mime', type: 'varchar', length: 120, nullable: true })
+  attachmentMime: string | null;
+
+  @Column({ name: 'attachment_size', type: 'int', nullable: true })
+  attachmentSize: number | null;
+
+  @Column({ type: 'varchar', length: 40, default: 'SUBMITTED' })
   status: string;
 
   @Column({ name: 'official_response', type: 'text', nullable: true })
   officialResponse: string | null;
 
+  @Column({ name: 'decision_outcome', type: 'varchar', length: 80, nullable: true })
+  decisionOutcome: string | null;
+
+  @Column({ name: 'response_explanation', type: 'text', nullable: true })
+  responseExplanation: string | null;
+
+  @Column({ name: 'responding_office', type: 'varchar', length: 160, nullable: true })
+  respondingOffice: string | null;
+
   @Column({ name: 'responded_by_id', type: 'varchar', length: 36, nullable: true })
   respondedById: string | null;
+
+  @Column({ name: 'responded_at', type: 'datetime', nullable: true })
+  respondedAt: Date | null;
+
+  @Column({ name: 'closed_at', type: 'datetime', nullable: true })
+  closedAt: Date | null;
+
+  @Column({ name: 'history_json', type: 'json', nullable: true })
+  historyJson: Array<Record<string, unknown>> | null;
 
   @CreateDateColumn({ name: 'submitted_at' })
   submittedAt: Date;
@@ -1722,6 +1838,12 @@ export class AnnouncementEntity {
 
   @Column({ type: 'text' })
   content: string;
+
+  @Column({ name: 'attachment_url', type: 'varchar', length: 500, nullable: true })
+  attachmentUrl: string | null;
+
+  @Column({ name: 'external_link', type: 'varchar', length: 500, nullable: true })
+  externalLink: string | null;
 
   @Column({ name: 'published_by_id', type: 'varchar', length: 36 })
   publishedById: string;
@@ -1750,6 +1872,13 @@ export class NotificationEntity {
   @Index()
   @Column({ name: 'target_role', type: 'enum', enum: CoreActorRole })
   targetRole: CoreActorRole;
+
+  @Index()
+  @Column({ name: 'recipient_user_id', type: 'varchar', length: 36, nullable: true })
+  recipientUserId: string | null;
+
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  category: string | null;
 
   @Column({ type: 'varchar', length: 180 })
   title: string;

@@ -88,6 +88,11 @@ import { AuditorCorrectiveActionsWorkspace } from '@/pages/modules/auditor/Audit
 import { AuditorTrailWorkspace } from '@/pages/modules/auditor/AuditorTrailWorkspace';
 import { AuditorAuditReportsWorkspace } from '@/pages/modules/auditor/AuditorAuditReportsWorkspace';
 import { AuditorProfileWorkspace } from '@/pages/modules/auditor/AuditorProfileWorkspace';
+import { StudentStrategicPlanWorkspace } from '@/pages/modules/student/StudentStrategicPlanWorkspace';
+import { StudentSurveysWorkspace } from '@/pages/modules/student/StudentSurveysWorkspace';
+import { StudentSuggestionsWorkspace } from '@/pages/modules/student/StudentSuggestionsWorkspace';
+import { StudentCommunityWorkspace } from '@/pages/modules/student/StudentCommunityWorkspace';
+import { StudentProfileWorkspace } from '@/pages/modules/student/StudentProfileWorkspace';
 
 const HomeRedirect: React.FC = () => {
   const { isAuthenticated, getHomePath } = useAuth();
@@ -427,26 +432,27 @@ export const AppRouter: React.FC = () => {
       <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
         <Route path="/student" element={<PortalShell />}>
           <Route index element={<StudentDashboard />} />
-          <Route path="plan/current" element={<StrategicPlansWorkspace filterStatus="published" readOnlyPublic />} />
-          <Route path="plan/pillars" element={<PillarsWorkspace />} />
-          <Route path="plan/objectives" element={<ObjectivesWorkspace />} />
-          <Route path="plan/priorities" element={<StrategicPlansWorkspace filterStatus="priorities" readOnlyPublic />} />
-          <Route path="plan/highlights" element={<StrategicPlansWorkspace filterStatus="highlights" readOnlyPublic />} />
-          <Route path="plan/archived" element={<StrategicPlansWorkspace filterStatus="archived" readOnlyPublic />} />
-          <Route path="surveys/active" element={<StudentEngagementWorkspace mode="surveys" />} />
-          <Route path="surveys/available" element={<StudentEngagementWorkspace mode="surveys" />} />
-          <Route path="surveys/responses" element={<StudentEngagementWorkspace mode="surveys" />} />
-          <Route path="surveys/history" element={<StudentEngagementWorkspace mode="surveys" />} />
-          <Route path="suggestions/submit" element={<StudentEngagementWorkspace mode="submit-suggestion" />} />
-          <Route path="suggestions" element={<StudentEngagementWorkspace mode="suggestions" />} />
-          <Route path="suggestions/status" element={<StudentEngagementWorkspace mode="suggestions" />} />
-          <Route path="suggestions/responded" element={<StudentEngagementWorkspace mode="suggestions" />} />
-          <Route path="community/consultations" element={<StudentEngagementWorkspace mode="consultations" />} />
-          <Route path="community/activities" element={<StudentEngagementWorkspace mode="consultations" />} />
-          <Route path="community/events" element={<StudentEngagementWorkspace mode="consultations" />} />
-          <Route path="announcements" element={<StudentEngagementWorkspace mode="announcements" />} />
+          <Route path="plan/current" element={<StudentStrategicPlanWorkspace section="current" />} />
+          <Route path="plan/pillars" element={<StudentStrategicPlanWorkspace section="pillars" />} />
+          <Route path="plan/objectives" element={<StudentStrategicPlanWorkspace section="objectives" />} />
+          <Route path="plan/priorities" element={<StudentStrategicPlanWorkspace section="priorities" />} />
+          <Route path="plan/highlights" element={<StudentStrategicPlanWorkspace section="highlights" />} />
+          <Route path="plan/archived" element={<StudentStrategicPlanWorkspace section="archived" />} />
+          <Route path="surveys/active" element={<StudentSurveysWorkspace section="active" />} />
+          <Route path="surveys/available" element={<StudentSurveysWorkspace section="available" />} />
+          <Route path="surveys/responses" element={<StudentSurveysWorkspace section="responses" />} />
+          <Route path="surveys/history" element={<StudentSurveysWorkspace section="history" />} />
+          <Route path="suggestions/submit" element={<StudentSuggestionsWorkspace section="submit" />} />
+          <Route path="suggestions" element={<StudentSuggestionsWorkspace section="my" />} />
+          <Route path="suggestions/status" element={<StudentSuggestionsWorkspace section="status" />} />
+          <Route path="suggestions/responded" element={<StudentSuggestionsWorkspace section="responded" />} />
+          <Route path="community/consultations" element={<StudentCommunityWorkspace section="consultations" />} />
+          <Route path="community/activities" element={<StudentCommunityWorkspace section="activities" />} />
+          <Route path="community/events" element={<StudentCommunityWorkspace section="events" />} />
+          <Route path="community/announcements" element={<StudentCommunityWorkspace section="announcements" />} />
+          <Route path="announcements" element={<StudentCommunityWorkspace section="announcements" />} />
           <Route path="notifications" element={<NotificationsWorkspace />} />
-          <Route path="profile" element={<ProfileWorkspace />} />
+          <Route path="profile" element={<StudentProfileWorkspace />} />
         </Route>
       </Route>
 

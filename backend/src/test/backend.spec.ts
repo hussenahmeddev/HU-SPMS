@@ -12,6 +12,9 @@ import {
   AuditSeverity,
   CoreActorRole,
   CorrectiveActionStatus,
+  EngagementActivityStatus,
+  EngagementActivityType,
+  EngagementRegistrationStatus,
   FindingStatus,
   KpiDirection,
   KpiMeasurementType,
@@ -19,6 +22,9 @@ import {
   PeriodStatus,
   ReportStatus,
   ReportingPeriodType,
+  StrategicPlanStatus,
+  SuggestionStatus,
+  SurveyQuestionType,
   VerificationStatus,
 } from '../common/enums/domain.enums';
 import { OrgScopeGuard, PermissionsGuard, RolesGuard } from '../common/guards/auth.guards';
@@ -33,7 +39,15 @@ import { DonorService } from '../modules/donor/donor.module';
 import { KpiReportingService } from '../modules/kpi-reporting/kpi-reporting.module';
 import { OperationsService } from '../modules/operations/operations.module';
 import { PlanningService } from '../modules/planning/planning.module';
-import { SurveyQuestionEntity } from '../database/entities/donor-audit-engagement.entities';
+import {
+  SurveyQuestionEntity,
+  SurveyResponseEntity,
+} from '../database/entities/donor-audit-engagement.entities';
+import {
+  EngagementRegistrationEntity,
+  SurveyParticipationEntity,
+} from '../database/entities/student-engagement.entities';
+import { StudentService } from '../modules/student/student.module';
 import { UsersOrgService } from '../modules/users-org/users-org.module';
 
 function mockContext(user: any, params: any = {}, query: any = {}, body: any = {}): ExecutionContext {
@@ -4029,5 +4043,414 @@ describe('HU-SPMS Actor 7: Internal Auditor Governance, Scoping & Audit Lifecycl
     expect(approvedRpt.status).toBe(AuditReportStatus.APPROVED);
     const storedRpt = await auditReportRepo.findOne({ where: { id: auditRpt.id } });
     expect(storedRpt!.approvedById).toBe('u-pres');
+  });
+});
+
+describe('HU-SPMS Actor 8: Student Workspace, Privacy & Workflows', () => {
+  function buildStudentService(seed: {
+    users?: Row[];
+    studentProfiles?: Row[];
+    orgUnits?: Row[];
+    academicYears?: Row[];
+    plans?: Row[];
+    pillars?: Row[];
+    objectives?: Row[];
+    priorities?: Row[];
+    kpis?: Row[];
+    reports?: Row[];
+    projects?: Row[];
+    donors?: Row[];
+    surveys?: Row[];
+    surveyQuestions?: Row[];
+    surveyResponses?: Row[];
+    surveyParticipations?: Row[];
+    suggestions?: Row[];
+    activities?: Row[];
+    registrations?: Row[];
+    announcements?: Row[];
+    announcementReads?: Row[];
+    notifications?: Row[];
+    settings?: Row[];
+  } = {}) {
+    const createRichRepo = (initial: Row[] = []) => {
+      const repo = createMockRepo(initial);
+      const matchOne = (row: Row, cond: Row) =>
+        Object.entries(cond).every(([k, v]) => row[k] === v);
+      repo.find = jest.fn(async (opts?: { where?: Row | Row[] }) => {
+        if (!opts?.where) return repo.rows.map((r) => ({ ...r }));
+        const list = Array.isArray(opts.where) ? opts.where : [opts.where];
+        return repo.rows
+          .filter((r) => list.some((cond) => matchOne(r, cond)))
+          .map((r) => ({ ...r }));
+      });
+      return repo;
+    };
+
+    const userRepo = createRichRepo(seed.users ?? []);
+    const stuProfRepo = createRichRepo(seed.studentProfiles ?? []);
+    const orgRepo = createRichRepo(seed.orgUnits ?? []);
+    const ayRepo = createRichRepo(seed.academicYears ?? [{ id: 'ay-1', label: '2026/27', isCurrent: true }]);
+    const planRepo = createRichRepo(seed.plans ?? []);
+    const pillarRepo = createRichRepo(seed.pillars ?? []);
+    const objRepo = createRichRepo(seed.objectives ?? []);
+    const priorityRepo = createRichRepo(seed.priorities ?? []);
+    const kpiRepo = createRichRepo(seed.kpis ?? []);
+    const reportRepo = createRichRepo(seed.reports ?? []);
+    const projectRepo = createRichRepo(seed.projects ?? []);
+    const donorRepo = createRichRepo(seed.donors ?? []);
+    const surveyRepo = createRichRepo(seed.surveys ?? []);
+    const surveyQRepo = createRichRepo(seed.surveyQuestions ?? []);
+    const surveyRespRepo = createRichRepo(seed.surveyResponses ?? []);
+    const surveyPartRepo = createRichRepo(seed.surveyParticipations ?? []);
+    const sugRepo = createRichRepo(seed.suggestions ?? []);
+    const engRepo = createRichRepo(seed.activities ?? []);
+    const engRegRepo = createRichRepo(seed.registrations ?? []);
+    const annRepo = createRichRepo(seed.announcements ?? []);
+    const annReadRepo = createRichRepo(seed.announcementReads ?? []);
+    const notifRepo = createRichRepo(seed.notifications ?? []);
+    const settingRepo = createRichRepo(seed.settings ?? []);
+    const auditTrail = { log: jest.fn(async () => undefined) };
+
+    const em = {
+      getRepository: jest.fn((entityClass: unknown) => {
+        if (entityClass === SurveyParticipationEntity) return surveyPartRepo;
+        if (entityClass === SurveyResponseEntity) return surveyRespRepo;
+        if (entityClass === EngagementRegistrationEntity) return engRegRepo;
+        return createRichRepo();
+      }),
+    };
+    const dataSource = {
+      transaction: jest.fn(async (cb: (manager: typeof em) => Promise<unknown>) => cb(em)),
+    };
+
+    const service = new StudentService(
+      dataSource as any,
+      userRepo as any,
+      stuProfRepo as any,
+      orgRepo as any,
+      ayRepo as any,
+      planRepo as any,
+      pillarRepo as any,
+      objRepo as any,
+      priorityRepo as any,
+      kpiRepo as any,
+      reportRepo as any,
+      projectRepo as any,
+      donorRepo as any,
+      surveyRepo as any,
+      surveyQRepo as any,
+      surveyRespRepo as any,
+      surveyPartRepo as any,
+      sugRepo as any,
+      engRepo as any,
+      engRegRepo as any,
+      annRepo as any,
+      annReadRepo as any,
+      notifRepo as any,
+      settingRepo as any,
+      auditTrail as any
+    );
+
+    return {
+      service,
+      userRepo,
+      stuProfRepo,
+      surveyRespRepo,
+      surveyPartRepo,
+      sugRepo,
+      engRepo,
+      engRegRepo,
+      notifRepo,
+      auditTrail,
+    };
+  }
+
+  const studentUser = {
+    userId: 'u-stu-1',
+    fullName: 'Biftu Lemma',
+    roles: [CoreActorRole.STUDENT],
+    permissions: ['strategic_plans:view', 'surveys:view', 'surveys:create', 'suggestions:view', 'suggestions:create'],
+    orgUnitId: 'org-se',
+  } as any;
+
+  const spdoUser = {
+    userId: 'u-spdo',
+    fullName: 'Dr. Dawit Tadesse',
+    roles: [CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE],
+    permissions: ['suggestions:review', 'consultations:create'],
+    orgUnitId: 'org-spdo',
+  } as any;
+
+  it('exposes only published/archived strategic plans, public objectives, and public KPIs/initiatives', async () => {
+    const { service } = buildStudentService({
+      orgUnits: [{ id: 'org-se', name: 'Software Engineering', type: 'DEPARTMENT' }],
+      plans: [
+        { id: 'pl-pub', code: 'HU-2030', title: 'Published 2025-2030', periodLabel: '2025-2030', startYear: 2025, endYear: 2030, status: StrategicPlanStatus.PUBLISHED, summary: 'Public roadmap', publishedAt: new Date() },
+        { id: 'pl-arch', code: 'HU-2024', title: 'Archived 2020-2024', periodLabel: '2020-2024', startYear: 2020, endYear: 2024, status: StrategicPlanStatus.ARCHIVED, summary: 'Historical plan', publishedAt: new Date() },
+        { id: 'pl-draft', code: 'HU-DRAFT', title: 'Internal Draft', periodLabel: '2031-2035', startYear: 2031, endYear: 2035, status: StrategicPlanStatus.DRAFT, summary: 'Confidential draft' },
+        { id: 'pl-arch-unpub', code: 'HU-UNPUB', title: 'Unpublished Archive', periodLabel: '2015-2019', startYear: 2015, endYear: 2019, status: StrategicPlanStatus.ARCHIVED, publishedAt: null, approvedById: null },
+      ],
+      pillars: [
+        { id: 'pil-1', strategicPlanId: 'pl-pub', code: 'P1', title: 'Academic Excellence', description: 'Teaching & learning' },
+        { id: 'pil-draft', strategicPlanId: 'pl-draft', code: 'P9', title: 'Draft Pillar', description: 'Hidden' },
+      ],
+      objectives: [
+        { id: 'obj-pub', strategicPlanId: 'pl-pub', pillarId: 'pil-1', code: 'O1', title: 'Public Objective', description: 'Public desc', expectedOutcome: 'Outcome', assignedUnitId: 'org-se', targetPercent: 85, achievementPercent: 80, isPublicVisible: true },
+        { id: 'obj-priv', strategicPlanId: 'pl-pub', pillarId: 'pil-1', code: 'O2', title: 'Internal Objective', description: 'Internal desc', expectedOutcome: 'Internal', assignedUnitId: 'org-se', targetPercent: 90, isPublicVisible: false },
+      ],
+      kpis: [
+        { id: 'kpi-pub', objectiveId: 'obj-pub', orgUnitId: 'org-se', code: 'K1', name: 'Student Satisfaction', measurementUnit: '%', annualTarget: 90, currentActual: 88, achievementPercent: 97, isActive: true, isPublicVisible: true },
+        { id: 'kpi-priv', objectiveId: 'obj-pub', orgUnitId: 'org-se', code: 'K2', name: 'Internal Audit Budget', measurementUnit: 'ETB', annualTarget: 100, currentActual: 50, achievementPercent: 50, isActive: true, isPublicVisible: false },
+      ],
+      projects: [
+        { id: 'pr-pub', donorId: 'd-1', orgUnitId: 'org-se', code: 'DP1', title: 'Smart Lab', description: 'Public initiative', status: 'ACTIVE', physicalActualPercent: 60, isPublicVisible: true },
+      ],
+      donors: [{ id: 'd-1', name: 'World Bank' }],
+    });
+
+    const result = await service.getPublicStrategicData();
+    expect(result.plans.map((p) => p.id)).toEqual(['pl-pub', 'pl-arch']);
+    expect(result.pillars.map((p) => p.id)).toEqual(['pil-1']);
+    expect(result.objectives.map((o) => o.id)).toEqual(['obj-pub']);
+    expect(result.publicHighlights.indicators.map((k) => k.id)).toEqual(['kpi-pub']);
+    expect(result.publicHighlights.publicInitiatives).toHaveLength(1);
+    expect((result.publicHighlights.publicInitiatives[0] as any).budgetAllocated).toBeUndefined();
+  });
+
+  it('enforces survey anonymity in storage, validates multi-type questions, and blocks duplicate submissions', async () => {
+    const futureDeadline = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+    const { service, surveyRespRepo, surveyPartRepo } = buildStudentService({
+      users: [{ id: 'u-stu-1', fullName: 'Biftu Lemma', orgUnitId: 'org-se' }],
+      surveys: [
+        {
+          id: 'srv-anon',
+          title: 'Campus Dining & Wifi Feedback',
+          status: 'ACTIVE',
+          isAnonymous: true,
+          allowMultipleSubmissions: false,
+          allowResponseEdit: true, // must be forced false when anonymous
+          allowSaveProgress: true,
+          showResultsSummary: true,
+          targetAudience: 'ALL_STUDENTS',
+          deadline: futureDeadline,
+        },
+        {
+          id: 'srv-ident',
+          title: 'Academic Advising Registration Survey',
+          status: 'ACTIVE',
+          isAnonymous: false,
+          allowMultipleSubmissions: false,
+          allowResponseEdit: true,
+          allowSaveProgress: true,
+          targetAudience: 'ALL_STUDENTS',
+          deadline: futureDeadline,
+        },
+      ],
+      surveyQuestions: [
+        { id: 'q-1', surveyId: 'srv-anon', prompt: 'Wifi reliability', questionType: SurveyQuestionType.RATING, scaleMin: 1, scaleMax: 5, isRequired: true },
+        { id: 'q-2', surveyId: 'srv-anon', prompt: 'Services used', questionType: SurveyQuestionType.MULTIPLE_SELECT, optionsJson: ['Wifi', 'Library', 'Cafeteria'], isRequired: true },
+        { id: 'q-3', surveyId: 'srv-ident', prompt: 'Advisor feedback', questionType: SurveyQuestionType.SHORT_ANSWER, isRequired: true },
+      ],
+    });
+
+    // Draft saving on anonymous survey is blocked to preserve anonymity
+    await expect(
+      service.submitStudentSurvey('srv-anon', { answers: { 'q-1': 4 }, isDraft: true }, studentUser)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Missing required question fails validation
+    await expect(
+      service.submitStudentSurvey('srv-anon', { answers: { 'q-1': 4 } }, studentUser)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Valid anonymous submission stores studentId: null and records participation separately
+    const anonRes = await service.submitStudentSurvey(
+      'srv-anon',
+      { answers: { 'q-1': 5, 'q-2': ['Wifi', 'Library'] } },
+      studentUser
+    );
+    expect(anonRes.anonymous).toBe(true);
+    expect(surveyRespRepo.rows).toHaveLength(1);
+    expect(surveyRespRepo.rows[0].studentId).toBeNull();
+    expect(surveyPartRepo.rows).toHaveLength(1);
+    expect(surveyPartRepo.rows[0]).toMatchObject({ surveyId: 'srv-anon', studentId: 'u-stu-1', isAnonymousSubmission: true });
+
+    // Duplicate anonymous submission is rejected via SurveyParticipationEntity
+    await expect(
+      service.submitStudentSurvey('srv-anon', { answers: { 'q-1': 3, 'q-2': ['Library'] } }, studentUser)
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // List surveys never exposes myResponse on anonymous surveys
+    const listed = await service.listStudentSurveys(studentUser);
+    const anonItem = listed.find((s) => s.id === 'srv-anon');
+    expect(anonItem?.userParticipated).toBe(true);
+    expect(anonItem?.myResponse).toBeNull();
+    expect(anonItem?.allowResponseEdit).toBe(false);
+
+    // Identified survey supports draft save -> final submit -> authorized edit when unlocked
+    const draft = await service.submitStudentSurvey('srv-ident', { answers: {}, isDraft: true }, studentUser);
+    expect(draft.status).toBe('draft');
+    const submitted = await service.submitStudentSurvey(
+      'srv-ident',
+      { answers: { 'q-3': 'Helpful semester registration check-in' } },
+      studentUser
+    );
+    expect(submitted.submitted).toBe(true);
+    expect(surveyRespRepo.rows.find((r) => r.surveyId === 'srv-ident')?.studentId).toBe('u-stu-1');
+
+    const edited = await service.submitStudentSurvey(
+      'srv-ident',
+      { answers: { 'q-3': 'Updated feedback: advisor hours are convenient' } },
+      studentUser
+    );
+    expect(edited.message).toContain('updated');
+  });
+
+  it('enforces suggestion submission, institutional policy, workflow isolation, and authorized office responses', async () => {
+    const { service, sugRepo } = buildStudentService({
+      users: [
+        { id: 'u-stu-1', fullName: 'Biftu Lemma', orgUnitId: 'org-se' },
+        { id: 'u-stu-2', fullName: 'Dawit Bekele', orgUnitId: 'org-cs' },
+        { id: 'u-spdo', fullName: 'Dr. Dawit Tadesse', orgUnitId: 'org-spdo' },
+      ],
+      orgUnits: [
+        { id: 'org-se', name: 'Software Engineering', type: 'DEPARTMENT' },
+        { id: 'org-ict', name: 'ICT Directorate', type: 'DIRECTORATE' },
+      ],
+      settings: [{ settingKey: 'allowAnonymousSuggestions', settingValue: 'false' }],
+    });
+
+    // Anonymous suggestion blocked when setting is false
+    await expect(
+      service.createStudentSuggestion(
+        {
+          title: 'Extend Wi-Fi to North Dorms',
+          category: 'Technology and Digital Services',
+          description: 'Signal drops in the evening study blocks.',
+          isAnonymous: true,
+        },
+        studentUser
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const created = await service.createStudentSuggestion(
+      {
+        title: 'Extend Library Weekend Hours',
+        category: 'Student Services',
+        description: 'Open main reading halls until midnight before final exams.',
+        assignedUnitId: 'org-se',
+      },
+      studentUser
+    );
+    expect(created.referenceNumber).toMatch(/^SUG-/);
+    expect(created.status).toBe('submitted');
+
+    // Students cannot self-review or advance workflow
+    await expect(
+      service.advanceSuggestionWorkflow(
+        created.id,
+        { status: SuggestionStatus.IMPLEMENTED, officialResponse: 'Auto-implemented by student' },
+        studentUser
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Other students cannot see Biftu's suggestions
+    const otherStudentSuggestions = await service.listMySuggestions({
+      ...studentUser,
+      userId: 'u-stu-2',
+    });
+    expect(otherStudentSuggestions).toHaveLength(0);
+
+    // SPDO forwards to responsible office and records official response
+    await service.advanceSuggestionWorkflow(
+      created.id,
+      { status: SuggestionStatus.FORWARDED_TO_RESPONSIBLE_OFFICE, assignedUnitId: 'org-ict' },
+      spdoUser
+    );
+    const responded = await service.advanceSuggestionWorkflow(
+      created.id,
+      {
+        status: SuggestionStatus.RESPONDED,
+        officialResponse: 'ICT and Library Services have approved extended hours for exam weeks.',
+        decisionOutcome: 'Approved for Finals Week',
+      },
+      spdoUser
+    );
+    expect(responded.status).toBe('responded');
+    expect(responded.respondingOffice).toBe('ICT Directorate');
+    expect(sugRepo.rows[0].historyJson.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('manages consultation/event registrations with duplicate & capacity guards and blocks protected profile edits', async () => {
+    const futureDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+    const { service, engRegRepo } = buildStudentService({
+      users: [
+        { id: 'u-stu-1', fullName: 'Biftu Lemma', email: 'biftu@haramaya.edu.et', employeeOrStudentId: 'HU/1001/17', orgUnitId: 'org-se', status: 'ACTIVE' },
+        { id: 'u-stu-2', fullName: 'Second Student', email: 's2@haramaya.edu.et', employeeOrStudentId: 'HU/1002/17', orgUnitId: 'org-se', status: 'ACTIVE' },
+      ],
+      studentProfiles: [
+        { id: 'sp-stu-1', userId: 'u-stu-1', program: 'BSc Software Engineering', degreeLevel: 'Undergraduate', yearOfStudy: 3, campus: 'Main Campus' },
+      ],
+      orgUnits: [{ id: 'org-se', name: 'Software Engineering', type: 'DEPARTMENT' }],
+      activities: [
+        {
+          id: 'act-1',
+          title: 'Strategic Plan Student Town-Hall',
+          activityType: EngagementActivityType.CONSULTATION,
+          description: 'Open consultation with SPDO leadership.',
+          eventDate: futureDate,
+          startTime: '14:00',
+          status: EngagementActivityStatus.PUBLISHED,
+          isPublicVisible: true,
+          registrationRequired: true,
+          registrationEnabled: true,
+          maxCapacity: 1,
+          targetAudience: 'ALL_STUDENTS',
+        },
+      ],
+    });
+
+    // Protected institutional/academic fields cannot be modified by student
+    await expect(
+      service.updateStudentProfile(studentUser, { program: 'PhD Physics' })
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.updateStudentProfile(studentUser, { roles: ['SYSTEM_ADMINISTRATOR'] })
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const updatedProf = await service.updateStudentProfile(studentUser, {
+      phone: '+251911223344',
+      bio: 'Third year software engineering student',
+    });
+    expect(updatedProf.phone).toBe('+251911223344');
+    expect(updatedProf.academicProfile.bio).toBe('Third year software engineering student');
+
+    // Register student 1 -> ok
+    const reg = await service.registerForActivity('act-1', 'Looking forward to Q&A', studentUser);
+    expect(reg.registered).toBe(true);
+
+    // Duplicate registration blocked
+    await expect(service.registerForActivity('act-1', undefined, studentUser)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+
+    // Capacity limit (maxCapacity: 1) blocks second student
+    await expect(
+      service.registerForActivity('act-1', undefined, {
+        ...studentUser,
+        userId: 'u-stu-2',
+        fullName: 'Second Student',
+      })
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Cancel frees seat for second student
+    await service.cancelActivityRegistration('act-1', studentUser);
+    expect(engRegRepo.rows[0].status).toBe(EngagementRegistrationStatus.CANCELLED);
+    const reg2 = await service.registerForActivity('act-1', undefined, {
+      ...studentUser,
+      userId: 'u-stu-2',
+      fullName: 'Second Student',
+    });
+    expect(reg2.registered).toBe(true);
   });
 });

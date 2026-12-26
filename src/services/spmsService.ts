@@ -24,6 +24,7 @@ import {
   DonorOrganization,
   DonorProject,
   DonorProjectStatus,
+  EngagementActivity,
   EvidenceDocument,
   EvidenceVerificationRecord,
   IntegrationSyncLog,
@@ -56,6 +57,7 @@ import {
   StrategicPillar,
   StrategicPlan,
   StrategicPlanVersion,
+  StudentProfilePayload,
   StudentSuggestion,
   StudentSurvey,
   SurveyResultsPayload,
@@ -8613,9 +8615,843 @@ export const spmsService = {
       return res;
     }
     mockDb.update((draft) => {
+      const actor = currentActorInfo();
       draft.notifications.forEach((n) => {
-        if (n.targetRoles.includes(role)) n.isRead = true;
+        if (n.targetRoles.includes(role) && (!n.recipientUserId || n.recipientUserId === actor.id)) {
+          n.isRead = true;
+        }
       });
     });
+  },
+
+  // ---------------- ACTOR 8: STUDENT WORKSPACE ----------------
+  async getStudentDashboardData(): Promise<{
+    kpis: {
+      publishedStrategicPlans: number;
+      activeSurveys: number;
+      mySurveyParticipation: number;
+      mySuggestions: number;
+      pendingFeedback: number;
+      upcomingConsultations: number;
+      newAnnouncements: number;
+    };
+    profile: StudentProfilePayload;
+    currentPlan: StrategicPlan | null;
+    pillars: StrategicPillar[];
+    priorities: Array<{ id: string; planId: string; title: string; description: string; contributionSummary: string }>;
+    publicObjectives: StrategicObjective[];
+    publicHighlights: {
+      indicators: Array<{ id: string; code: string; title: string; description: string; objectiveId: string; orgUnitName: string; unitLabel: string; annualTarget: number; currentActual: number; achievementPercent: number; updatedAt: string | null }>;
+      achievements: Array<{ id: string; code: string; title: string; reportType: string; reportingPeriod: string; orgUnitName: string; achievementPercent: number; highlightsSummary: string; publishedDate: string | null }>;
+      publicInitiatives: Array<{ id: string; code: string; title: string; description: string; donorName: string; orgUnitName: string; status: string; physicalActualPercent: number; startDate: string; endDate: string }>;
+    };
+    activeSurveys: StudentSurvey[];
+    latestAnnouncements: Announcement[];
+    communityEngagement: EngagementActivity[];
+    recentSuggestions: StudentSuggestion[];
+    upcomingConsultations: EngagementActivity[];
+    recentNotifications: AppNotification[];
+  }> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get('/api/v1/student/dashboard');
+    }
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    const profile = await this.getStudentProfile();
+    const strategic = await this.getStudentPublicStrategicData();
+    const surveys = await this.listStudentSurveys();
+    const suggestions = await this.listMyStudentSuggestions();
+    const engagement = await this.listStudentEngagement();
+    const announcements = await this.listStudentAnnouncements();
+    const notifs = state.notifications.filter(
+      (n) => n.targetRoles.includes('STUDENT') && (!n.recipientUserId || n.recipientUserId === actor.id)
+    );
+    const publishedPlans = strategic.plans.filter((p) => p.status === 'published');
+    const activeSurveys = surveys.filter((s) => s.status === 'active');
+    const participated = surveys.filter((s) => s.userResponded);
+    const awaiting = activeSurveys.filter((s) => !s.userResponded);
+    const pendingSuggestions = suggestions.filter(
+      (s) => !['responded', 'accepted_for_consideration', 'implemented', 'declined', 'closed'].includes(s.status)
+    );
+    const consultations = engagement.filter(
+      (e) => e.activityType === 'consultation' && !['completed', 'cancelled'].includes(e.status)
+    );
+    const unreadAnns = announcements.filter((a) => !a.isRead);
+
+    return {
+      kpis: {
+        publishedStrategicPlans: publishedPlans.length,
+        activeSurveys: activeSurveys.length,
+        mySurveyParticipation: participated.length,
+        mySuggestions: suggestions.length,
+        pendingFeedback: awaiting.length + pendingSuggestions.length,
+        upcomingConsultations: consultations.length,
+        newAnnouncements: unreadAnns.length,
+      },
+      profile,
+      currentPlan: publishedPlans[0] || strategic.plans[0] || null,
+      pillars: strategic.pillars,
+      priorities: strategic.developmentPriorities,
+      publicObjectives: strategic.objectives.slice(0, 6),
+      publicHighlights: strategic.publicHighlights,
+      activeSurveys: activeSurveys.slice(0, 6),
+      latestAnnouncements: announcements.slice(0, 5),
+      communityEngagement: engagement.slice(0, 6),
+      recentSuggestions: suggestions.slice(0, 5),
+      upcomingConsultations: consultations.slice(0, 5),
+      recentNotifications: notifs.slice(0, 6),
+    };
+  },
+
+  async getStudentProfile(): Promise<StudentProfilePayload> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get('/api/v1/student/profile');
+    }
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    const account = state.users.find((u) => u.id === actor.id) || state.users.find((u) => u.role === 'STUDENT')!;
+    const existing = state.studentProfiles[account.id];
+    const unit = state.orgUnits.find((u) => u.id === account.orgUnitId);
+    const parent = unit?.parentId ? state.orgUnits.find((u) => u.id === unit.parentId) : undefined;
+    return (
+      existing || {
+        id: account.id,
+        fullName: account.fullName,
+        email: account.email,
+        studentId: account.employeeOrStudentId || 'HU/UG/0001/16',
+        phone: account.phone || '',
+        title: account.title || 'Student',
+        profileImage: account.profileImage || '',
+        status: account.status,
+        lastLoginAt: account.lastLoginAt,
+        createdAt: account.createdAt,
+        orgUnitId: account.orgUnitId,
+        orgUnitName: unit?.name || account.orgUnitName || 'Haramaya University',
+        collegeName: parent?.name || null,
+        departmentName: unit?.name || null,
+        academicYear: state.settings.currentAcademicYear,
+        academicProfile: {
+          program: 'Undergraduate Degree Programme',
+          degreeLevel: 'Undergraduate',
+          studyMode: 'Regular',
+          yearOfStudy: 3,
+          semester: 'Semester I',
+          admissionYear: '2024',
+          academicStanding: 'Good Standing',
+          advisorName: unit?.headName || 'Academic Advisor',
+          campus: 'Main Campus (Haramaya)',
+          bio: '',
+          emergencyContact: '',
+        },
+      }
+    );
+  },
+
+  async updateStudentProfile(patch: Record<string, unknown>): Promise<StudentProfilePayload> {
+    if (!ENV.USE_MOCK_API) {
+      const updated = await apiClient.patch<StudentProfilePayload>('/api/v1/student/profile', patch);
+      notifyLiveMutation();
+      return updated;
+    }
+    const protectedFields = [
+      'role', 'roles', 'permissions', 'status', 'email', 'employeeOrStudentId',
+      'studentId', 'orgUnitId', 'program', 'degreeLevel', 'yearOfStudy', 'semester',
+      'admissionYear', 'academicStanding', 'advisorName',
+    ];
+    const forbidden = protectedFields.filter((f) => patch[f] !== undefined);
+    if (forbidden.length > 0) {
+      throw new Error(`Students cannot modify institutional or academic fields: ${forbidden.join(', ')}.`);
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const u = draft.users.find((x) => x.id === actor.id);
+      if (!u) throw new Error('Student account not found.');
+      if (patch.fullName !== undefined) {
+        const name = String(patch.fullName).trim();
+        if (name.length < 2) throw new Error('Full name must be at least 2 characters.');
+        u.fullName = name;
+      }
+      if (patch.phone !== undefined) u.phone = String(patch.phone || '').trim();
+      if (patch.profileImage !== undefined) {
+        u.profileImage = assertValidProfileImage(String(patch.profileImage || ''));
+      }
+      const existing = draft.studentProfiles[u.id];
+      if (existing) {
+        existing.fullName = u.fullName;
+        existing.phone = u.phone;
+        existing.profileImage = u.profileImage || '';
+        if (patch.bio !== undefined) existing.academicProfile.bio = String(patch.bio || '').trim();
+        if (patch.emergencyContact !== undefined) {
+          existing.academicProfile.emergencyContact = String(patch.emergencyContact || '').trim();
+        }
+      }
+    });
+    return this.getStudentProfile();
+  },
+
+  async getStudentPublicStrategicData(): Promise<{
+    plans: StrategicPlan[];
+    pillars: StrategicPillar[];
+    objectives: StrategicObjective[];
+    developmentPriorities: Array<{ id: string; planId: string; title: string; description: string; contributionSummary: string }>;
+    publicHighlights: {
+      indicators: Array<{ id: string; code: string; title: string; description: string; objectiveId: string; orgUnitName: string; unitLabel: string; annualTarget: number; currentActual: number; achievementPercent: number; updatedAt: string | null }>;
+      achievements: Array<{ id: string; code: string; title: string; reportType: string; reportingPeriod: string; orgUnitName: string; achievementPercent: number; highlightsSummary: string; publishedDate: string | null }>;
+      publicInitiatives: Array<{ id: string; code: string; title: string; description: string; donorName: string; orgUnitName: string; status: string; physicalActualPercent: number; startDate: string; endDate: string }>;
+    };
+  }> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get('/api/v1/student/strategic-plans');
+    }
+    const state = mockDb.getState();
+    // Only published and previously-published archived plans (never drafts or under_review)
+    const plans = state.strategicPlans.filter((p) => p.status === 'published' || p.status === 'archived');
+    const planIds = new Set(plans.map((p) => p.id));
+    const pillars = state.pillars.filter((pil) => planIds.has(pil.planId));
+    const objectives = state.objectives.filter((o) => planIds.has(o.planId));
+    const objIds = new Set(objectives.map((o) => o.id));
+
+    const developmentPriorities = plans.flatMap((p) =>
+      p.priorities.map((title, idx) => ({
+        id: `pri-${p.id}-${idx}`,
+        planId: p.id,
+        title,
+        description: `Core institutional development priority under ${p.title}.`,
+        contributionSummary: `Advances student success, campus infrastructure, and academic quality across Haramaya University (${p.periodLabel}).`,
+      }))
+    );
+
+    const indicators = state.kpis
+      .filter((k) => objIds.has(k.objectiveId))
+      .map((k) => ({
+        id: k.id,
+        code: k.code,
+        title: k.title,
+        description: k.description || '',
+        objectiveId: k.objectiveId,
+        orgUnitName: k.orgUnitName,
+        unitLabel: k.unitLabel,
+        annualTarget: k.annualTarget,
+        currentActual: k.currentActual,
+        achievementPercent: k.achievementPercent,
+        updatedAt: k.lastMeasuredAt || null,
+      }));
+
+    const achievements = state.reports
+      .filter((r) => r.status === 'approved' && objIds.has(r.objectiveId))
+      .map((r) => ({
+        id: r.id,
+        code: r.code,
+        title: r.title,
+        reportType: r.reportType,
+        reportingPeriod: r.reportingPeriod,
+        orgUnitName: r.orgUnitName,
+        achievementPercent: r.achievementPercent,
+        highlightsSummary: r.activitiesCompleted || r.narrativeSummary,
+        publishedDate: r.reviewedAt ? r.reviewedAt.slice(0, 10) : r.submittedAt.slice(0, 10),
+      }));
+
+    return {
+      plans,
+      pillars,
+      objectives,
+      developmentPriorities,
+      publicHighlights: {
+        indicators,
+        achievements,
+        publicInitiatives: [],
+      },
+    };
+  },
+
+  async downloadStudentPublicPlanPdf(planId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const token = localStorage.getItem('hu_spms_auth_token');
+      const res = await fetch(`${ENV.API_BASE_URL}/api/v1/student/strategic-plans/${planId}/document`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error('Unable to download published strategic plan document.');
+      const blob = await res.blob();
+      triggerDownload(blob, `HU-Strategic-Plan-${planId}.pdf`);
+      return;
+    }
+    const state = mockDb.getState();
+    const plan = state.strategicPlans.find((p) => p.id === planId);
+    if (!plan || (plan.status !== 'published' && plan.status !== 'archived')) {
+      throw new Error('Only approved and published strategic plans are accessible to students.');
+    }
+    const pillars = state.pillars.filter((p) => p.planId === plan.id);
+    const blob = buildSimplePdfBlob(
+      `${plan.code}: ${plan.title}`,
+      `HARAMAYA UNIVERSITY — PUBLISHED STRATEGIC PLAN (${plan.periodLabel})`,
+      [
+        { heading: 'Executive Summary', body: plan.summary },
+        ...(plan.vision ? [{ heading: 'Vision', body: plan.vision }] : []),
+        ...(plan.mission ? [{ heading: 'Mission', body: plan.mission }] : []),
+        { heading: 'Development Priorities', body: plan.priorities.join('\n') },
+        {
+          heading: 'Strategic Pillars',
+          body: pillars.map((p) => `${p.code}: ${p.title} (${p.achievementPercent}% Progress)`).join('\n'),
+        },
+      ]
+    );
+    triggerDownload(blob, `${plan.code}-public-plan.pdf`);
+  },
+
+  async listStudentSurveys(): Promise<StudentSurvey[]> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<StudentSurvey[]>('/api/v1/student/surveys');
+    }
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    return state.surveys
+      .filter((s) => s.status !== 'draft')
+      .map((s) => {
+        const participated =
+          Boolean(state.surveyParticipationMap[s.id]?.includes(actor.id)) || Boolean(s.userResponded);
+        const ownResp = s.isAnonymous
+          ? null
+          : state.surveySubmissions.find((sub) => sub.surveyId === s.id && sub.studentId === actor.id) ||
+            s.myResponse ||
+            null;
+        return {
+          ...s,
+          userResponded: participated,
+          participationStatus: participated ? 'submitted' : ownResp ? 'draft' : s.participationStatus || 'not_started',
+          myResponse: ownResp
+            ? {
+                id: ownResp.id,
+                answers: ownResp.answers,
+                status: ownResp.status,
+                isLocked: ownResp.isLocked,
+                submittedAt: ownResp.submittedAt,
+                updatedAt: ownResp.updatedAt,
+              }
+            : null,
+        };
+      });
+  },
+
+  async submitStudentSurvey(
+    surveyId: string,
+    answers: Record<string, unknown>,
+    isDraft = false
+  ): Promise<{ submitted: boolean; anonymous: boolean; status: string; message: string }> {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<{ submitted: boolean; anonymous: boolean; status: string; message: string }>(
+        `/api/v1/student/surveys/${surveyId}/responses`,
+        { answers, isDraft }
+      );
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    let outcome = { submitted: false, anonymous: true, status: 'submitted', message: 'Recorded' };
+    mockDb.update((draft) => {
+      const srv = draft.surveys.find((s) => s.id === surveyId);
+      if (!srv) throw new Error('Survey not found.');
+      if (srv.status !== 'active') throw new Error('This survey is not currently open for submissions.');
+      const today = new Date().toISOString().slice(0, 10);
+      if (srv.deadline && srv.deadline < today) throw new Error('The submission deadline for this survey has passed.');
+      if (isDraft && srv.isAnonymous) {
+        throw new Error('Server-side draft saving is disabled for anonymous surveys to protect your anonymity.');
+      }
+
+      // Validate required questions
+      for (const q of srv.questions) {
+        const val = answers[q.id];
+        const empty =
+          val === undefined ||
+          val === null ||
+          (typeof val === 'string' && val.trim() === '') ||
+          (Array.isArray(val) && val.length === 0);
+        if (empty && !isDraft && q.isRequired !== false) {
+          throw new Error(`Question "${q.prompt}" is required.`);
+        }
+      }
+
+      const partList = draft.surveyParticipationMap[surveyId] || [];
+      const alreadyParticipated = partList.includes(actor.id) || (actor.id === 'usr-student' && Boolean(srv.userResponded));
+
+      if (srv.isAnonymous !== false) {
+        if (alreadyParticipated && !srv.allowMultipleSubmissions) {
+          throw new Error('You have already submitted a response for this survey.');
+        }
+        // CRITICAL: store studentId: null on anonymous survey submissions
+        draft.surveySubmissions.push({
+          id: nextMockId('sresp'),
+          surveyId,
+          studentId: null,
+          answers,
+          status: 'submitted',
+          isLocked: true,
+          submittedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+        if (!partList.includes(actor.id)) {
+          draft.surveyParticipationMap[surveyId] = [...partList, actor.id];
+        }
+        srv.totalResponses += 1;
+        srv.userResponded = true;
+        outcome = {
+          submitted: true,
+          anonymous: true,
+          status: 'submitted',
+          message: 'Your anonymous survey response has been recorded without storing your identity.',
+        };
+        return;
+      }
+
+      const existingIdx = draft.surveySubmissions.findIndex(
+        (sub) => sub.surveyId === surveyId && sub.studentId === actor.id
+      );
+      const existing = existingIdx >= 0 ? draft.surveySubmissions[existingIdx] : null;
+      if (existing && existing.status === 'submitted') {
+        if (isDraft) throw new Error('Submitted responses cannot be reverted to draft.');
+        if (!srv.allowResponseEdit && !srv.allowMultipleSubmissions) {
+          throw new Error('You have already submitted a response for this survey.');
+        }
+        if (srv.allowResponseEdit && !existing.isLocked) {
+          existing.answers = answers;
+          existing.updatedAt = new Date().toISOString();
+          outcome = { submitted: true, anonymous: false, status: 'submitted', message: 'Your survey response has been updated.' };
+          return;
+        }
+      }
+
+      if (alreadyParticipated && srv.allowResponseEdit && srv.myResponse && !srv.myResponse.isLocked && !isDraft) {
+        srv.myResponse.answers = answers;
+        srv.myResponse.updatedAt = new Date().toISOString();
+        outcome = { submitted: true, anonymous: false, status: 'submitted', message: 'Your survey response has been updated.' };
+        return;
+      }
+
+      if (alreadyParticipated && !srv.allowMultipleSubmissions && !isDraft) {
+        throw new Error('You have already submitted a response for this survey.');
+      }
+
+      const subRecord = {
+        id: existing?.id || nextMockId('sresp'),
+        surveyId,
+        studentId: actor.id,
+        answers,
+        status: (isDraft ? 'draft' : 'submitted') as 'draft' | 'submitted',
+        isLocked: !isDraft && !srv.allowResponseEdit,
+        submittedAt: existing?.submittedAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      if (existingIdx >= 0) draft.surveySubmissions[existingIdx] = subRecord;
+      else draft.surveySubmissions.push(subRecord);
+
+      if (!isDraft) {
+        if (!partList.includes(actor.id)) {
+          draft.surveyParticipationMap[surveyId] = [...partList, actor.id];
+          srv.totalResponses += 1;
+        }
+        srv.userResponded = true;
+      }
+      outcome = {
+        submitted: !isDraft,
+        anonymous: false,
+        status: isDraft ? 'draft' : 'submitted',
+        message: isDraft ? 'Survey draft saved.' : 'Your survey response has been submitted.',
+      };
+    });
+    if (!isDraft) {
+      mockDb.update((draft) => {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['STUDENT'],
+          recipientUserId: actor.id,
+          category: 'SURVEY',
+          title: 'Survey Submission Confirmed',
+          message: outcome.message,
+          type: 'success',
+          createdAt: new Date().toISOString(),
+          isRead: false,
+          linkPath: '/student/surveys/history',
+        });
+      });
+    }
+    return outcome;
+  },
+
+  async getStudentSuggestionsMeta(): Promise<{
+    allowAnonymousSuggestions: boolean;
+    categories: string[];
+    areas: Array<{ id: string; code: string; name: string; type: string }>;
+  }> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get('/api/v1/student/suggestions/meta');
+    }
+    const units = mockDb.getState().orgUnits.filter((u) => u.status === 'active');
+    return {
+      allowAnonymousSuggestions: true,
+      categories: [
+        'Academic Development',
+        'Student Services',
+        'Infrastructure',
+        'Technology and Digital Services',
+        'Research and Innovation',
+        'Campus Environment',
+        'Community Engagement',
+        'Institutional Development',
+        'Other',
+      ],
+      areas: units.map((u) => ({ id: u.id, code: u.code, name: u.name, type: u.type })),
+    };
+  },
+
+  async listMyStudentSuggestions(): Promise<StudentSuggestion[]> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<StudentSuggestion[]>('/api/v1/student/suggestions');
+    }
+    const actor = currentActorInfo();
+    return mockDb.getState().suggestions.filter((s) => s.studentId === actor.id || (!s.studentId && s.submittedBy === actor.name));
+  },
+
+  async createStudentSuggestion(input: {
+    title: string;
+    category: string;
+    description: string;
+    relevantArea?: string;
+    assignedUnitId?: string;
+    isAnonymous?: boolean;
+    attachment?: File | null;
+  }): Promise<StudentSuggestion> {
+    if (!ENV.USE_MOCK_API) {
+      if (input.attachment) {
+        const form = new FormData();
+        form.append('title', input.title);
+        form.append('category', input.category);
+        form.append('description', input.description);
+        if (input.relevantArea) form.append('relevantArea', input.relevantArea);
+        if (input.assignedUnitId) form.append('assignedUnitId', input.assignedUnitId);
+        if (input.isAnonymous !== undefined) form.append('isAnonymous', String(input.isAnonymous));
+        form.append('attachment', input.attachment);
+        const token = localStorage.getItem('hu_spms_auth_token');
+        const res = await fetch(`${ENV.API_BASE_URL}/api/v1/student/suggestions`, {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: form,
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json?.message || 'Unable to submit suggestion.');
+        notifyLiveMutation();
+        return json?.data ?? json;
+      }
+      const created = await apiClient.post<StudentSuggestion>('/api/v1/student/suggestions', {
+        title: input.title,
+        category: input.category,
+        description: input.description,
+        relevantArea: input.relevantArea,
+        assignedUnitId: input.assignedUnitId,
+        isAnonymous: input.isAnonymous,
+      });
+      notifyLiveMutation();
+      return created;
+    }
+
+    const title = input.title.trim();
+    const description = input.description.trim();
+    if (title.length < 4) throw new Error('Suggestion title must be at least 4 characters.');
+    if (description.length < 10) throw new Error('Detailed description must be at least 10 characters.');
+    const actor = currentActorInfo();
+    const unit = input.assignedUnitId
+      ? mockDb.getState().orgUnits.find((u) => u.id === input.assignedUnitId)
+      : undefined;
+    const isAnon = Boolean(input.isAnonymous);
+    const refNumber = `SUG-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const created: StudentSuggestion = {
+      id: nextMockId('sug'),
+      referenceNumber: refNumber,
+      title,
+      category: input.category as StudentSuggestion['category'],
+      description,
+      relevantArea: input.relevantArea?.trim() || unit?.name || null,
+      assignedUnitId: input.assignedUnitId || null,
+      assignedUnitName: unit?.name || null,
+      studentId: isAnon ? null : actor.id,
+      isAnonymous: isAnon,
+      privacyPreference: isAnon ? 'ANONYMOUS' : 'IDENTIFIED',
+      submittedBy: isAnon ? 'Anonymous Student' : actor.name,
+      submittedAt: new Date().toISOString().slice(0, 10),
+      status: 'submitted',
+      hasAttachment: Boolean(input.attachment),
+      attachmentName: input.attachment?.name || null,
+      history: [
+        {
+          status: 'SUBMITTED',
+          timestamp: new Date().toISOString(),
+          actor: isAnon ? 'Anonymous Student' : actor.name,
+          note: 'Suggestion submitted via Student Portal.',
+        },
+      ],
+    };
+    mockDb.update((draft) => {
+      draft.suggestions.unshift(created);
+      if (!isAnon) {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['STUDENT'],
+          recipientUserId: actor.id,
+          category: 'SUGGESTION',
+          title: `Suggestion Received (${refNumber})`,
+          message: `Your suggestion "${title}" has been submitted for initial review.`,
+          type: 'info',
+          createdAt: new Date().toISOString(),
+          isRead: false,
+          linkPath: '/student/suggestions/status',
+        });
+      }
+    });
+    return created;
+  },
+
+  async advanceSuggestionWorkflow(
+    suggestionId: string,
+    input: {
+      status: StudentSuggestion['status'];
+      assignedUnitId?: string;
+      officialResponse?: string;
+      decisionOutcome?: string;
+      responseExplanation?: string;
+      note?: string;
+    }
+  ): Promise<StudentSuggestion> {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch<StudentSuggestion>(`/api/v1/engagement/suggestions/${suggestionId}/workflow`, {
+        status: input.status.toUpperCase(),
+        assignedUnitId: input.assignedUnitId,
+        officialResponse: input.officialResponse,
+        decisionOutcome: input.decisionOutcome,
+        responseExplanation: input.responseExplanation,
+        note: input.note,
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    if (actor.role === 'STUDENT') {
+      throw new Error('Students are not permitted to manage institutional suggestion workflows.');
+    }
+    let updated: StudentSuggestion | null = null;
+    mockDb.update((draft) => {
+      const sug = draft.suggestions.find((s) => s.id === suggestionId);
+      if (!sug) throw new Error('Suggestion not found.');
+      const nextStatus = input.status;
+      const responseText = (input.officialResponse ?? sug.officialResponse ?? '').trim();
+      if (['responded', 'accepted_for_consideration', 'in_progress', 'implemented', 'declined'].includes(nextStatus) && responseText.length < 10) {
+        throw new Error('An official response (at least 10 characters) is required for this status.');
+      }
+      const unit = input.assignedUnitId ? draft.orgUnits.find((u) => u.id === input.assignedUnitId) : undefined;
+      if (unit) {
+        sug.assignedUnitId = unit.id;
+        sug.assignedUnitName = unit.name;
+        sug.respondingOffice = unit.name;
+      }
+      sug.status = nextStatus;
+      if (input.officialResponse?.trim()) {
+        sug.officialResponse = input.officialResponse.trim();
+        sug.respondedBy = actor.name;
+        sug.respondedAt = new Date().toISOString().slice(0, 10);
+      }
+      if (input.decisionOutcome !== undefined) sug.decisionOutcome = input.decisionOutcome;
+      if (input.responseExplanation !== undefined) sug.responseExplanation = input.responseExplanation;
+      if (!sug.respondingOffice) sug.respondingOffice = 'Strategic Planning & Development Office';
+      sug.history = [
+        ...(sug.history || []),
+        {
+          status: nextStatus.toUpperCase(),
+          timestamp: new Date().toISOString(),
+          actor: actor.name,
+          office: sug.respondingOffice,
+          note: input.note || input.officialResponse || `Status updated to ${nextStatus}`,
+        },
+      ];
+      if (sug.studentId) {
+        draft.notifications.unshift({
+          id: nextMockId('not'),
+          targetRoles: ['STUDENT'],
+          recipientUserId: sug.studentId,
+          category: 'SUGGESTION',
+          title: `Suggestion Update (${sug.referenceNumber || sug.id})`,
+          message: input.officialResponse
+            ? `${sug.respondingOffice} responded to "${sug.title}".`
+            : `Your suggestion "${sug.title}" is now ${nextStatus.replace(/_/g, ' ')}.`,
+          type: input.officialResponse ? 'success' : 'info',
+          createdAt: new Date().toISOString(),
+          isRead: false,
+          linkPath: input.officialResponse ? '/student/suggestions/responded' : '/student/suggestions/status',
+        });
+      }
+      updated = sug;
+    });
+    return updated as unknown as StudentSuggestion;
+  },
+
+  async listStudentEngagement(activityType?: 'consultation' | 'community_activity' | 'event'): Promise<EngagementActivity[]> {
+    if (!ENV.USE_MOCK_API) {
+      const q = activityType ? `?type=${activityType.toUpperCase()}` : '';
+      return apiClient.get<EngagementActivity[]>(`/api/v1/student/engagement${q}`);
+    }
+    const state = mockDb.getState();
+    return state.engagementActivities.filter(
+      (a) => a.status !== 'draft' && (!activityType || a.activityType === activityType)
+    );
+  },
+
+  async registerStudentEngagement(activityId: string, notes?: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/student/engagement/${activityId}/register`, { notes });
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const act = draft.engagementActivities.find((a) => a.id === activityId);
+      if (!act) throw new Error('Consultation or event not found.');
+      if (act.status === 'cancelled' || act.status === 'completed') {
+        throw new Error(`Registration is unavailable because this activity is ${act.status}.`);
+      }
+      if (!act.registrationEnabled) throw new Error('Online registration is not enabled for this activity.');
+      if (act.userRegistered) throw new Error('You are already registered for this activity.');
+      if (act.maxCapacity && act.registeredCount >= act.maxCapacity) {
+        throw new Error('This activity has reached its maximum participant capacity.');
+      }
+      act.userRegistered = true;
+      act.registrationStatus = 'registered';
+      act.reminderEnabled = true;
+      act.registeredCount += 1;
+      if (act.seatsRemaining !== null && act.seatsRemaining !== undefined) {
+        act.seatsRemaining = Math.max(0, act.seatsRemaining - 1);
+      }
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['STUDENT'],
+        recipientUserId: actor.id,
+        category: 'CONSULTATION',
+        title: `Registration Confirmed: ${act.title}`,
+        message: `You are registered for "${act.title}" on ${act.eventDate} at ${act.startTime}.`,
+        type: 'success',
+        createdAt: new Date().toISOString(),
+        isRead: false,
+        linkPath: act.activityType === 'event' ? '/student/community/events' : '/student/community/consultations',
+      });
+    });
+    return { registered: true, status: 'registered' };
+  },
+
+  async cancelStudentEngagement(activityId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/student/engagement/${activityId}/cancel`);
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const act = draft.engagementActivities.find((a) => a.id === activityId);
+      if (!act || !act.userRegistered) throw new Error('No active registration found.');
+      act.userRegistered = false;
+      act.registrationStatus = 'cancelled';
+      act.registeredCount = Math.max(0, act.registeredCount - 1);
+      if (act.seatsRemaining !== null && act.seatsRemaining !== undefined && act.maxCapacity) {
+        act.seatsRemaining = Math.min(act.maxCapacity, act.seatsRemaining + 1);
+      }
+    });
+    return { cancelled: true, status: 'cancelled' };
+  },
+
+  async toggleEngagementReminder(activityId: string, enabled: boolean) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.patch(`/api/v1/student/engagement/${activityId}/reminder`, { enabled });
+      notifyLiveMutation();
+      return res;
+    }
+    mockDb.update((draft) => {
+      const act = draft.engagementActivities.find((a) => a.id === activityId);
+      if (!act || !act.userRegistered) throw new Error('Active registration not found.');
+      act.reminderEnabled = enabled;
+    });
+    return { reminderEnabled: enabled };
+  },
+
+  async listManagedEngagement(): Promise<EngagementActivity[]> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<EngagementActivity[]>('/api/v1/engagement/activities/manage');
+    }
+    return mockDb.getState().engagementActivities;
+  },
+
+  async createEngagementActivity(input: Partial<EngagementActivity> & { title: string; description: string; eventDate: string; startTime: string; activityType: EngagementActivity['activityType'] }) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post('/api/v1/engagement/activities', {
+        ...input,
+        activityType: input.activityType.toUpperCase(),
+        participationMode: (input.participationMode || 'in_person').toUpperCase(),
+        status: (input.status || 'published').toUpperCase(),
+      });
+      notifyLiveMutation();
+      return res;
+    }
+    const created: EngagementActivity = {
+      id: nextMockId('eng'),
+      code: input.code || `ENG-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
+      activityType: input.activityType,
+      title: input.title,
+      description: input.description,
+      purpose: input.purpose || input.description,
+      eventDate: input.eventDate,
+      startTime: input.startTime,
+      endTime: input.endTime || null,
+      venue: input.venue || null,
+      onlineLink: input.onlineLink || null,
+      participationMode: input.participationMode || 'in_person',
+      organizerUnitId: input.organizerUnitId || null,
+      organizerName: input.organizerName || 'Strategic Planning & Development Office',
+      requirements: input.requirements || null,
+      instructions: input.instructions || null,
+      registrationRequired: input.registrationRequired ?? true,
+      registrationEnabled: input.registrationEnabled ?? true,
+      maxCapacity: input.maxCapacity ?? null,
+      registeredCount: 0,
+      seatsRemaining: input.maxCapacity ?? null,
+      registrationDeadline: input.registrationDeadline || null,
+      status: input.status || 'published',
+      userRegistered: false,
+      registrationStatus: 'not_registered',
+      reminderEnabled: false,
+    };
+    mockDb.update((draft) => {
+      draft.engagementActivities.unshift(created);
+    });
+    return created;
+  },
+
+  async listStudentAnnouncements(): Promise<Announcement[]> {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<Announcement[]>('/api/v1/student/announcements');
+    }
+    const actor = currentActorInfo();
+    const state = mockDb.getState();
+    const readIds = new Set(state.readAnnouncementIds[actor.id] || []);
+    return state.announcements
+      .filter((a) => (a.audience === 'all' || a.audience === 'students') && a.status === 'PUBLISHED')
+      .map((a) => ({ ...a, isRead: readIds.has(a.id) }));
+  },
+
+  async markStudentAnnouncementRead(announcementId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post(`/api/v1/student/announcements/${announcementId}/read`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    mockDb.update((draft) => {
+      const existing = draft.readAnnouncementIds[actor.id] || [];
+      if (!existing.includes(announcementId)) {
+        draft.readAnnouncementIds[actor.id] = [...existing, announcementId];
+      }
+    });
+    return { read: true };
   },
 };

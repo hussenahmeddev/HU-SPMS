@@ -102,6 +102,7 @@ const ALL_RESOURCES: ResourceType[] = [
   'integrations',
   'surveys',
   'suggestions',
+  'consultations',
   'announcements',
   'notifications',
 ];
@@ -158,6 +159,7 @@ export const DEFAULT_PERMISSION_MATRIX: Record<ActorRole, RolePermissionMatrix> 
     decision_support: ['view', 'create', 'export'],
     surveys: ['view', 'create', 'update', 'export'],
     suggestions: ['view', 'update', 'review'],
+    consultations: ['view', 'create', 'update'],
     announcements: ['view', 'create', 'update'],
     evidence: ['view', 'review'],
     notifications: ['view', 'update'],
@@ -227,6 +229,7 @@ export const DEFAULT_PERMISSION_MATRIX: Record<ActorRole, RolePermissionMatrix> 
     objectives: ['view'],
     surveys: ['view', 'submit'],
     suggestions: ['view', 'create'],
+    consultations: ['view', 'submit'],
     announcements: ['view'],
     notifications: ['view', 'update'],
   },

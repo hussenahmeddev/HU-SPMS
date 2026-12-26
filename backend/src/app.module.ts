@@ -24,6 +24,7 @@ import { DonorController, DonorService } from './modules/donor/donor.module';
 import { KpiReportingController, KpiReportingService } from './modules/kpi-reporting/kpi-reporting.module';
 import { OperationsController, OperationsService } from './modules/operations/operations.module';
 import { PlanningController, PlanningService } from './modules/planning/planning.module';
+import { StudentController, StudentService } from './modules/student/student.module';
 import { UsersOrgController, UsersOrgService } from './modules/users-org/users-org.module';
 
 @Controller()
@@ -76,6 +77,7 @@ export class HealthController {
     OperationsController,
     DonorController,
     AuditController,
+    StudentController,
     DashboardsController,
   ],
   providers: [
@@ -88,6 +90,7 @@ export class HealthController {
     OperationsService,
     DonorService,
     AuditService,
+    StudentService,
     DashboardsService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

@@ -42,6 +42,7 @@ export type ResourceType =
   | 'integrations'
   | 'surveys'
   | 'suggestions'
+  | 'consultations'
   | 'announcements'
   | 'notifications';
 
@@ -189,6 +190,8 @@ export interface StrategicPlan {
   goals?: string[];
   priorities: string[];
   outcomes: string[];
+  publicHighlights?: string | null;
+  publicDocumentUrl?: string | null;
   reviewComment?: string;
   submittedAt?: string;
   publishedAt?: string;
@@ -1052,22 +1055,62 @@ export interface IntegrationSyncLog {
   errorMessage?: string;
 }
 
+export type SurveyQuestionType =
+  | 'rating'
+  | 'text'
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'multiple_select'
+  | 'short_answer'
+  | 'long_answer'
+  | 'likert';
+
 export interface SurveyQuestion {
   id: string;
   prompt: string;
-  type: 'rating' | 'text';
+  type: SurveyQuestionType;
+  options?: string[];
+  isRequired?: boolean;
+  sortOrder?: number;
+  scaleMin?: number;
+  scaleMax?: number;
+  scaleLabels?: string[];
 }
 
 export interface StudentSurvey {
   id: string;
   title: string;
   description: string;
+  purpose?: string;
+  instructions?: string;
+  category?: string;
+  estimatedMinutes?: number;
   reportingPeriod: string;
-  status: 'active' | 'closed';
+  status: 'active' | 'scheduled' | 'closed' | 'draft';
+  startDate?: string | null;
   totalResponses: number;
   deadline: string;
+  isAnonymous?: boolean;
+  allowMultipleSubmissions?: boolean;
+  allowResponseEdit?: boolean;
+  allowSaveProgress?: boolean;
+  showResultsSummary?: boolean;
+  targetAudience?: string;
+  targetOrgUnitId?: string | null;
+  privacyNotice?: string;
   questions: SurveyQuestion[];
   userResponded?: boolean;
+  participationStatus?: 'not_started' | 'in_progress' | 'draft' | 'submitted';
+  participatedAt?: string | null;
+  submissionCount?: number;
+  myResponse?: {
+    id: string;
+    answers: Record<string, unknown>;
+    status: string;
+    isLocked: boolean;
+    submittedAt: string;
+    updatedAt?: string;
+  } | null;
   createdBy?: string;
   createdAt?: string;
 }
@@ -1075,10 +1118,11 @@ export interface StudentSurvey {
 export interface SurveyQuestionResult {
   id: string;
   prompt: string;
-  type: 'rating' | 'text';
+  type: SurveyQuestionType;
   responseCount: number;
   averageRating?: number;
   distribution?: Record<string, number>;
+  optionCounts?: Record<string, number>;
   textResponses?: string[];
 }
 
@@ -1092,16 +1136,131 @@ export interface SurveyResultsPayload {
   generatedAt: string;
 }
 
+export type StudentSuggestionStatus =
+  | 'submitted'
+  | 'received'
+  | 'under_review'
+  | 'forwarded_to_responsible_office'
+  | 'response_pending'
+  | 'responded'
+  | 'accepted_for_consideration'
+  | 'in_progress'
+  | 'implemented'
+  | 'declined'
+  | 'closed';
+
+export type StudentSuggestionCategory =
+  | 'Academic Development'
+  | 'Student Services'
+  | 'Infrastructure'
+  | 'Technology and Digital Services'
+  | 'Research and Innovation'
+  | 'Campus Environment'
+  | 'Community Engagement'
+  | 'Institutional Development'
+  | 'Other'
+  | 'Academic Quality'
+  | 'Campus Infrastructure'
+  | 'Digital Services'
+  | 'Research & Labs'
+  | 'Student Welfare';
+
 export interface StudentSuggestion {
   id: string;
+  referenceNumber?: string;
   title: string;
-  category: 'Academic Quality' | 'Campus Infrastructure' | 'Digital Services' | 'Research & Labs' | 'Student Welfare';
+  category: StudentSuggestionCategory;
   description: string;
+  relevantArea?: string | null;
+  assignedUnitId?: string | null;
+  assignedUnitName?: string | null;
+  studentId?: string | null;
+  isAnonymous?: boolean;
+  privacyPreference?: 'IDENTIFIED' | 'ANONYMOUS';
   submittedBy: string;
   submittedAt: string;
-  status: 'submitted' | 'under_review' | 'responded' | 'implemented';
-  officialResponse?: string;
-  respondedBy?: string;
+  status: StudentSuggestionStatus;
+  officialResponse?: string | null;
+  decisionOutcome?: string | null;
+  responseExplanation?: string | null;
+  respondingOffice?: string | null;
+  respondedBy?: string | null;
+  respondedAt?: string | null;
+  closedAt?: string | null;
+  hasAttachment?: boolean;
+  attachmentName?: string | null;
+  history?: Array<{
+    status: string;
+    timestamp: string;
+    actor: string;
+    office?: string | null;
+    note?: string;
+  }>;
+}
+
+export interface EngagementActivity {
+  id: string;
+  code: string;
+  activityType: 'consultation' | 'community_activity' | 'event';
+  title: string;
+  description: string;
+  purpose?: string;
+  eventDate: string;
+  startTime: string;
+  endTime?: string | null;
+  venue?: string | null;
+  onlineLink?: string | null;
+  participationMode: 'in_person' | 'online' | 'hybrid';
+  organizerUnitId?: string | null;
+  organizerName: string;
+  requirements?: string | null;
+  instructions?: string | null;
+  registrationRequired: boolean;
+  registrationEnabled: boolean;
+  maxCapacity?: number | null;
+  registeredCount: number;
+  seatsRemaining?: number | null;
+  registrationDeadline?: string | null;
+  targetAudience?: string;
+  targetOrgUnitId?: string | null;
+  status: 'draft' | 'published' | 'upcoming' | 'ongoing' | 'completed' | 'cancelled' | 'rescheduled';
+  outcomeSummary?: string | null;
+  changeNote?: string | null;
+  userRegistered?: boolean;
+  registrationStatus?: 'not_registered' | 'registered' | 'cancelled' | 'attended';
+  reminderEnabled?: boolean;
+  registeredAt?: string | null;
+}
+
+export interface StudentProfilePayload {
+  id: string;
+  fullName: string;
+  email: string;
+  studentId: string;
+  phone: string;
+  title: string;
+  profileImage: string;
+  status: string;
+  lastLoginAt?: string | null;
+  createdAt?: string;
+  orgUnitId?: string | null;
+  orgUnitName: string;
+  collegeName?: string | null;
+  departmentName?: string | null;
+  academicYear: string;
+  academicProfile: {
+    program: string | null;
+    degreeLevel: string | null;
+    studyMode: string | null;
+    yearOfStudy: number | null;
+    semester: string | null;
+    admissionYear: string | null;
+    academicStanding: string | null;
+    advisorName: string | null;
+    campus: string | null;
+    bio: string;
+    emergencyContact: string;
+  };
 }
 
 export interface Announcement {
@@ -1110,17 +1269,22 @@ export interface Announcement {
   audience: 'all' | 'students' | 'staff' | 'executives';
   category: string;
   content: string;
+  attachmentUrl?: string | null;
+  externalLink?: string | null;
   publishedBy: string;
   publishedAt: string;
   isPinned: boolean;
   status: 'DRAFT' | 'SCHEDULED' | 'PUBLISHED' | 'ARCHIVED';
   scheduledAt?: string | null;
   createdAt?: string;
+  isRead?: boolean;
 }
 
 export interface AppNotification {
   id: string;
   targetRoles: ActorRole[];
+  recipientUserId?: string | null;
+  category?: string | null;
   title: string;
   message: string;
   type: 'info' | 'warning' | 'success' | 'action_required';

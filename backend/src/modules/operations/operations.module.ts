@@ -170,6 +170,11 @@ export class AnnouncementActionDto {
 export class SurveyQuestionDto {
   @IsString() prompt: string;
   @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) options?: string[];
+  @IsOptional() @IsBoolean() isRequired?: boolean;
+  @IsOptional() @IsInt() scaleMin?: number;
+  @IsOptional() @IsInt() scaleMax?: number;
+  @IsOptional() @IsArray() @IsString({ each: true }) scaleLabels?: string[];
 }
 
 export class CreateSurveyDto {
@@ -178,6 +183,19 @@ export class CreateSurveyDto {
   @IsString() reportingPeriod: string;
   @IsString() deadline: string;
   @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsString() purpose?: string;
+  @IsOptional() @IsString() instructions?: string;
+  @IsOptional() @IsString() category?: string;
+  @IsOptional() @IsInt() estimatedMinutes?: number;
+  @IsOptional() @IsString() startDate?: string;
+  @IsOptional() @IsBoolean() isAnonymous?: boolean;
+  @IsOptional() @IsBoolean() allowMultipleSubmissions?: boolean;
+  @IsOptional() @IsBoolean() allowResponseEdit?: boolean;
+  @IsOptional() @IsBoolean() allowSaveProgress?: boolean;
+  @IsOptional() @IsBoolean() showResultsSummary?: boolean;
+  @IsOptional() @IsString() targetAudience?: string;
+  @IsOptional() @IsString() targetOrgUnitId?: string;
+  @IsOptional() @IsString() privacyNotice?: string;
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => SurveyQuestionDto)
@@ -745,7 +763,14 @@ export class OperationsService {
   }
 
   // Audit & Corrective Actions
-  listFindings() {
+  private assertNotStudentOnly(actor: AuthenticatedUser | undefined, resourceLabel: string) {
+    if (actor && actor.roles.includes(CoreActorRole.STUDENT) && actor.roles.length === 1) {
+      throw new ForbiddenException(`Students are not authorized to access ${resourceLabel}.`);
+    }
+  }
+
+  listFindings(actor?: AuthenticatedUser) {
+    this.assertNotStudentOnly(actor, 'internal audit findings');
     return this.findingRepo.find({ order: { createdAt: 'DESC' } });
   }
 
@@ -769,7 +794,8 @@ export class OperationsService {
     return finding;
   }
 
-  listCorrectiveActions() {
+  listCorrectiveActions(actor?: AuthenticatedUser) {
+    this.assertNotStudentOnly(actor, 'audit corrective actions');
     return this.caRepo.find({ order: { createdAt: 'DESC' } });
   }
 
@@ -1021,11 +1047,13 @@ export class OperationsService {
   }
 
   // Integrations
-  listIntegrations() {
+  listIntegrations(actor?: AuthenticatedUser) {
+    this.assertNotStudentOnly(actor, 'system integrations');
     return this.intRepo.find();
   }
 
-  listIntegrationLogs() {
+  listIntegrationLogs(actor?: AuthenticatedUser) {
+    this.assertNotStudentOnly(actor, 'integration logs');
     return this.intLogRepo.find({ order: { createdAt: 'DESC' } });
   }
 
@@ -1068,7 +1096,8 @@ export class OperationsService {
   }
 
   // Decision Support
-  listDecisions() {
+  listDecisions(actor?: AuthenticatedUser) {
+    this.assertNotStudentOnly(actor, 'executive decision records');
     return this.decRepo.find({ order: { createdAt: 'DESC' } });
   }
 
@@ -1177,8 +1206,12 @@ export class OperationsService {
   }
 
   // Student Engagement & Notifications
-  listSurveys() {
-    return this.surveyRepo.find();
+  async listSurveys(actor?: AuthenticatedUser) {
+    const all = await this.surveyRepo.find({ order: { createdAt: 'DESC' } });
+    if (actor && actor.roles.includes(CoreActorRole.STUDENT) && actor.roles.length === 1) {
+      return all.filter((s) => (s.status || '').toUpperCase() !== 'DRAFT');
+    }
+    return all;
   }
 
   async createSurvey(dto: CreateSurveyDto, actor: AuthenticatedUser) {
@@ -1193,14 +1226,34 @@ export class OperationsService {
       throw new BadRequestException('Deadline must be a valid date (YYYY-MM-DD).');
     }
     const status = (dto.status || 'ACTIVE').toUpperCase();
-    if (!['ACTIVE', 'CLOSED'].includes(status)) {
-      throw new BadRequestException('Survey status must be ACTIVE or CLOSED.');
+    if (!['ACTIVE', 'CLOSED', 'SCHEDULED', 'DRAFT'].includes(status)) {
+      throw new BadRequestException('Survey status must be ACTIVE, SCHEDULED, DRAFT, or CLOSED.');
     }
+    const validTypes = [
+      'RATING',
+      'TEXT',
+      'SINGLE_CHOICE',
+      'MULTIPLE_CHOICE',
+      'MULTIPLE_SELECT',
+      'SHORT_ANSWER',
+      'LONG_ANSWER',
+      'LIKERT',
+    ];
     const questions = (dto.questions || [])
-      .map((question) => ({
-        prompt: (question.prompt || '').trim(),
-        type: (question.type || 'rating').toLowerCase() === 'text' ? 'TEXT' : 'RATING',
-      }))
+      .map((question, idx) => {
+        const rawType = (question.type || 'rating').trim().toUpperCase();
+        const mappedType = rawType === 'TEXT' ? 'TEXT' : validTypes.includes(rawType) ? rawType : 'RATING';
+        return {
+          prompt: (question.prompt || '').trim(),
+          type: mappedType,
+          options: Array.isArray(question.options) ? question.options.map((o) => o.trim()).filter(Boolean) : null,
+          isRequired: question.isRequired !== false,
+          sortOrder: idx + 1,
+          scaleMin: question.scaleMin ?? (mappedType === 'RATING' || mappedType === 'LIKERT' ? 1 : null),
+          scaleMax: question.scaleMax ?? (mappedType === 'RATING' || mappedType === 'LIKERT' ? 5 : null),
+          scaleLabels: Array.isArray(question.scaleLabels) ? question.scaleLabels : null,
+        };
+      })
       .filter((question) => question.prompt.length > 0);
     if (questions.length === 0) throw new BadRequestException('At least one survey question is required.');
     if (questions.some((question) => question.prompt.length < 5)) {
@@ -1212,14 +1265,28 @@ export class OperationsService {
     if (duplicate) {
       throw new BadRequestException('A survey with this title already exists for the selected reporting period.');
     }
+    const isAnonymous = dto.isAnonymous !== undefined ? Boolean(dto.isAnonymous) : true;
     const survey = await this.surveyRepo.save(
       this.surveyRepo.create({
         id: uuid(),
         title,
         description,
+        purpose: dto.purpose?.trim() || null,
+        instructions: dto.instructions?.trim() || null,
+        category: dto.category?.trim() || 'Institutional Feedback',
+        estimatedMinutes: dto.estimatedMinutes ?? null,
         reportingPeriodLabel: reportingPeriod,
         status,
+        startDate: dto.startDate || null,
         deadline,
+        isAnonymous,
+        allowMultipleSubmissions: Boolean(dto.allowMultipleSubmissions),
+        allowResponseEdit: isAnonymous ? false : Boolean(dto.allowResponseEdit),
+        allowSaveProgress: isAnonymous ? false : dto.allowSaveProgress !== false,
+        showResultsSummary: Boolean(dto.showResultsSummary),
+        targetAudience: (dto.targetAudience || 'ALL_STUDENTS').toUpperCase(),
+        targetOrgUnitId: dto.targetOrgUnitId || null,
+        privacyNotice: dto.privacyNotice?.trim() || null,
         createdById: actor.userId,
       })
     );
@@ -1233,6 +1300,12 @@ export class OperationsService {
             surveyId: survey.id,
             prompt: question.prompt,
             questionType: question.type,
+            optionsJson: question.options,
+            isRequired: question.isRequired,
+            sortOrder: question.sortOrder,
+            scaleMin: question.scaleMin,
+            scaleMax: question.scaleMax,
+            scaleLabelsJson: question.scaleLabels,
           })
         )
       );
@@ -1245,6 +1318,20 @@ export class OperationsService {
       resourceId: survey.id,
       summary: `Survey "${title}" created with ${savedQuestions.length} question(s) for ${reportingPeriod}.`,
     });
+    if (status === 'ACTIVE' && typeof this.notifRepo?.create === 'function' && typeof this.notifRepo?.save === 'function') {
+      await this.notifRepo.save(
+        this.notifRepo.create({
+          id: uuid(),
+          targetRole: CoreActorRole.STUDENT,
+          category: 'SURVEY',
+          title: `New Survey Open: ${title}`.slice(0, 180),
+          message: `Participate before ${deadline}${isAnonymous ? ' (Anonymous)' : ''}.`,
+          type: 'INFO',
+          linkPath: '/student/surveys/active',
+          isRead: false,
+        })
+      );
+    }
     return { ...survey, questions: savedQuestions };
   }
 
@@ -1271,31 +1358,57 @@ export class OperationsService {
     return saved;
   }
 
-  async getSurveyResults(id: string) {
+  async getSurveyResults(id: string, actor?: AuthenticatedUser) {
     const survey = await this.surveyRepo.findOne({ where: { id } });
     if (!survey) throw new NotFoundException('Survey not found');
+    const isStudentOnly = Boolean(actor && actor.roles.includes(CoreActorRole.STUDENT) && actor.roles.length === 1);
+    if (isStudentOnly && !survey.showResultsSummary) {
+      throw new ForbiddenException('Aggregate survey results are restricted to authorized planning staff.');
+    }
     const questionRepo = this.dataSource.getRepository(SurveyQuestionEntity);
     const [questions, responses] = await Promise.all([
       questionRepo.find({ where: { surveyId: id } }),
       this.surveyRespRepo.find({ where: { surveyId: id } }),
     ]);
     const aggregated = questions.map((question) => {
+      const qType = (question.questionType || '').toUpperCase();
       const values = responses
         .map((response) => {
           const answers = (response.answersJson || {}) as Record<string, unknown>;
           return answers[question.id] ?? answers[question.prompt];
         })
         .filter((value) => value !== undefined && value !== null && value !== '');
-      if ((question.questionType || '').toUpperCase() === 'TEXT') {
+      if (['TEXT', 'SHORT_ANSWER', 'LONG_ANSWER'].includes(qType)) {
+        const suppress = isStudentOnly || (survey.isAnonymous && responses.length < 3);
         return {
           id: question.id,
           prompt: question.prompt,
           type: 'text' as const,
           responseCount: values.length,
-          textResponses: values
-            .map((value) => String(value).trim())
-            .filter((value) => value.length > 0)
-            .slice(0, 20),
+          textResponses: suppress
+            ? []
+            : values
+                .map((value) => String(value).trim())
+                .filter((value) => value.length > 0)
+                .slice(0, 20),
+        };
+      }
+      if (['SINGLE_CHOICE', 'MULTIPLE_CHOICE', 'MULTIPLE_SELECT'].includes(qType)) {
+        const optionCounts: Record<string, number> = {};
+        for (const opt of question.optionsJson || []) optionCounts[opt] = 0;
+        values.forEach((value) => {
+          const items = Array.isArray(value) ? value : [value];
+          items.forEach((item) => {
+            const key = String(item);
+            optionCounts[key] = (optionCounts[key] || 0) + 1;
+          });
+        });
+        return {
+          id: question.id,
+          prompt: question.prompt,
+          type: qType.toLowerCase(),
+          responseCount: values.length,
+          optionCounts,
         };
       }
       const distribution: Record<string, number> = { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
@@ -1338,18 +1451,25 @@ export class OperationsService {
       where: { surveyId, studentId: actor.userId },
     });
     if (existing) throw new BadRequestException('You have already submitted a response for this survey.');
+    const isAnon = survey ? survey.isAnonymous !== false : false;
     return this.surveyRespRepo.save(
       this.surveyRespRepo.create({
         id: uuid(),
         surveyId,
-        studentId: actor.userId,
+        studentId: isAnon ? null : actor.userId,
         answersJson: answers,
+        status: 'SUBMITTED',
+        isLocked: isAnon,
       })
     );
   }
 
-  listSuggestions() {
-    return this.sugRepo.find({ order: { submittedAt: 'DESC' } });
+  async listSuggestions(actor?: AuthenticatedUser) {
+    const rows = await this.sugRepo.find({ order: { submittedAt: 'DESC' } });
+    if (actor && actor.roles.includes(CoreActorRole.STUDENT) && actor.roles.length === 1) {
+      return rows.filter((r) => r.studentId === actor.userId);
+    }
+    return rows.map((r) => (r.isAnonymous ? { ...r, studentId: null } : r));
   }
 
   createSuggestion(body: { title: string; category: string; description: string }, actor: AuthenticatedUser) {
@@ -1650,21 +1770,33 @@ export class OperationsService {
     return saved;
   }
 
-  listNotifications(actor: AuthenticatedUser) {
-    return this.notifRepo.find({
+  async listNotifications(actor: AuthenticatedUser) {
+    const rows = await this.notifRepo.find({
       where: actor.roles.map((r) => ({ targetRole: r })),
       order: { createdAt: 'DESC' },
     });
+    return rows.filter((n) => !n.recipientUserId || n.recipientUserId === actor.userId);
   }
 
-  async markNotificationRead(id: string) {
+  async markNotificationRead(id: string, actor?: AuthenticatedUser) {
+    if (actor) {
+      const notif = await this.notifRepo.findOne({ where: { id } });
+      if (!notif) throw new NotFoundException('Notification not found');
+      const roleMatch = actor.roles.includes(notif.targetRole);
+      const userMatch = !notif.recipientUserId || notif.recipientUserId === actor.userId;
+      if (!roleMatch || !userMatch) {
+        throw new ForbiddenException('You cannot modify another user’s notification.');
+      }
+    }
     await this.notifRepo.update({ id }, { isRead: true });
     return { updated: true };
   }
 
   async markAllNotificationsRead(actor: AuthenticatedUser) {
-    for (const role of actor.roles) {
-      await this.notifRepo.update({ targetRole: role, isRead: false }, { isRead: true });
+    const rows = await this.listNotifications(actor);
+    const unreadIds = rows.filter((n) => !n.isRead).map((n) => n.id);
+    for (const id of unreadIds) {
+      await this.notifRepo.update({ id }, { isRead: true });
     }
     return { updated: true };
   }
@@ -1812,8 +1944,8 @@ export class OperationsController {
   }
 
   @Get('audit-findings')
-  listFindings() {
-    return this.service.listFindings();
+  listFindings(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listFindings(user);
   }
 
   @Post('audit-findings')
@@ -1823,8 +1955,8 @@ export class OperationsController {
   }
 
   @Get('corrective-actions')
-  listCorrectiveActions() {
-    return this.service.listCorrectiveActions();
+  listCorrectiveActions(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listCorrectiveActions(user);
   }
 
   @Post('corrective-actions')
@@ -1880,13 +2012,13 @@ export class OperationsController {
   }
 
   @Get('integrations')
-  listIntegrations() {
-    return this.service.listIntegrations();
+  listIntegrations(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listIntegrations(user);
   }
 
   @Get('integrations/logs')
-  listIntegrationLogs() {
-    return this.service.listIntegrationLogs();
+  listIntegrationLogs(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listIntegrationLogs(user);
   }
 
   @Patch('integrations/:id')
@@ -1902,8 +2034,8 @@ export class OperationsController {
   }
 
   @Get('decision-support/overview')
-  listDecisions() {
-    return this.service.listDecisions();
+  listDecisions(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listDecisions(user);
   }
 
   @Post('decision-support/decisions')
@@ -1936,8 +2068,8 @@ export class OperationsController {
   }
 
   @Get('surveys')
-  listSurveys() {
-    return this.service.listSurveys();
+  listSurveys(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listSurveys(user);
   }
 
   @Post('surveys')
@@ -1951,8 +2083,8 @@ export class OperationsController {
 
   @Get('surveys/:id/results')
   @RequirePermissions({ resource: 'surveys', action: 'view' })
-  getSurveyResults(@Param('id') id: string) {
-    return this.service.getSurveyResults(id);
+  getSurveyResults(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.getSurveyResults(id, user);
   }
 
   @Patch('surveys/:id/status')
@@ -1976,8 +2108,8 @@ export class OperationsController {
   }
 
   @Get('suggestions')
-  listSuggestions() {
-    return this.service.listSuggestions();
+  listSuggestions(@CurrentUser() user: AuthenticatedUser) {
+    return this.service.listSuggestions(user);
   }
 
   @Post('suggestions')
@@ -2061,8 +2193,8 @@ export class OperationsController {
   }
 
   @Patch('notifications/:id/read')
-  markNotificationRead(@Param('id') id: string) {
-    return this.service.markNotificationRead(id);
+  markNotificationRead(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.markNotificationRead(id, user);
   }
 
   @Post('notifications/read-all')

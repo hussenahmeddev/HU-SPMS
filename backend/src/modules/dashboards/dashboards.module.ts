@@ -73,6 +73,7 @@ import {
   SurveyQuestionEntity,
   SurveyResponseEntity,
 } from '../../database/entities/donor-audit-engagement.entities';
+import { SurveyParticipationEntity } from '../../database/entities/student-engagement.entities';
 import { AuditService } from '../audit/audit.module';
 
 @Injectable()
@@ -128,6 +129,7 @@ export class DashboardsService {
     @Optional() @InjectRepository(AuditReportVersionEntity) private readonly auditReportVerRepo?: Repository<AuditReportVersionEntity>,
     @Optional() @InjectRepository(ReportReviewEntity) private readonly reportReviewRepo?: Repository<ReportReviewEntity>,
     @Optional() @InjectRepository(StrategicPlanVersionEntity) private readonly planVerRepo?: Repository<StrategicPlanVersionEntity>,
+    @Optional() @InjectRepository(SurveyParticipationEntity) private readonly surveyPartRepo?: Repository<SurveyParticipationEntity>,
     @Optional() private readonly auditService?: AuditService
   ) {}
 
@@ -800,7 +802,7 @@ export class DashboardsService {
   }
 
   async getBootstrapSnapshot(user: AuthenticatedUser) {
-    const isStudent = user.roles.includes(CoreActorRole.STUDENT);
+    const isStudent = user.roles.includes(CoreActorRole.STUDENT) && user.roles.length === 1;
     const isDonorCoord = user.roles.includes(CoreActorRole.DONOR_PROJECT_COORDINATOR);
     const skipNonDonor = isStudent || isDonorCoord;
 
@@ -810,12 +812,18 @@ export class DashboardsService {
         this.orgRepo.find({ order: { type: 'ASC', name: 'ASC' } }),
         this.rpRepo.find({ order: { startDate: 'DESC' } }),
         isStudent
-          ? this.planRepo.find({ where: { status: StrategicPlanStatus.PUBLISHED }, order: { startYear: 'DESC' } })
+          ? this.planRepo.find({
+              where: [
+                { status: StrategicPlanStatus.PUBLISHED },
+                { status: StrategicPlanStatus.ARCHIVED },
+              ],
+              order: { startYear: 'DESC' },
+            })
           : this.planRepo.find({ order: { createdAt: 'DESC' } }),
         this.pillarRepo.find(),
         this.objRepo.find(),
         this.kpiRepo.find({ order: { code: 'ASC' } }),
-        this.userRepo.find(),
+        isStudent ? this.userRepo.find({ where: { id: user.userId } }) : this.userRepo.find(),
         this.userRoleRepo.find({ relations: ['role'] }),
       ]);
 
@@ -928,6 +936,9 @@ export class DashboardsService {
 
     const roleByUserId = new Map(userRoles.map((ur) => [ur.userId, ur.role?.name || 'STUDENT']));
     const orgUnitNameById = new Map(orgUnits.map((u) => [u.id, u.name]));
+    const filteredNotifications = notifications.filter(
+      (n) => !n.recipientUserId || n.recipientUserId === user.userId
+    );
     const serializeUser = (u: (typeof users)[number]) => ({
       id: u.id,
       fullName: u.fullName,
@@ -943,6 +954,81 @@ export class DashboardsService {
       lastLoginAt: u.lastLoginAt,
       createdAt: u.createdAt,
     });
+
+    if (isStudent) {
+      const visiblePlans = strategicPlans
+        .filter(
+          (p) =>
+            p.status === StrategicPlanStatus.PUBLISHED ||
+            (p.status === StrategicPlanStatus.ARCHIVED && (Boolean(p.publishedAt) || Boolean(p.approvedById)))
+        )
+        .map(({ reviewComment: _rc, ...safe }) => safe);
+      const visiblePlanIds = new Set(visiblePlans.map((p) => p.id));
+      const visiblePillars = pillars.filter((pil) => visiblePlanIds.has(pil.strategicPlanId));
+      const visibleObjectives = objectives
+        .filter((obj) => visiblePlanIds.has(obj.strategicPlanId) && obj.isPublicVisible !== false)
+        .map(({ managementComment: _mc, progressUpdatedById: _pb, ...safe }) => safe);
+      const visibleObjectiveIds = new Set(visibleObjectives.map((o) => o.id));
+      const visibleKpis = kpis.filter(
+        (k) => k.isActive && k.isPublicVisible !== false && visibleObjectiveIds.has(k.objectiveId)
+      );
+      const myParticipations = this.surveyPartRepo
+        ? await this.surveyPartRepo.find({ where: { studentId: user.userId } })
+        : [];
+      const respondedIds = new Set([
+        ...surveyResponses.filter((r) => r.studentId === user.userId).map((r) => r.surveyId),
+        ...myParticipations.filter((p) => p.status === 'SUBMITTED').map((p) => p.surveyId),
+      ]);
+      const mySuggestions = suggestions.filter((s) => s.studentId === user.userId);
+      const visibleSurveys = surveys.filter((s) => (s.status || '').toUpperCase() !== 'DRAFT');
+      const staffUserIds = new Set<string>();
+      for (const s of mySuggestions) if (s.respondedById) staffUserIds.add(s.respondedById);
+      const visibleAnnouncements = filterAnnouncementsForUser(announcements, user);
+      for (const a of visibleAnnouncements) if (a.publishedById) staffUserIds.add(a.publishedById);
+      const staffUsers = staffUserIds.size
+        ? await this.userRepo.find({ where: { id: In(Array.from(staffUserIds)) } })
+        : [];
+      const safeNames: Record<string, string> = Object.fromEntries([
+        ...users.map((u) => [u.id, u.fullName]),
+        ...staffUsers.map((u) => [u.id, u.fullName]),
+      ]);
+
+      return {
+        users: users.map(serializeUser),
+        orgUnits,
+        academicYears,
+        strategicPeriods,
+        reportingCycles,
+        strategicPlans: visiblePlans,
+        pillars: visiblePillars,
+        objectives: visibleObjectives,
+        actionPlans: [],
+        activities: [],
+        kpis: visibleKpis,
+        kpiMeasurements: [],
+        reports: [],
+        evidence: [],
+        donors: [],
+        donorProjects: [],
+        donorExpenditures: [],
+        auditFindings: [],
+        correctiveActions: [],
+        decisions: [],
+        integrations: [],
+        integrationLogs: [],
+        surveys: visibleSurveys,
+        surveyQuestions,
+        mySurveyResponseIds: Array.from(respondedIds),
+        surveyResponseCounts: surveyResponses.reduce<Record<string, number>>((acc, response) => {
+          acc[response.surveyId] = (acc[response.surveyId] || 0) + 1;
+          return acc;
+        }, {}),
+        suggestions: mySuggestions,
+        announcements: visibleAnnouncements,
+        notifications: filteredNotifications,
+        userNamesById: safeNames,
+      };
+    }
 
     if (isAuditor && this.auditService) {
       const audScope = await this.auditService.getAuthorizedAuditScope(user);
@@ -1117,9 +1203,9 @@ export class DashboardsService {
           acc[response.surveyId] = (acc[response.surveyId] || 0) + 1;
           return acc;
         }, {}),
-        suggestions,
+        suggestions: suggestions.map((s) => (s.isAnonymous ? { ...s, studentId: null } : s)),
         announcements: filterAnnouncementsForUser(announcements, user),
-        notifications,
+        notifications: filteredNotifications,
         userNamesById: Object.fromEntries(scopedUsers.map((u) => [u.id, u.fullName])),
       };
     }
@@ -1172,9 +1258,9 @@ export class DashboardsService {
         acc[response.surveyId] = (acc[response.surveyId] || 0) + 1;
         return acc;
       }, {}),
-      suggestions,
+      suggestions: suggestions.map((s) => (s.isAnonymous ? { ...s, studentId: null } : s)),
       announcements: filterAnnouncementsForUser(announcements, user),
-      notifications,
+      notifications: filteredNotifications,
       userNamesById: Object.fromEntries(users.map((u) => [u.id, u.fullName])),
     };
   }

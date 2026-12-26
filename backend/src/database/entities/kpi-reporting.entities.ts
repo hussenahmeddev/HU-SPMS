@@ -90,6 +90,9 @@ export class KpiEntity {
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
+  @Column({ name: 'is_public_visible', type: 'boolean', default: true })
+  isPublicVisible: boolean;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

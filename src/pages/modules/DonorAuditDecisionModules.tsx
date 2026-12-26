@@ -47,6 +47,7 @@ import {
   DonorOrganization,
   DonorProject,
   Announcement,
+  EngagementActivity,
   IntegrationSyncLog,
   IntegrationSystem,
   LoginHistoryEntry,
@@ -2506,6 +2507,61 @@ export const StudentEngagementWorkspace: React.FC<{
   const [resultsError, setResultsError] = useState('');
   const [suggestionStatusFilter, setSuggestionStatusFilter] = useState<'all' | StudentSuggestion['status']>('all');
   const [suggestionBusyId, setSuggestionBusyId] = useState<string | null>(null);
+  const [workflowTarget, setWorkflowTarget] = useState<StudentSuggestion | null>(null);
+  const [workflowStatus, setWorkflowStatus] = useState<StudentSuggestion['status']>('under_review');
+  const [workflowOrgId, setWorkflowOrgId] = useState('');
+  const [workflowNote, setWorkflowNote] = useState('');
+  const [workflowOutcome, setWorkflowOutcome] = useState('');
+  const [workflowSaving, setWorkflowSaving] = useState(false);
+
+  const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [activitySaving, setActivitySaving] = useState(false);
+  const [activityTypeFilter, setActivityTypeFilter] = useState<'all' | EngagementActivity['activityType']>('all');
+  const [activityForm, setActivityForm] = useState<{
+    title: string;
+    activityType: EngagementActivity['activityType'];
+    description: string;
+    purpose: string;
+    organizerName: string;
+    organizerUnitId: string;
+    eventDate: string;
+    startTime: string;
+    endTime: string;
+    venue: string;
+    onlineLink: string;
+    instructions: string;
+    requirements: string;
+    registrationRequired: boolean;
+    maxCapacity: string;
+    status: EngagementActivity['status'];
+  }>({
+    title: '',
+    activityType: 'consultation',
+    description: '',
+    purpose: '',
+    organizerName: '',
+    organizerUnitId: '',
+    eventDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+    startTime: '14:00',
+    endTime: '16:00',
+    venue: '',
+    onlineLink: '',
+    instructions: '',
+    requirements: '',
+    registrationRequired: true,
+    maxCapacity: '200',
+    status: 'published',
+  });
+
+  const {
+    data: managedActivities = [],
+    isLoading: managedActivitiesLoading,
+    refetch: refetchManagedActivities,
+  } = useQuery({
+    queryKey: ['managed-engagement-activities', mode],
+    queryFn: () => spmsService.listManagedEngagement(),
+    enabled: mode === 'consultations',
+  });
 
   if (error) return <ErrorState message="Unable to load student engagement records." onRetry={() => refetch()} />;
   if (isLoading || !store) return <DashboardSkeleton />;
@@ -3090,7 +3146,329 @@ export const StudentEngagementWorkspace: React.FC<{
     );
   }
 
-  if (mode === 'announcements' || mode === 'consultations') {
+  if (mode === 'consultations') {
+    const canManageConsultations = canCreate('consultations') || canCreate('announcements');
+    const filteredActivities =
+      activityTypeFilter === 'all'
+        ? managedActivities
+        : managedActivities.filter((a) => a.activityType === activityTypeFilter);
+
+    const submitActivity = async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (activitySaving) return;
+      if (!activityForm.title.trim() || !activityForm.description.trim() || !activityForm.eventDate) {
+        notify({
+          type: 'error',
+          title: 'Missing Required Fields',
+          message: 'Title, description, and event date are required.',
+        });
+        return;
+      }
+      setActivitySaving(true);
+      try {
+        await spmsService.createEngagementActivity({
+          title: activityForm.title.trim(),
+          activityType: activityForm.activityType,
+          description: activityForm.description.trim(),
+          purpose: activityForm.purpose.trim() || undefined,
+          organizerName: activityForm.organizerName.trim() || user?.fullName || 'Strategic Planning & Development Office',
+          organizerUnitId: activityForm.organizerUnitId || user?.orgUnitId || undefined,
+          eventDate: activityForm.eventDate,
+          startTime: activityForm.startTime || '14:00',
+          endTime: activityForm.endTime || undefined,
+          venue: activityForm.venue.trim() || undefined,
+          onlineLink: activityForm.onlineLink.trim() || undefined,
+          instructions: activityForm.instructions.trim() || undefined,
+          requirements: activityForm.requirements.trim() || undefined,
+          registrationRequired: activityForm.registrationRequired,
+          maxCapacity: activityForm.maxCapacity ? Number(activityForm.maxCapacity) : null,
+          status: activityForm.status,
+        });
+        await refetchManagedActivities();
+        await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+        notify({
+          type: 'success',
+          title: 'Engagement Activity Saved',
+          message: `${activityForm.title.trim()} is now recorded in the institutional engagement schedule.`,
+        });
+        setActivityModalOpen(false);
+      } catch (err) {
+        notify({
+          type: 'error',
+          title: 'Unable to Save Activity',
+          message: err instanceof Error ? err.message : 'Please try again.',
+        });
+      } finally {
+        setActivitySaving(false);
+      }
+    };
+
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#12324D]">University Consultations & Community Activities</h2>
+            <p className="text-xs text-[#64748B]">
+              Coordinate student town-halls, community engagement initiatives and university events across offices.
+            </p>
+          </div>
+          {canManageConsultations && (
+            <button
+              type="button"
+              onClick={() => {
+                setActivityForm((prev) => ({
+                  ...prev,
+                  organizerName: prev.organizerName || user?.fullName || 'SPDO',
+                  organizerUnitId: prev.organizerUnitId || user?.orgUnitId || store.orgUnits[0]?.id || '',
+                }));
+                setActivityModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07518C]"
+            >
+              <Plus className="h-4 w-4" /> New Consultation / Event
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { key: 'all', label: `All (${managedActivities.length})` },
+              { key: 'consultation', label: 'Consultations' },
+              { key: 'community_activity', label: 'Community Activities' },
+              { key: 'event', label: 'Upcoming Events' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActivityTypeFilter(tab.key)}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
+                activityTypeFilter === tab.key
+                  ? 'bg-[#1166A5] text-white'
+                  : 'bg-white text-[#64748B] hover:bg-slate-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {managedActivitiesLoading ? (
+          <DashboardSkeleton />
+        ) : filteredActivities.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-card">
+            <CalendarDays className="mx-auto h-8 w-8 text-slate-300" />
+            <p className="mt-2 text-sm font-semibold text-[#12324D]">No consultation or community activities yet</p>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Create a published consultation, community activity, or event to make it visible to students.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {filteredActivities.map((act) => (
+              <div key={act.id} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-[#1166A5]">
+                    {act.activityType.replace(/_/g, ' ').toUpperCase()}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <StatusBadge status={act.status} />
+                    {act.status === 'draft' && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-[#64748B]">
+                        Hidden from Students
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <h3 className="mt-2.5 text-sm font-bold text-[#12324D]">{act.title}</h3>
+                <p className="mt-1 text-xs text-[#64748B]">{act.description}</p>
+                <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-3 text-[11px] text-[#64748B]">
+                  <div>
+                    <strong className="text-[#12324D]">Date:</strong> {act.eventDate} {act.startTime ? `· ${act.startTime}` : ''}
+                  </div>
+                  <div>
+                    <strong className="text-[#12324D]">Venue:</strong> {act.venue || 'Online / TBA'}
+                  </div>
+                  <div>
+                    <strong className="text-[#12324D]">Organizer:</strong> {act.organizerName || 'HU'}
+                  </div>
+                  <div>
+                    <strong className="text-[#12324D]">Registrations:</strong>{' '}
+                    {act.registeredCount ?? 0}
+                    {act.maxCapacity ? ` / ${act.maxCapacity}` : ''}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <Modal
+          open={activityModalOpen}
+          onClose={() => !activitySaving && setActivityModalOpen(false)}
+          title="Schedule Consultation, Activity, or Event"
+          size="lg"
+        >
+          <form onSubmit={submitActivity} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold">Title *</label>
+                <input
+                  required
+                  value={activityForm.title}
+                  onChange={(e) => setActivityForm((p) => ({ ...p, title: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  placeholder="e.g. Student Town-Hall on Strategic Plan 2025–2030"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Activity Type *</label>
+                <select
+                  value={activityForm.activityType}
+                  onChange={(e) =>
+                    setActivityForm((p) => ({
+                      ...p,
+                      activityType: e.target.value as EngagementActivity['activityType'],
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="consultation">University Consultation</option>
+                  <option value="community_activity">Community Activity</option>
+                  <option value="event">Upcoming Event</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Publication Status</label>
+                <select
+                  value={activityForm.status}
+                  onChange={(e) =>
+                    setActivityForm((p) => ({
+                      ...p,
+                      status: e.target.value as EngagementActivity['status'],
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="published">Published (Visible to Students)</option>
+                  <option value="draft">Draft (Internal)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Date *</label>
+                <input
+                  required
+                  type="date"
+                  value={activityForm.eventDate}
+                  onChange={(e) => setActivityForm((p) => ({ ...p, eventDate: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Start Time</label>
+                  <input
+                    type="time"
+                    value={activityForm.startTime}
+                    onChange={(e) => setActivityForm((p) => ({ ...p, startTime: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">End Time</label>
+                  <input
+                    type="time"
+                    value={activityForm.endTime}
+                    onChange={(e) => setActivityForm((p) => ({ ...p, endTime: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Organizer / Responsible Office</label>
+                <input
+                  value={activityForm.organizerName}
+                  onChange={(e) => setActivityForm((p) => ({ ...p, organizerName: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Responsible Unit</label>
+                <select
+                  value={activityForm.organizerUnitId}
+                  onChange={(e) => setActivityForm((p) => ({ ...p, organizerUnitId: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="">All University</option>
+                  {store.orgUnits.map((u) => (
+                    <option key={u.id} value={u.id}>{u.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Campus Venue</label>
+                <input
+                  value={activityForm.venue}
+                  onChange={(e) => setActivityForm((p) => ({ ...p, venue: e.target.value }))}
+                  placeholder="e.g. Afran Qallo Hall"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Max Capacity</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={activityForm.maxCapacity}
+                  onChange={(e) => setActivityForm((p) => ({ ...p, maxCapacity: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Description *</label>
+              <textarea
+                required
+                rows={3}
+                value={activityForm.description}
+                onChange={(e) => setActivityForm((p) => ({ ...p, description: e.target.value }))}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs font-medium text-[#12324D]">
+              <input
+                type="checkbox"
+                checked={activityForm.registrationRequired}
+                onChange={(e) => setActivityForm((p) => ({ ...p, registrationRequired: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-[#1166A5]"
+              />
+              Require student registration with duplicate & capacity enforcement
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={activitySaving}
+                onClick={() => setActivityModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={activitySaving}
+                className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {activitySaving ? 'Saving...' : 'Create Activity'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      </div>
+    );
+  }
+
+  if (mode === 'announcements') {
     const isEditor = canUpdate('announcements');
     const visibleAnnouncements = store.announcements
       .filter((announcement) => {
@@ -3284,9 +3662,7 @@ export const StudentEngagementWorkspace: React.FC<{
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#12324D]">
-              {mode === 'consultations' ? 'University Consultations & Community Activities' : 'Institutional Announcements'}
-            </h2>
+            <h2 className="text-lg font-bold text-[#12324D]">Institutional Announcements</h2>
             <p className="text-xs text-[#64748B]">
               Official notices, town-halls & strategic engagement updates. Drafts remain private until published or scheduled.
             </p>
@@ -3536,7 +3912,7 @@ export const StudentEngagementWorkspace: React.FC<{
       await spmsService.updateSuggestionStatus(
         suggestion.id,
         status,
-        suggestion.officialResponse,
+        suggestion.officialResponse ?? undefined,
         user?.fullName || 'SPDO'
       );
       await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
@@ -3697,7 +4073,7 @@ export const StudentEngagementWorkspace: React.FC<{
                 <strong className="text-[#16A36A]">Official Response ({s.respondedBy}):</strong> {s.officialResponse}
               </div>
             )}
-            {canReview('suggestions') && s.status !== 'implemented' && (
+            {canReview('suggestions') && s.status !== 'implemented' && s.status !== 'closed' && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {s.status === 'submitted' && (
                   <button
@@ -3721,6 +4097,19 @@ export const StudentEngagementWorkspace: React.FC<{
                     {s.status === 'under_review' ? 'Respond to Student' : 'Record Response'}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkflowTarget(s);
+                    setWorkflowStatus(s.status === 'submitted' ? 'forwarded_to_responsible_office' : s.status);
+                    setWorkflowOrgId(s.assignedUnitId || store.orgUnits[0]?.id || '');
+                    setWorkflowNote(s.officialResponse || '');
+                    setWorkflowOutcome(s.decisionOutcome || '');
+                  }}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#12324D] hover:bg-slate-50"
+                >
+                  Assign Office & Workflow
+                </button>
                 {(s.status === 'responded' || (s.status === 'under_review' && s.officialResponse)) && (
                   <button
                     type="button"
@@ -3736,6 +4125,106 @@ export const StudentEngagementWorkspace: React.FC<{
           </div>
         ))}
       </div>
+
+      <Modal
+        open={Boolean(workflowTarget)}
+        onClose={() => !workflowSaving && setWorkflowTarget(null)}
+        title="Suggestion Workflow & Responsible Office Routing"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!workflowTarget || workflowSaving) return;
+            setWorkflowSaving(true);
+            try {
+              await spmsService.advanceSuggestionWorkflow(workflowTarget.id, {
+                status: workflowStatus,
+                assignedUnitId: workflowOrgId || undefined,
+                officialResponse: workflowNote.trim() || undefined,
+                decisionOutcome: workflowOutcome.trim() || undefined,
+              });
+              await queryClient.invalidateQueries({ queryKey: SPMS_QUERY_KEY });
+              notify({
+                type: 'success',
+                title: 'Suggestion Workflow Updated',
+                message: `Status updated to ${workflowStatus.replace(/_/g, ' ')}.`,
+              });
+              setWorkflowTarget(null);
+            } catch (err) {
+              notify({
+                type: 'error',
+                title: 'Workflow Update Failed',
+                message: err instanceof Error ? err.message : 'Please try again.',
+              });
+            } finally {
+              setWorkflowSaving(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <p className="text-xs font-semibold text-[#12324D]">{workflowTarget?.title}</p>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Workflow Stage</label>
+            <select
+              value={workflowStatus}
+              onChange={(e) => setWorkflowStatus(e.target.value as StudentSuggestion['status'])}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            >
+              <option value="received">Received</option>
+              <option value="under_review">Under Review</option>
+              <option value="forwarded_to_responsible_office">Forwarded to Responsible Office</option>
+              <option value="response_pending">Response Pending</option>
+              <option value="responded">Responded</option>
+              <option value="accepted_for_consideration">Accepted for Consideration</option>
+              <option value="in_progress">In Progress</option>
+              <option value="implemented">Implemented</option>
+              <option value="declined">Declined</option>
+              <option value="closed">Closed</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Assign Responsible Office / Unit</label>
+            <select
+              value={workflowOrgId}
+              onChange={(e) => setWorkflowOrgId(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            >
+              <option value="">Unassigned / General Administration</option>
+              {store.orgUnits.map((u) => (
+                <option key={u.id} value={u.id}>{u.name} ({u.type})</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Decision / Outcome Summary</label>
+            <input
+              value={workflowOutcome}
+              onChange={(e) => setWorkflowOutcome(e.target.value)}
+              placeholder="e.g. Approved for inclusion in Q3 facility upgrade"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold">Institutional Note / Response</label>
+            <textarea
+              rows={3}
+              value={workflowNote}
+              onChange={(e) => setWorkflowNote(e.target.value)}
+              placeholder="Enter institutional update or response for the student..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setWorkflowTarget(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold">
+              Cancel
+            </button>
+            <button type="submit" disabled={workflowSaving} className="rounded-xl bg-[#1166A5] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {workflowSaving ? 'Saving...' : 'Update Workflow'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <Modal open={Boolean(respondTarget)} onClose={() => setRespondTarget(null)} title="Respond to Student Suggestion" size="md">
         <form

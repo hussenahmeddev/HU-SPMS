@@ -60,6 +60,12 @@ export class StrategicPlanEntity {
   @Column({ name: 'published_at', type: 'datetime', nullable: true })
   publishedAt: Date | null;
 
+  @Column({ name: 'public_document_url', type: 'varchar', length: 500, nullable: true })
+  publicDocumentUrl: string | null;
+
+  @Column({ name: 'public_highlights', type: 'text', nullable: true })
+  publicHighlights: string | null;
+
   @VersionColumn()
   rowVersion: number;
 
@@ -175,6 +181,12 @@ export class StrategicObjectiveEntity {
 
   @Column({ name: 'progress_updated_at', type: 'datetime', nullable: true })
   progressUpdatedAt: Date | null;
+
+  @Column({ name: 'is_public_visible', type: 'boolean', default: true })
+  isPublicVisible: boolean;
+
+  @Column({ name: 'public_highlight', type: 'text', nullable: true })
+  publicHighlight: string | null;
 }
 
 @Entity('strategic_priorities')
@@ -191,6 +203,12 @@ export class StrategicPriorityEntity {
 
   @Column({ type: 'text', nullable: true })
   description: string | null;
+
+  @Column({ name: 'contribution_summary', type: 'text', nullable: true })
+  contributionSummary: string | null;
+
+  @Column({ name: 'is_public_visible', type: 'boolean', default: true })
+  isPublicVisible: boolean;
 }
 
 @Entity('expected_outcomes')
@@ -224,6 +242,12 @@ export class ActionPlanEntity {
 
   @Column({ type: 'text', nullable: true })
   description: string | null;
+
+  @Column({ name: 'contribution_summary', type: 'text', nullable: true })
+  contributionSummary: string | null;
+
+  @Column({ name: 'is_public_visible', type: 'boolean', default: true })
+  isPublicVisible: boolean;
 
   @Column({ name: 'period_type', type: 'enum', enum: ReportingPeriodType })
   periodType: ReportingPeriodType;

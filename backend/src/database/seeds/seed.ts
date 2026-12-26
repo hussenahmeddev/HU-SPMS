@@ -38,6 +38,7 @@ import {
   StrategicObjectiveEntity,
   StrategicPillarEntity,
   StrategicPlanEntity,
+  StrategicPriorityEntity,
 } from '../entities/planning.entities';
 import {
   KpiCategoryEntity,
@@ -62,6 +63,10 @@ import {
   SurveyQuestionEntity,
   SystemSettingEntity,
 } from '../entities/donor-audit-engagement.entities';
+import {
+  EngagementActivityEntity,
+  StudentProfileEntity,
+} from '../entities/student-engagement.entities';
 
 const ROLE_DESCRIPTIONS: Record<CoreActorRole, string> = {
   [CoreActorRole.SYSTEM_ADMINISTRATOR]: 'System administration, RBAC policies, org units, reporting cycles & integrations',
@@ -93,6 +98,8 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'decision_support:view', 'decision_support:create', 'decision_support:update', 'decision_support:approve', 'decision_support:export',
     'audit_planning:view', 'audit_planning:approve',
     'audit_reports:view', 'audit_reports:review', 'audit_reports:approve',
+    'suggestions:view', 'suggestions:review',
+    'consultations:view', 'consultations:create', 'consultations:update',
     'announcements:view', 'announcements:create', 'announcements:update',
     'notifications:view', 'notifications:update',
   ],
@@ -108,6 +115,7 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'decision_support:view', 'decision_support:create',
     'audit_reports:view', 'audit_reports:review',
     'surveys:view', 'surveys:create', 'suggestions:view', 'suggestions:review',
+    'consultations:view', 'consultations:create', 'consultations:update',
     'announcements:view', 'announcements:create', 'notifications:view',
   ],
   [CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD]: [
@@ -117,7 +125,9 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'reports:view', 'reports:create', 'reports:submit', 'reports:review', 'reports:approve', 'reports:export',
     'evidence:view', 'evidence:create', 'evidence:review',
     'audit_findings:view', 'audit_findings:update',
-    'corrective_actions:view', 'corrective_actions:update', 'notifications:view',
+    'corrective_actions:view', 'corrective_actions:update',
+    'suggestions:view', 'suggestions:review',
+    'consultations:view', 'consultations:create', 'consultations:update', 'notifications:view',
   ],
   [CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON]: [
     'org_units:view', 'strategic_plans:view', 'objectives:view',
@@ -126,7 +136,8 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'reports:view', 'reports:create', 'reports:update', 'reports:submit', 'reports:export',
     'evidence:view', 'evidence:create',
     'audit_findings:view', 'audit_findings:update',
-    'corrective_actions:view', 'corrective_actions:update', 'notifications:view',
+    'corrective_actions:view', 'corrective_actions:update',
+    'suggestions:view', 'suggestions:review', 'notifications:view',
   ],
   [CoreActorRole.DONOR_PROJECT_COORDINATOR]: [
     'donor_projects:view', 'donor_projects:create', 'donor_projects:update', 'donor_projects:submit', 'donor_projects:export',
@@ -147,10 +158,11 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
     'audit_logs:view', 'audit_logs:export', 'donor_projects:view', 'donor_projects:review', 'notifications:view',
   ],
   [CoreActorRole.STUDENT]: [
-    'strategic_plans:view', 'objectives:view',
+    'strategic_plans:view', 'pillars:view', 'objectives:view',
     'surveys:view', 'surveys:submit',
     'suggestions:view', 'suggestions:create',
-    'announcements:view', 'notifications:view',
+    'consultations:view', 'consultations:register',
+    'announcements:view', 'notifications:view', 'notifications:update',
   ],
 };
 
@@ -338,6 +350,7 @@ async function runSeed() {
       ['currentAcademicYear', '2026/27 (2019 E.C.)'],
       ['currentQuarter', 'Q2'],
       ['requireEvidenceOnSubmit', 'true'],
+      ['allowAnonymousSuggestions', 'true'],
     ];
     for (const [k, v] of defaultSettings) {
       const exists = await em.findOne(SystemSettingEntity, { where: { settingKey: k } });
@@ -748,11 +761,22 @@ async function runSeed() {
 
         const survey = await em.save(em.create(SurveyEntity, {
           id: uuid(),
-          title: 'FY 2026/27 Student Strategic Priorities Survey',
-          description: 'Share feedback on campus laboratories, library access, and digital learning.',
+          title: 'FY 2026/27 Student Strategic Priorities & Digital Campus Survey',
+          description: 'Share feedback on campus laboratories, Wi-Fi reliability, library access, and digital learning.',
+          purpose: 'Inform Q3 SPDO campus resource allocation and laboratory modernization.',
+          instructions: 'Complete all required items honestly. Anonymous submissions do not store your identity.',
+          category: 'Strategic Priorities',
+          estimatedMinutes: 5,
           reportingPeriodLabel: 'FY 2026/27 Q2',
           status: 'ACTIVE',
+          startDate: '2026-12-01',
           deadline: '2027-01-15',
+          isAnonymous: true,
+          allowMultipleSubmissions: false,
+          allowResponseEdit: false,
+          allowSaveProgress: false,
+          showResultsSummary: true,
+          targetAudience: 'ALL_STUDENTS',
         }));
 
         await em.save(em.create(SurveyQuestionEntity, {
@@ -760,15 +784,100 @@ async function runSeed() {
           surveyId: survey.id,
           prompt: 'Rate your satisfaction with campus computing & lab facilities (1-5).',
           questionType: 'RATING',
+          isRequired: true,
+          sortOrder: 1,
+          scaleMin: 1,
+          scaleMax: 5,
+        }));
+        await em.save(em.create(SurveyQuestionEntity, {
+          id: uuid(),
+          surveyId: survey.id,
+          prompt: 'Which campus improvement should be prioritized first?',
+          questionType: 'SINGLE_CHOICE',
+          optionsJson: ['Extended Lab Hours', 'Library Seating & E-Resources', 'Campus Wi-Fi Upgrade', 'Academic Advising'],
+          isRequired: true,
+          sortOrder: 2,
+        }));
+        await em.save(em.create(SurveyQuestionEntity, {
+          id: uuid(),
+          surveyId: survey.id,
+          prompt: 'Share any specific suggestions for your college or department.',
+          questionType: 'LONG_ANSWER',
+          isRequired: false,
+          sortOrder: 3,
+        }));
+
+        const studentUser = userByRole.get(CoreActorRole.STUDENT)!;
+        await em.save(em.create(StudentProfileEntity, {
+          id: uuid(),
+          userId: studentUser.id,
+          program: 'B.Sc. in Software Engineering',
+          degreeLevel: 'Undergraduate',
+          studyMode: 'Regular',
+          yearOfStudy: 4,
+          semester: 'Semester I',
+          admissionYear: '2023',
+          academicStanding: 'Good Standing',
+          advisorName: 'Dr. Tesfaye Lemma',
+          campus: 'Main Campus (Haramaya)',
+          collegeId: cci.id,
+          departmentId: seDept.id,
+        }));
+
+        await em.save(em.create(StrategicPriorityEntity, {
+          id: uuid(),
+          strategicPlanId: plan.id,
+          title: 'Digital Transformation & Smart Campus Infrastructure',
+          description: 'Modernize campus fiber network, smart classrooms, and digital student services.',
+          contributionSummary: 'Directly improves online course access, lab reliability, and campus Wi-Fi for students.',
+          isPublicVisible: true,
         }));
 
         await em.save(em.create(SuggestionEntity, {
           id: uuid(),
+          referenceNumber: 'SUG-2026-1001',
           title: 'Extend CCI Computer Lab Hours During Finals',
-          category: 'Digital Services',
+          category: 'Technology and Digital Services',
           description: 'Keep labs open until 10:00 PM during final exam weeks.',
-          studentId: userByRole.get(CoreActorRole.STUDENT)!.id,
-          status: 'SUBMITTED',
+          relevantArea: 'ICT Directorate & CCI Labs',
+          assignedUnitId: cci.id,
+          studentId: studentUser.id,
+          isAnonymous: false,
+          privacyPreference: 'IDENTIFIED',
+          status: 'RESPONDED',
+          officialResponse: 'Labs 102 and 104 are approved to remain open until 10:00 PM Monday–Saturday during exam weeks.',
+          decisionOutcome: 'Approved for Implementation',
+          respondingOffice: cci.name,
+          respondedById: userByRole.get(CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)?.id || null,
+          respondedAt: new Date(),
+        }));
+
+        await em.save(em.create(EngagementActivityEntity, {
+          id: uuid(),
+          code: 'CON-2026-001',
+          activityType: 'CONSULTATION',
+          title: 'Student Town-Hall Consultation on 2025–2030 Digital Campus Priorities',
+          description: 'Open institutional consultation with SPDO, ICT Directorate, and Student Union representatives.',
+          purpose: 'Gather direct student feedback on lab hours, LMS modernization, and library resources.',
+          eventDate: '2027-01-08',
+          startTime: '14:00',
+          endTime: '16:00',
+          venue: 'Afran Qallo Hall, Main Campus',
+          onlineLink: 'https://meet.haramaya.edu.et/spms-consultation',
+          participationMode: 'HYBRID',
+          organizerUnitId: spdoUnit.id,
+          organizerName: spdoUnit.name,
+          requirements: 'Valid Haramaya University Student ID.',
+          instructions: 'Register online to reserve seating or receive the livestream link.',
+          registrationRequired: true,
+          registrationEnabled: true,
+          maxCapacity: 250,
+          registrationDeadline: '2027-01-07',
+          targetAudience: 'ALL_STUDENTS',
+          status: 'UPCOMING',
+          createdById: userByRole.get(CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE)!.id,
+          publishedById: userByRole.get(CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE)!.id,
+          publishedAt: new Date(),
         }));
 
         await em.save(em.create(AnnouncementEntity, {

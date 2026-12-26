@@ -6,6 +6,7 @@ import * as OrgEntities from './entities/organization.entities';
 import * as PlanningEntities from './entities/planning.entities';
 import * as KpiReportingEntities from './entities/kpi-reporting.entities';
 import * as DonorAuditEntities from './entities/donor-audit-engagement.entities';
+import * as StudentEngagementEntities from './entities/student-engagement.entities';
 
 export const ALL_ENTITIES = [
   ...Object.values(IdentityEntities),
@@ -13,6 +14,7 @@ export const ALL_ENTITIES = [
   ...Object.values(PlanningEntities),
   ...Object.values(KpiReportingEntities),
   ...Object.values(DonorAuditEntities),
+  ...Object.values(StudentEngagementEntities),
 ];
 
 export const AppDataSource = new DataSource({
