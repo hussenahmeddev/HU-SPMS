@@ -6,6 +6,7 @@ import {
   Get,
   Injectable,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -43,6 +44,11 @@ import {
 import { AuditTrailService } from '../../common/utilities/audit-trail.service';
 import { filterAnnouncementsForUser } from '../../common/utilities/announcement-access';
 import { LoginHistoryEntity } from '../../database/entities/identity.entities';
+import {
+  ActionPlanActivityEntity,
+  StrategicObjectiveEntity,
+} from '../../database/entities/planning.entities';
+import { KpiEntity, PerformanceReportEntity } from '../../database/entities/kpi-reporting.entities';
 import {
   AnnouncementEntity,
   AuditFindingEntity,
@@ -208,7 +214,19 @@ export class OperationsService {
     @InjectRepository(NotificationEntity) private readonly notifRepo: Repository<NotificationEntity>,
     @InjectRepository(LoginHistoryEntity) private readonly loginHistoryRepo: Repository<LoginHistoryEntity>,
     @InjectRepository(SystemSettingEntity) private readonly settingRepo: Repository<SystemSettingEntity>,
-    private readonly auditTrail: AuditTrailService
+    private readonly auditTrail: AuditTrailService,
+    @Optional()
+    @InjectRepository(PerformanceReportEntity)
+    private readonly reportRepo?: Repository<PerformanceReportEntity>,
+    @Optional()
+    @InjectRepository(KpiEntity)
+    private readonly kpiRepo?: Repository<KpiEntity>,
+    @Optional()
+    @InjectRepository(StrategicObjectiveEntity)
+    private readonly objRepo?: Repository<StrategicObjectiveEntity>,
+    @Optional()
+    @InjectRepository(ActionPlanActivityEntity)
+    private readonly actRepo?: Repository<ActionPlanActivityEntity>
   ) {}
 
   // Donors & Projects
@@ -292,34 +310,146 @@ export class OperationsService {
     }
   }
 
+  /**
+   * Evidence storage paths are internal filesystem details and must never be
+   * exposed through API responses.
+   */
+  private sanitizeDocument<T extends Record<string, any>>(doc: T): Omit<T, 'storagePath'> {
+    const { storagePath: _storagePath, ...safe } = doc;
+    return safe;
+  }
+
+  private static readonly EVIDENCE_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'jpg', 'jpeg', 'png'];
+  private static readonly EVIDENCE_MIME_TYPES = [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+  ];
+  private static readonly MAX_EVIDENCE_KB = 10 * 1024;
+
+  private validateEvidenceFile(fileName: string, fileType?: string, sizeKb?: number) {
+    const ext = fileName.toLowerCase().split('.').pop() || '';
+    if (!OperationsService.EVIDENCE_EXTENSIONS.includes(ext)) {
+      throw new BadRequestException(
+        'Unsupported evidence file type. Allowed formats: PDF, DOCX, XLSX, JPG, JPEG and PNG.'
+      );
+    }
+    if (fileType) {
+      const normalizedType = String(fileType).toLowerCase();
+      if (!OperationsService.EVIDENCE_MIME_TYPES.includes(normalizedType)) {
+        throw new BadRequestException(
+          'Unsupported evidence MIME type. Allowed formats: PDF, DOCX, XLSX, JPG and PNG.'
+        );
+      }
+    }
+    if (sizeKb !== undefined && sizeKb !== null) {
+      if (!Number.isFinite(Number(sizeKb)) || Number(sizeKb) < 0) {
+        throw new BadRequestException('Evidence file size must be a non-negative number.');
+      }
+      if (Number(sizeKb) === 0) {
+        throw new BadRequestException('Evidence file size must be greater than zero.');
+      }
+      if (Number(sizeKb) > OperationsService.MAX_EVIDENCE_KB) {
+        throw new BadRequestException('Evidence files must not exceed 10 MB.');
+      }
+    }
+  }
+
+  /**
+   * Validates that any linked record (report, KPI, objective, activity or
+   * project) exists and belongs to the same organizational unit as the
+   * evidence being registered.
+   */
+  private async validateEvidenceLinks(
+    orgUnitId: string,
+    links: {
+      reportId?: string | null;
+      kpiId?: string | null;
+      objectiveId?: string | null;
+      activityId?: string | null;
+      projectId?: string | null;
+    }
+  ) {
+    const check = async (
+      repo: Repository<any> | undefined,
+      id: string | null | undefined,
+      label: string
+    ) => {
+      const value = (id || '').trim();
+      if (!value || !repo) return;
+      const record = await repo.findOne({ where: { id: value } });
+      if (!record) throw new BadRequestException(`Linked ${label} was not found.`);
+      if (record.orgUnitId && record.orgUnitId !== orgUnitId) {
+        throw new BadRequestException(`Linked ${label} must belong to the same organizational unit as the evidence.`);
+      }
+      if (record.assignedUnitId && record.assignedUnitId !== orgUnitId) {
+        throw new BadRequestException(`Linked ${label} must belong to the same organizational unit as the evidence.`);
+      }
+    };
+    await check(this.reportRepo, links.reportId, 'performance report');
+    await check(this.kpiRepo, links.kpiId, 'KPI');
+    await check(this.objRepo, links.objectiveId, 'strategic objective');
+    await check(this.actRepo, links.activityId, 'activity');
+    await check(this.projectRepo, links.projectId, 'project');
+  }
+
   async listDocuments(actor?: AuthenticatedUser) {
     const docs = await this.docRepo.find({ order: { uploadedAt: 'DESC' } });
     const allowed = this.allowedUnitIds(actor);
-    return allowed ? docs.filter((doc) => allowed.has(doc.orgUnitId)) : docs;
+    return (allowed ? docs.filter((doc) => allowed.has(doc.orgUnitId)) : docs).map((doc) =>
+      this.sanitizeDocument(doc)
+    );
   }
 
   async saveUploadedDocument(
     file: Express.Multer.File,
-    body: { title: string; reportId?: string; projectId?: string; objectiveId?: string; kpiId?: string; activityId?: string; periodLabel?: string; description?: string; notes?: string },
+    body: {
+      title: string;
+      reportId?: string;
+      projectId?: string;
+      objectiveId?: string;
+      kpiId?: string;
+      activityId?: string;
+      periodLabel?: string;
+      description?: string;
+      notes?: string;
+      milestone?: string;
+    },
     actor: AuthenticatedUser
   ) {
     if (!file) throw new BadRequestException('File attachment is required.');
+    if (!body.title?.trim()) throw new BadRequestException('Evidence title is required.');
+    const orgUnitId = (actor.orgUnitId || '').trim();
+    if (!orgUnitId) {
+      throw new ForbiddenException('Your account is not assigned to an organizational unit.');
+    }
+    this.validateEvidenceFile(
+      file.originalname || '',
+      file.mimetype,
+      file.size ? Math.ceil(file.size / 1024) : undefined
+    );
+    await this.validateEvidenceLinks(orgUnitId, body);
+
     const doc = this.docRepo.create({
       id: uuid(),
-      title: body.title || file.originalname,
+      title: body.title.trim(),
       originalFilename: file.originalname,
       storagePath: file.path,
       mimeType: file.mimetype,
       sizeBytes: file.size,
-      orgUnitId: actor.orgUnitId || 'unknown',
+      orgUnitId,
       reportId: body.reportId || null,
       projectId: body.projectId || null,
       objectiveId: body.objectiveId || null,
       kpiId: body.kpiId || null,
       activityId: body.activityId || null,
+      milestone: body.milestone?.trim() || null,
       periodLabel: body.periodLabel || null,
-      description: body.description || null,
-      notes: body.notes || null,
+      description: body.description?.trim() || null,
+      notes: body.notes?.trim() || null,
       version: 1,
       versionHistory: null,
       uploadedById: actor.userId,
@@ -332,9 +462,9 @@ export class OperationsService {
       action: 'EVIDENCE_UPLOADED',
       resourceType: 'Document',
       resourceId: saved.id,
-      summary: `Uploaded evidence ${saved.title}.`,
+      summary: `Uploaded evidence ${saved.title} (${saved.originalFilename}).`,
     });
-    return saved;
+    return this.sanitizeDocument(saved);
   }
 
   async saveDocumentMetadata(
@@ -350,19 +480,32 @@ export class OperationsService {
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;
+      milestone?: string;
       periodLabel?: string;
       description?: string;
       notes?: string;
     },
     actor: AuthenticatedUser
   ) {
-    if (!body.title?.trim()) throw new BadRequestException('Evidence title is required.');
-    if (!body.fileName?.trim()) throw new BadRequestException('Evidence file name is required.');
-    const targetUnitId = body.orgUnitId || actor.orgUnitId || 'org-hu';
+    const title = (body.title || '').trim();
+    const fileName = (body.fileName || '').trim();
+    if (!title) throw new BadRequestException('Evidence title is required.');
+    if (!fileName) throw new BadRequestException('Evidence file name is required.');
+    if (title.length > 200) throw new BadRequestException('Evidence title must not exceed 200 characters.');
+    const targetUnitId = (body.orgUnitId || actor.orgUnitId || '').trim();
+    if (!targetUnitId) throw new BadRequestException('Organizational unit is required for evidence upload.');
+    const actorUnit = actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)
+      ? actor.orgUnitId
+      : undefined;
+    if (actorUnit && targetUnitId !== actorUnit) {
+      throw new ForbiddenException('You can only upload evidence for your own department.');
+    }
     this.assertUnitInScope(actor, targetUnitId, 'upload evidence');
+    this.validateEvidenceFile(fileName, body.fileType, body.sizeKb);
+    await this.validateEvidenceLinks(targetUnitId, body);
 
     // Version management: re-uploading the same evidence title for the same unit/report creates a new version.
-    const existingDocs = await this.docRepo.find({ where: { orgUnitId: targetUnitId, title: body.title.trim() } });
+    const existingDocs = await this.docRepo.find({ where: { orgUnitId: targetUnitId, title } });
     const previous = existingDocs
       .filter((d) => (d.reportId || null) === (body.reportId || null))
       .sort((a, b) => Number(b.version || 1) - Number(a.version || 1))[0];
@@ -383,9 +526,9 @@ export class OperationsService {
     const doc = await this.docRepo.save(
       this.docRepo.create({
         id: uuid(),
-        title: body.title.trim(),
-        originalFilename: body.fileName || `${body.title}.pdf`,
-        storagePath: `metadata/${uuid()}-${body.fileName || 'evidence.pdf'}`,
+        title,
+        originalFilename: fileName,
+        storagePath: `metadata/${uuid()}-${fileName}`,
         mimeType: body.fileType || 'application/pdf',
         sizeBytes: body.sizeKb ? Math.round(body.sizeKb * 1024) : 0,
         orgUnitId: targetUnitId,
@@ -394,13 +537,14 @@ export class OperationsService {
         objectiveId: body.objectiveId || null,
         kpiId: body.kpiId || null,
         activityId: body.activityId || null,
+        milestone: body.milestone?.trim() || null,
         periodLabel: body.periodLabel || null,
-        description: body.description || null,
+        description: body.description?.trim() || null,
         version,
         versionHistory,
         uploadedById: actor.userId,
         verificationStatus: VerificationStatus.PENDING,
-        notes: body.notes || null,
+        notes: body.notes?.trim() || null,
       })
     );
     await this.auditTrail.log({
@@ -409,15 +553,21 @@ export class OperationsService {
       action: 'EVIDENCE_UPLOADED',
       resourceType: 'Document',
       resourceId: doc.id,
-      summary: `Registered evidence ${doc.title} (v${version}).`,
+      summary: `Registered evidence ${doc.title} (v${version}, ${fileName}).`,
     });
-    return doc;
+    return this.sanitizeDocument(doc);
   }
 
   async verifyDocument(id: string, status: VerificationStatus, notes: string | undefined, actor: AuthenticatedUser) {
     const doc = await this.docRepo.findOne({ where: { id } });
     if (!doc) throw new NotFoundException('Document not found');
     this.assertUnitInScope(actor, doc.orgUnitId, 'review evidence');
+    if (
+      actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON) &&
+      actor.userId === doc.uploadedById
+    ) {
+      throw new ForbiddenException('You cannot verify or reject evidence that you uploaded yourself.');
+    }
     const normalized = String(status || '').toUpperCase();
     if (![VerificationStatus.VERIFIED, VerificationStatus.REJECTED].includes(normalized as VerificationStatus)) {
       throw new BadRequestException('Evidence review decision must be VERIFIED or REJECTED.');
@@ -452,7 +602,7 @@ export class OperationsService {
         isRead: false,
       })
     );
-    return saved;
+    return this.sanitizeDocument(saved);
   }
 
   async downloadDocument(id: string, actor: AuthenticatedUser, res: Response) {
@@ -1501,6 +1651,7 @@ export class OperationsController {
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;
+      milestone?: string;
       periodLabel?: string;
       description?: string;
       notes?: string;
@@ -1553,6 +1704,7 @@ export class OperationsController {
       objectiveId?: string;
       kpiId?: string;
       activityId?: string;
+      milestone?: string;
       periodLabel?: string;
       description?: string;
       notes?: string;

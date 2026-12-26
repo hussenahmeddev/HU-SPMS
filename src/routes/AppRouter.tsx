@@ -61,6 +61,15 @@ import { DeanKpiWorkspace } from '@/pages/modules/dean/DeanKpiWorkspace';
 import { DeanReportsWorkspace } from '@/pages/modules/dean/DeanReportsWorkspace';
 import { DeanEvidenceWorkspace } from '@/pages/modules/dean/DeanEvidenceWorkspace';
 import { DeanAnalyticsWorkspace } from '@/pages/modules/dean/DeanAnalyticsWorkspace';
+import { DeptInfoWorkspace } from '@/pages/modules/dept/DeptInfoWorkspace';
+import { DeptObjectivesWorkspace } from '@/pages/modules/dept/DeptObjectivesWorkspace';
+import { DeptActionPlansWorkspace } from '@/pages/modules/dept/DeptActionPlansWorkspace';
+import { DeptKpiWorkspace } from '@/pages/modules/dept/DeptKpiWorkspace';
+import { DeptReportsWorkspace } from '@/pages/modules/dept/DeptReportsWorkspace';
+import { DeptEvidenceWorkspace } from '@/pages/modules/dept/DeptEvidenceWorkspace';
+import { DeptAnalyticsWorkspace } from '@/pages/modules/dept/DeptAnalyticsWorkspace';
+import { DeptHistoryWorkspace } from '@/pages/modules/dept/DeptHistoryWorkspace';
+import { DeptProfileWorkspace } from '@/pages/modules/dept/DeptProfileWorkspace';
 
 const HomeRedirect: React.FC = () => {
   const { isAuthenticated, getHomePath } = useAuth();
@@ -287,33 +296,41 @@ export const AppRouter: React.FC = () => {
       <Route element={<ProtectedRoute allowedRoles={['DEPARTMENT_HEAD']} />}>
         <Route path="/department" element={<PortalShell />}>
           <Route index element={<DepartmentDashboard />} />
-          <Route path="info" element={<OrganizationalPerformanceWorkspace unitFilter="department" />} />
-          <Route path="objectives" element={<ObjectivesWorkspace scopeToUnit />} />
-          <Route path="action-plans" element={<ActionPlansWorkspace mode="plans" />} />
-          <Route path="action-plans/activities" element={<ActionPlansWorkspace mode="activities" />} />
-          <Route path="action-plans/milestones" element={<ActionPlansWorkspace mode="activities" />} />
-          <Route path="action-plans/completed" element={<ActionPlansWorkspace mode="completed" />} />
-          <Route path="action-plans/overdue" element={<ActionPlansWorkspace mode="overdue" />} />
-          <Route path="kpis" element={<KpiWorkspace mode="library" />} />
-          <Route path="kpis/targets" element={<KpiWorkspace mode="library" />} />
-          <Route path="kpis/actuals" element={<KpiWorkspace mode="actuals" />} />
-          <Route path="kpis/achievement" element={<KpiWorkspace mode="library" />} />
-          <Route path="kpis/history" element={<KpiWorkspace mode="history" />} />
-          <Route path="reports/create" element={<PerformanceReportsWorkspace mode="create" scopeToUnit />} />
-          <Route path="reports/drafts" element={<PerformanceReportsWorkspace mode="drafts" scopeToUnit />} />
-          <Route path="reports/quarterly" element={<PerformanceReportsWorkspace mode="quarterly" scopeToUnit />} />
-          <Route path="reports/midterm" element={<PerformanceReportsWorkspace mode="midterm" scopeToUnit />} />
-          <Route path="reports/annual" element={<PerformanceReportsWorkspace mode="annual" scopeToUnit />} />
-          <Route path="reports/submitted" element={<PerformanceReportsWorkspace mode="submitted" scopeToUnit />} />
-          <Route path="reports/returned" element={<PerformanceReportsWorkspace mode="returned" scopeToUnit />} />
-          <Route path="reports/approved" element={<PerformanceReportsWorkspace mode="approved" scopeToUnit />} />
-          <Route path="evidence/upload" element={<EvidenceWorkspace mode="upload" />} />
-          <Route path="evidence/documents" element={<EvidenceWorkspace mode="all" />} />
-          <Route path="evidence/submitted" element={<EvidenceWorkspace mode="pending" />} />
-          <Route path="analytics" element={<KpiWorkspace mode="library" />} />
-          <Route path="history" element={<PerformanceReportsWorkspace mode="all" scopeToUnit />} />
+          <Route path="info" element={<DeptInfoWorkspace mode="profile" />} />
+          <Route path="info/structure" element={<DeptInfoWorkspace mode="structure" />} />
+          <Route path="info/staff" element={<DeptInfoWorkspace mode="staff" />} />
+          <Route path="info/responsibilities" element={<DeptInfoWorkspace mode="responsibilities" />} />
+          <Route path="info/alignment" element={<DeptInfoWorkspace mode="alignment" />} />
+          <Route path="objectives" element={<DeptObjectivesWorkspace mode="assigned" />} />
+          <Route path="objectives/details" element={<DeptObjectivesWorkspace mode="details" />} />
+          <Route path="objectives/progress" element={<DeptObjectivesWorkspace mode="progress" />} />
+          <Route path="objectives/kpi-alignment" element={<DeptObjectivesWorkspace mode="kpi" />} />
+          <Route path="objectives/history" element={<DeptObjectivesWorkspace mode="history" />} />
+          <Route path="action-plans" element={<DeptActionPlansWorkspace mode="plans" />} />
+          <Route path="action-plans/activities" element={<DeptActionPlansWorkspace mode="activities" />} />
+          <Route path="action-plans/milestones" element={<DeptActionPlansWorkspace mode="milestones" />} />
+          <Route path="action-plans/completed" element={<DeptActionPlansWorkspace mode="completed" />} />
+          <Route path="action-plans/overdue" element={<DeptActionPlansWorkspace mode="overdue" />} />
+          <Route path="kpis" element={<DeptKpiWorkspace mode="assigned" />} />
+          <Route path="kpis/targets" element={<DeptKpiWorkspace mode="targets" />} />
+          <Route path="kpis/actuals" element={<DeptKpiWorkspace mode="actuals" />} />
+          <Route path="kpis/achievement" element={<DeptKpiWorkspace mode="achievement" />} />
+          <Route path="kpis/history" element={<DeptKpiWorkspace mode="history" />} />
+          <Route path="reports/create" element={<DeptReportsWorkspace mode="create" />} />
+          <Route path="reports/drafts" element={<DeptReportsWorkspace mode="drafts" />} />
+          <Route path="reports/quarterly" element={<DeptReportsWorkspace mode="quarterly" />} />
+          <Route path="reports/midterm" element={<DeptReportsWorkspace mode="midterm" />} />
+          <Route path="reports/annual" element={<DeptReportsWorkspace mode="annual" />} />
+          <Route path="reports/submitted" element={<DeptReportsWorkspace mode="submitted" />} />
+          <Route path="reports/returned" element={<DeptReportsWorkspace mode="returned" />} />
+          <Route path="reports/approved" element={<DeptReportsWorkspace mode="approved" />} />
+          <Route path="evidence/upload" element={<DeptEvidenceWorkspace mode="upload" />} />
+          <Route path="evidence/documents" element={<DeptEvidenceWorkspace mode="documents" />} />
+          <Route path="evidence/submitted" element={<DeptEvidenceWorkspace mode="submitted" />} />
+          <Route path="analytics" element={<DeptAnalyticsWorkspace mode="all" />} />
+          <Route path="history" element={<DeptHistoryWorkspace />} />
           <Route path="notifications" element={<NotificationsWorkspace />} />
-          <Route path="profile" element={<ProfileWorkspace />} />
+          <Route path="profile" element={<DeptProfileWorkspace />} />
         </Route>
       </Route>
 

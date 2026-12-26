@@ -1975,3 +1975,1250 @@ describe('HU-SPMS College Dean Workspace Scope & Workflows', () => {
     );
   });
 });
+
+describe('HU-SPMS Department Head Workspace Scope & Workflows', () => {
+  const deptActor = (overrides: Row = {}) =>
+    ({
+      userId: 'u-dept-se',
+      fullName: 'Mr. Dawit Bekele',
+      roles: [CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON],
+      permissions: [
+        'action_plans:create',
+        'action_plans:update',
+        'kpis:update',
+        'reports:create',
+        'reports:submit',
+        'documents:upload',
+        'documents:view',
+      ],
+      orgUnitId: 'org-se',
+      subordinateOrgUnitIds: [],
+      ...overrides,
+    }) as any;
+
+  const deanActor = (overrides: Row = {}) =>
+    ({
+      userId: 'u-dean-cci',
+      fullName: 'Dr. Chaltu Regassa',
+      roles: [CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD],
+      permissions: ['reports:review', 'reports:approve', 'documents:verify', 'kpis:update'],
+      orgUnitId: 'org-cci',
+      subordinateOrgUnitIds: ['org-se', 'org-cs'],
+      ...overrides,
+    }) as any;
+
+  const narrative = {
+    activitiesCompleted: 'Completed curriculum review and lab upgrade',
+    challenges: 'Shortage of lab demonstrators',
+    gapReasons: 'Practical sessions ran below plan',
+    correctiveMeasures: 'Recruit two part-time demonstrators',
+    narrativeSummary: 'Overall performance is on track with minor gaps.',
+  };
+
+  function buildDeptPlanning(
+    seed: {
+      actionPlans?: Row[];
+      activities?: Row[];
+      documents?: Row[];
+      users?: Row[];
+      auditLogs?: Row[];
+    } = {}
+  ) {
+    const apRepo = createMockRepo(seed.actionPlans ?? []);
+    const actRepo = createMockRepo(seed.activities ?? []);
+    const docRepo = createMockRepo(seed.documents ?? []);
+    const userRepo = createMockRepo(seed.users ?? []);
+    const auditLogRepo = createMockRepo(seed.auditLogs ?? []);
+    const notifRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const unused = createMockRepo();
+    const service = new PlanningService(
+      {} as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      apRepo as any,
+      actRepo as any,
+      auditTrail as any,
+      notifRepo as any,
+      docRepo as any,
+      userRepo as any,
+      auditLogRepo as any
+    );
+    return { service, apRepo, actRepo, docRepo, userRepo, auditLogRepo, notifRepo, auditTrail };
+  }
+
+  function buildDeptReporting(
+    seed: {
+      kpis?: Row[];
+      measurements?: Row[];
+      reports?: Row[];
+      versions?: Row[];
+      reviews?: Row[];
+      documents?: Row[];
+      periods?: Row[];
+      objectives?: Row[];
+    } = {}
+  ) {
+    const kpiRepo = createMockRepo(seed.kpis ?? []);
+    const measRepo = createMockRepo(seed.measurements ?? []);
+    const reportRepo = createMockRepo(seed.reports ?? []);
+    const versionRepo = createMockRepo(seed.versions ?? []);
+    const reviewRepo = createMockRepo(seed.reviews ?? []);
+    const docRepo = createMockRepo(seed.documents ?? []);
+    const rpRepo = createMockRepo(seed.periods ?? []);
+    const objRepo = createMockRepo(seed.objectives ?? []);
+    const notifRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const em = {
+      create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
+      save: jest.fn(async (entity: Row) => {
+        if (!entity) return entity;
+        if ('decision' in entity && 'reviewerId' in entity) {
+          reviewRepo.rows.push({ ...entity });
+          return entity;
+        }
+        if ('reportType' in entity) {
+          const existing = reportRepo.rows.find((row) => row.id === entity.id);
+          if (existing) {
+            Object.assign(existing, entity);
+            return existing;
+          }
+          reportRepo.rows.push({ ...entity });
+          return entity;
+        }
+        if ('periodLabel' in entity && 'recordedValue' in entity) {
+          measRepo.rows.push({ ...entity });
+          return entity;
+        }
+        const kpi = kpiRepo.rows.find((row) => row.id === entity.id);
+        if (kpi) {
+          Object.assign(kpi, entity);
+          return kpi;
+        }
+        return entity;
+      }),
+      findOne: jest.fn(async (_entity: unknown, opts: { where?: Row }) => {
+        const where = opts?.where || {};
+        const found = reportRepo.rows.find((row) =>
+          Object.entries(where).every(([key, value]) => row[key] === value)
+        );
+        return found ? { ...found } : null;
+      }),
+    };
+    const dataSource = {
+      transaction: jest.fn(async (cb: (manager: typeof em) => Promise<unknown>) => cb(em)),
+    };
+    const service = new KpiReportingService(
+      dataSource as any,
+      kpiRepo as any,
+      measRepo as any,
+      reportRepo as any,
+      versionRepo as any,
+      reviewRepo as any,
+      createMockRepo() as any,
+      auditTrail as any,
+      notifRepo as any,
+      docRepo as any,
+      rpRepo as any,
+      objRepo as any
+    );
+    return {
+      service,
+      kpiRepo,
+      measRepo,
+      reportRepo,
+      versionRepo,
+      reviewRepo,
+      docRepo,
+      rpRepo,
+      objRepo,
+      notifRepo,
+      auditTrail,
+      em,
+      dataSource,
+    };
+  }
+
+  function buildDeptOperations(
+    seed: { documents?: Row[]; reports?: Row[]; kpis?: Row[]; objectives?: Row[]; activities?: Row[] } = {}
+  ) {
+    const docRepo = createMockRepo(seed.documents ?? []);
+    const reportRepo = createMockRepo(seed.reports ?? []);
+    const kpiRepo = createMockRepo(seed.kpis ?? []);
+    const objRepo = createMockRepo(seed.objectives ?? []);
+    const actRepo = createMockRepo(seed.activities ?? []);
+    const notifRepo = createMockRepo();
+    const auditTrail = { log: jest.fn(async () => undefined) };
+    const unused = createMockRepo();
+    const service = new OperationsService(
+      {} as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      docRepo as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      unused as any,
+      notifRepo as any,
+      unused as any,
+      unused as any,
+      auditTrail as any,
+      reportRepo as any,
+      kpiRepo as any,
+      objRepo as any,
+      actRepo as any
+    );
+    return { service, docRepo, reportRepo, kpiRepo, objRepo, actRepo, notifRepo, auditTrail };
+  }
+
+  it('creates and updates departmental activities within own-unit scope with assignment, completion rules, history and audit', async () => {
+    const { service, apRepo, actRepo, auditTrail } = buildDeptPlanning({
+      actionPlans: [
+        { id: 'ap-se', orgUnitId: 'org-se', title: 'SE Lab Plan', plannedStart: '2026-07-01', plannedEnd: '2027-06-30', progressPercent: 0, status: 'ACTIVE' },
+        { id: 'ap-other', orgUnitId: 'org-caes', title: 'Other Plan', plannedStart: '2026-07-01', plannedEnd: '2027-06-30', progressPercent: 0, status: 'ACTIVE' },
+      ],
+      activities: [
+        { id: 'act-se', actionPlanId: 'ap-se', orgUnitId: 'org-se', title: 'Lab upgrade', milestone: 'Lab ready', deliverable: 'Lab', targetValue: '10', actualValue: '0', dueDate: '2026-12-31', status: 'PENDING', progressPercent: 0, evidenceJson: null, completionNotes: null },
+        { id: 'act-out', actionPlanId: 'ap-other', orgUnitId: 'org-caes', title: 'Farm survey', milestone: 'Survey', deliverable: 'Report', targetValue: '5', actualValue: '0', dueDate: '2026-12-31', status: 'IN_PROGRESS', progressPercent: 20 },
+      ],
+      documents: [
+        { id: 'doc-se', orgUnitId: 'org-se', title: 'Lab Photo', verificationStatus: 'VERIFIED' },
+        { id: 'doc-rej', orgUnitId: 'org-se', title: 'Draft Photo', verificationStatus: 'REJECTED' },
+        { id: 'doc-out', orgUnitId: 'org-caes', title: 'Other Doc', verificationStatus: 'VERIFIED' },
+      ],
+      users: [
+        { id: 'usr-se', orgUnitId: 'org-se', status: 'ACTIVE', fullName: 'SE Staff' },
+        { id: 'usr-out', orgUnitId: 'org-caes', status: 'ACTIVE', fullName: 'Other Staff' },
+        { id: 'usr-susp', orgUnitId: 'org-se', status: 'SUSPENDED', fullName: 'Suspended Staff' },
+      ],
+      auditLogs: [
+        { id: 'al-1', resourceType: 'PlanActivity', resourceId: 'act-se', action: 'ACTIVITY_COMPLETED', createdAt: new Date('2026-12-01') },
+        { id: 'al-2', resourceType: 'PlanActivity', resourceId: 'act-out', action: 'ACTIVITY_CREATED', createdAt: new Date('2026-12-02') },
+        { id: 'al-3', resourceType: 'PerformanceReport', resourceId: 'act-se', action: 'REPORT_CREATED', createdAt: new Date('2026-12-03') },
+      ],
+    });
+    const dept = deptActor();
+    const dean = deanActor();
+    const baseCreate = {
+      actionPlanId: 'ap-se',
+      orgUnitId: 'org-se',
+      title: 'Deploy exam software',
+      milestone: 'Software deployed',
+      deliverable: 'Lab deployment report',
+      targetValue: '5 labs',
+      dueDate: '2027-01-15',
+    };
+
+    // Scope, existence and field validation.
+    await expect(service.createActivity({ ...baseCreate, orgUnitId: 'org-caes' }, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.createActivity({ ...baseCreate, actionPlanId: 'ap-other' }, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.createActivity({ ...baseCreate, title: ' ' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, milestone: '' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, actionPlanId: 'missing' }, dept)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.createActivity({ ...baseCreate, dueDate: '15/01/2027' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, startDate: '2027-02-01' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, status: 'WAITING' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, responsibleUserId: 'usr-out' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, responsibleUserId: 'usr-susp' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, evidenceIds: ['doc-out'] }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createActivity({ ...baseCreate, evidenceIds: ['doc-rej'] }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    expect(actRepo.rows).toHaveLength(2);
+
+    // Department completion rules: completion notes + evidence + actual value.
+    await expect(
+      service.createActivity({ ...baseCreate, status: 'COMPLETED', actualValue: '5' }, dept)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createActivity(
+        { ...baseCreate, status: 'COMPLETED', actualValue: '5', completionNotes: 'All five labs deployed' },
+        dept
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.createActivity(
+        { ...baseCreate, status: 'COMPLETED', actualValue: '0', completionNotes: 'All five labs deployed', evidenceIds: ['doc-se'] },
+        dept
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(actRepo.rows).toHaveLength(2);
+
+    // Valid creation with assignment, start date and evidence.
+    const created = await service.createActivity(
+      {
+        ...baseCreate,
+        responsibleUserId: 'usr-se',
+        status: 'in progress',
+        progressPercent: 40,
+        startDate: '2026-12-01',
+        evidenceIds: ['doc-se', 'doc-se'],
+      },
+      dept
+    );
+    expect(created).toMatchObject({
+      actionPlanId: 'ap-se',
+      orgUnitId: 'org-se',
+      responsibleUserId: 'usr-se',
+      title: 'Deploy exam software',
+      status: 'IN_PROGRESS',
+      progressPercent: 40,
+      actualValue: '0',
+      startDate: '2026-12-01',
+      dueDate: '2027-01-15',
+    });
+    expect(created.evidenceJson).toEqual(['doc-se']);
+    expect(apRepo.rows.find((row) => row.id === 'ap-se')?.progressPercent).toBe(20);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ACTIVITY_CREATED', resourceId: created.id, resourceType: 'PlanActivity' })
+    );
+
+    const completedCreate = await service.createActivity(
+      {
+        ...baseCreate,
+        title: 'Commission smart boards',
+        status: 'Completed',
+        actualValue: '5',
+        completionNotes: 'Smart boards commissioned and tested',
+        evidenceIds: ['doc-se'],
+      },
+      dept
+    );
+    expect(completedCreate.status).toBe('COMPLETED');
+    expect(completedCreate.progressPercent).toBe(100);
+    expect(completedCreate.completedAt).toBeInstanceOf(Date);
+
+    // Update scope, validation and completion guards.
+    await expect(service.updateActivityStatus('act-out', 'IN_PROGRESS', undefined, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.updateActivityStatus('missing', 'IN_PROGRESS', undefined, dept)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.updateActivityStatus('act-se', 'UNKNOWN', undefined, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.updateActivityStatus('act-se', undefined, undefined, dept, { title: 'ab' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateActivityStatus('act-se', 'IN_PROGRESS', undefined, dept, { dueDate: '2026-11-01', startDate: '2026-12-01' })
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateActivityStatus('act-se', 'IN_PROGRESS', undefined, dept, { responsibleUserId: 'usr-out' })
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateActivityStatus('act-se', 'IN_PROGRESS', undefined, dept, { evidenceIds: ['doc-out'] })
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateActivityStatus('act-se', 'COMPLETED', '0', dept, { completionNotes: 'Completed lab upgrade', evidenceIds: ['doc-se'] })
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateActivityStatus('act-se', 'COMPLETED', '10', dept, { completionNotes: 'Completed lab upgrade' })
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const started = await service.updateActivityStatus('act-se', 'IN PROGRESS', '3', dept, {
+      progressPercent: 50,
+      startDate: '2026-12-01',
+      challenges: '  Vendor delay  ',
+      correctiveActions: 'Escalate to vendor',
+    });
+    expect(started).toMatchObject({
+      status: 'IN_PROGRESS',
+      progressPercent: 50,
+      actualValue: '3',
+      challenges: 'Vendor delay',
+      correctiveActions: 'Escalate to vendor',
+    });
+    expect(started.completedAt).toBeNull();
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ACTIVITY_UPDATED', resourceId: 'act-se' })
+    );
+    // Parent plan completion is the average of its activities: (40 + 100 + 50) / 3.
+    expect(apRepo.rows.find((row) => row.id === 'ap-se')?.progressPercent).toBe(63.33);
+
+    const done = await service.updateActivityStatus('act-se', 'completed', '10', dept, {
+      completionNotes: 'All ten workstations upgraded and verified',
+      evidenceIds: ['doc-se'],
+    });
+    expect(done).toMatchObject({
+      status: 'COMPLETED',
+      progressPercent: 100,
+      actualValue: '10',
+      completionNotes: 'All ten workstations upgraded and verified',
+      evidenceJson: ['doc-se'],
+    });
+    expect(done.completedAt).toBeInstanceOf(Date);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ACTIVITY_COMPLETED', resourceId: 'act-se' })
+    );
+
+    const verified = await service.updateActivityStatus('act-se', undefined, undefined, dean, { verified: true });
+    expect(verified.verifiedById).toBe('u-dean-cci');
+    expect(verified.verifiedAt).toBeInstanceOf(Date);
+    expect(verified.status).toBe('COMPLETED');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ACTIVITY_VERIFIED', resourceId: 'act-se' })
+    );
+
+    // Activity history is scoped and filtered to the activity being inspected.
+    await expect(service.getActivityHistory('act-out', dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.getActivityHistory('missing', dept)).rejects.toBeInstanceOf(NotFoundException);
+    const history = await service.getActivityHistory('act-se', dept);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ id: 'al-1', resourceType: 'PlanActivity', resourceId: 'act-se' });
+  });
+
+  it('records KPI measurements only for own-department KPIs and periods, blocks duplicates and supports returned-measurement corrections', async () => {
+    const { service, kpiRepo, measRepo, auditTrail } = buildDeptReporting({
+      kpis: [
+        {
+          id: 'kpi-1',
+          code: 'SE-KPI-01',
+          name: 'Graduation Rate',
+          orgUnitId: 'org-se',
+          objectiveId: 'obj-se',
+          measurementType: KpiMeasurementType.NUMBER,
+          direction: KpiDirection.HIGHER_IS_BETTER,
+          baselineValue: 0,
+          currentActual: 0,
+          achievementPercent: 0,
+          status: 'critical',
+        },
+        {
+          id: 'kpi-out',
+          code: 'AG-KPI-01',
+          name: 'Other KPI',
+          orgUnitId: 'org-caes',
+          objectiveId: 'obj-out',
+          measurementType: KpiMeasurementType.NUMBER,
+          direction: KpiDirection.HIGHER_IS_BETTER,
+          baselineValue: 0,
+          currentActual: 0,
+          achievementPercent: 0,
+        },
+      ],
+      measurements: [
+        { id: 'km-q1-returned', kpiId: 'kpi-1', periodLabel: 'FY 2026/27 Q1', recordedValue: 60, targetValue: 100, achievementPercent: 60, verificationStatus: 'RETURNED', recordedAt: '2026-10-05', reviewComment: 'Recalculate cohort' },
+        { id: 'km-q1-validated', kpiId: 'kpi-1', periodLabel: 'FY 2026/27 Q1', recordedValue: 70, targetValue: 100, achievementPercent: 70, verificationStatus: 'VALIDATED', recordedAt: '2026-06-30' },
+      ],
+      documents: [
+        { id: 'doc-se', orgUnitId: 'org-se', title: 'Cohort Sheet', verificationStatus: 'VERIFIED' },
+        { id: 'doc-rej', orgUnitId: 'org-se', title: 'Rejected Sheet', verificationStatus: 'REJECTED' },
+        { id: 'doc-out', orgUnitId: 'org-caes', title: 'Other Sheet', verificationStatus: 'PENDING' },
+      ],
+      periods: [
+        { id: 'rp-q1', name: 'FY 2026/27 Q1', status: 'OPEN' },
+        { id: 'rp-q2', name: 'FY 2026/27 Q2', status: 'OPEN' },
+        { id: 'rp-q3', name: 'FY 2026/27 Q3', status: 'CLOSED' },
+      ],
+    });
+    const dept = deptActor();
+    const dto = { periodLabel: 'FY 2026/27 Q2', recordedValue: 50, targetValue: 100, notes: '  Mid-year cohort  ' };
+
+    await expect(service.recordMeasurement('kpi-out', dto, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.recordMeasurement('missing', dto, dept)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, periodLabel: 'FY 2099/00 Q9' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, reportingPeriodId: 'rp-q3' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, recordedValue: -5 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, targetValue: -1 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, evidenceId: 'doc-missing' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, evidenceId: 'doc-out' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordMeasurement('kpi-1', { ...dto, evidenceId: 'doc-rej' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    expect(measRepo.rows).toHaveLength(2);
+
+    const recorded = await service.recordMeasurement(
+      'kpi-1',
+      { ...dto, reportingPeriodId: 'rp-q2', evidenceId: 'doc-se' },
+      dept
+    );
+    expect(recorded.measurement).toMatchObject({
+      kpiId: 'kpi-1',
+      periodLabel: 'FY 2026/27 Q2',
+      reportingPeriodId: 'rp-q2',
+      recordedValue: 50,
+      targetValue: 100,
+      achievementPercent: 50,
+      verificationStatus: 'PENDING',
+      recordedById: 'u-dept-se',
+      notes: 'Mid-year cohort',
+      evidenceId: 'doc-se',
+      supersedesId: null,
+    });
+    expect(recorded.variance).toBe(-50);
+    expect(recorded.status).toBe('CRITICAL');
+    expect(recorded.kpi).toMatchObject({ currentActual: 50, achievementPercent: 50 });
+    expect(kpiRepo.rows.find((row) => row.id === 'kpi-1')).toMatchObject({ currentActual: 50, achievementPercent: 50 });
+    expect(measRepo.rows).toHaveLength(3);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'KPI_MEASURED', resourceId: 'kpi-1', resourceType: 'KPI' })
+    );
+    const q2MeasurementId = (recorded.measurement as Row).id;
+
+    // Duplicate KPI + period measurements are rejected unless correcting a returned measurement.
+    await expect(
+      service.recordMeasurement('kpi-1', { ...dto, periodLabel: '  fy 2026/27   Q2 ' }, dept)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.recordMeasurement('kpi-1', { ...dto, correctionOfId: q2MeasurementId }, dept)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.recordMeasurement('kpi-1', { ...dto, correctionOfId: 'km-q1-returned' }, dept)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.recordMeasurement('kpi-1', { ...dto, periodLabel: 'FY 2026/27 Q1' }, dept)
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      service.recordMeasurement('kpi-1', { ...dto, periodLabel: 'FY 2026/27 Q1', correctionOfId: 'km-q1-validated' }, dept)
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(measRepo.rows).toHaveLength(3);
+
+    const corrected = await service.recordMeasurement(
+      'kpi-1',
+      {
+        periodLabel: 'FY 2026/27 Q1',
+        recordedValue: 80,
+        targetValue: 100,
+        correctionOfId: 'km-q1-returned',
+        notes: 'Corrected cohort denominator',
+      },
+      dept
+    );
+    expect(corrected.measurement).toMatchObject({
+      kpiId: 'kpi-1',
+      periodLabel: 'FY 2026/27 Q1',
+      recordedValue: 80,
+      targetValue: 100,
+      achievementPercent: 80,
+      verificationStatus: 'PENDING',
+      supersedesId: 'km-q1-returned',
+      recordedById: 'u-dept-se',
+    });
+    expect(corrected.status).toBe('ON_TRACK');
+    expect(corrected.kpi).toMatchObject({ currentActual: 80, achievementPercent: 80 });
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'KPI_MEASUREMENT_REVISED', resourceId: 'kpi-1' })
+    );
+
+    // A returned measurement can only be superseded once.
+    await expect(
+      service.recordMeasurement(
+        'kpi-1',
+        { periodLabel: 'FY 2026/27 Q1', recordedValue: 85, targetValue: 100, correctionOfId: 'km-q1-returned' },
+        dept
+      )
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(measRepo.rows).toHaveLength(4);
+
+    await expect(service.getKpiHistory('kpi-out', dept)).rejects.toBeInstanceOf(ForbiddenException);
+    const history = await service.getKpiHistory('kpi-1', dept);
+    expect(history).toHaveLength(4);
+    expect(history.map((row: Row) => row.id)).toEqual(
+      expect.arrayContaining(['km-q1-returned', 'km-q1-validated', q2MeasurementId])
+    );
+  });
+
+  it('runs the full report workflow draft -> submit -> return -> correct -> resubmit -> approve with validation, read-only guards, versioning, notifications and export audit', async () => {
+    const seedReport = (over: Row): Row => ({
+      orgUnitId: 'org-se',
+      objectiveId: 'obj-se',
+      kpiId: 'kpi-1',
+      plannedTarget: 100,
+      actualAchievement: 80,
+      achievementPercent: 80,
+      versionNumber: 1,
+      preparedById: 'u-dept-se',
+      submittedBy: 'Mr. Dawit Bekele',
+      submittedAt: null,
+      reviewedById: null,
+      reviewedAt: null,
+      reviewerComment: null,
+      reportingOfficer: 'Mr. Dawit Bekele',
+      reportingDate: '2026-10-10',
+      evidenceRefs: null,
+      evidenceIds: [],
+      ...narrative,
+      ...over,
+    });
+    const { service, reportRepo, versionRepo, reviewRepo, docRepo, notifRepo, auditTrail } = buildDeptReporting({
+      kpis: [
+        { id: 'kpi-1', code: 'SE-KPI-01', name: 'Graduation Rate', orgUnitId: 'org-se', objectiveId: 'obj-se' },
+        { id: 'kpi-out', code: 'AG-KPI-01', name: 'Other KPI', orgUnitId: 'org-caes', objectiveId: 'obj-out' },
+        { id: 'kpi-misaligned', code: 'SE-KPI-02', name: 'Misaligned KPI', orgUnitId: 'org-se', objectiveId: 'obj-se-other' },
+      ],
+      objectives: [
+        { id: 'obj-se', code: 'OBJ-SE', title: 'SE Objective', assignedUnitId: 'org-se' },
+        { id: 'obj-out', code: 'OBJ-AG', title: 'AG Objective', assignedUnitId: 'org-caes' },
+        { id: 'obj-se-other', code: 'OBJ-SE-2', title: 'Other SE Objective', assignedUnitId: 'org-se' },
+      ],
+      periods: [
+        { id: 'rp-q1', name: 'FY 2026/27 Q1', status: 'OPEN' },
+        { id: 'rp-q2', name: 'FY 2026/27 Q2', status: 'OPEN' },
+        { id: 'rp-q3', name: 'FY 2026/27 Q3', status: 'CLOSED' },
+      ],
+      documents: [
+        { id: 'doc-rep-se', orgUnitId: 'org-se', title: 'Q1 Evidence', originalFilename: 'q1.pdf', verificationStatus: 'VERIFIED', reportId: 'rep-se-draft' },
+        { id: 'doc-se', orgUnitId: 'org-se', title: 'Curriculum Review Minutes', originalFilename: 'minutes.pdf', verificationStatus: 'PENDING', reportId: null },
+        { id: 'doc-rej', orgUnitId: 'org-se', title: 'Rejected Doc', verificationStatus: 'REJECTED', reportId: null },
+        { id: 'doc-out', orgUnitId: 'org-caes', title: 'Other Dept Doc', verificationStatus: 'PENDING', reportId: null },
+      ],
+      reports: [
+        seedReport({
+          id: 'rep-se-draft',
+          code: 'RPT-SE-D1',
+          title: 'SE Midterm Self Assessment',
+          reportType: ReportingPeriodType.MIDTERM,
+          reportingPeriodLabel: 'FY 2026/27 Q1',
+          status: ReportStatus.DRAFT,
+        }),
+        seedReport({
+          id: 'rep-se-approved',
+          code: 'RPT-SE-A1',
+          title: 'SE Annual Report 2025/26',
+          reportType: ReportingPeriodType.ANNUAL,
+          reportingPeriodLabel: 'FY 2025/26 Q4',
+          status: ReportStatus.APPROVED,
+          actualAchievement: 95,
+          achievementPercent: 95,
+          versionNumber: 3,
+        }),
+        seedReport({
+          id: 'rep-se-noev',
+          code: 'RPT-SE-N1',
+          title: 'SE Midterm Without Evidence',
+          reportType: ReportingPeriodType.MIDTERM,
+          reportingPeriodLabel: 'FY 2026/27 Q2',
+          status: ReportStatus.DRAFT,
+        }),
+        seedReport({
+          id: 'rep-se-empty',
+          code: 'RPT-SE-E1',
+          title: 'SE Annual With Missing Narrative',
+          reportType: ReportingPeriodType.ANNUAL,
+          reportingPeriodLabel: 'FY 2026/27 Q1',
+          status: ReportStatus.DRAFT,
+          challenges: '   ',
+          evidenceRefs: ['Signed minutes ref 2026/01'],
+        }),
+        seedReport({
+          id: 'rep-out',
+          code: 'RPT-AG-D1',
+          title: 'AG Draft Report',
+          reportType: ReportingPeriodType.QUARTERLY,
+          reportingPeriodLabel: 'FY 2026/27 Q2',
+          orgUnitId: 'org-caes',
+          objectiveId: 'obj-out',
+          kpiId: 'kpi-out',
+          plannedTarget: 50,
+          actualAchievement: 20,
+          achievementPercent: 40,
+          preparedById: 'u-dept-ag',
+          status: ReportStatus.DRAFT,
+        }),
+      ],
+      versions: [
+        { id: 'ver-se-1', reportId: 'rep-se-draft', versionNumber: 1, status: ReportStatus.DRAFT, snapshotJson: { title: 'SE Midterm Self Assessment' }, changedById: 'u-dept-se', createdAt: new Date('2026-10-01') },
+      ],
+    });
+    const dept = deptActor();
+    const dean = deanActor();
+    const validDto = () => ({
+      title: 'SE Quarterly Performance Report',
+      reportType: ReportingPeriodType.QUARTERLY,
+      reportingPeriodLabel: 'FY 2026/27 Q2',
+      objectiveId: 'obj-se',
+      kpiId: 'kpi-1',
+      plannedTarget: 200,
+      actualAchievement: 150,
+      ...narrative,
+      reportingOfficer: '  Mr. Dawit Bekele  ',
+      reportingDate: '2026-12-20',
+      baselineValue: 40,
+      previousAchievement: 70,
+      implementationProgress: 60,
+      remarks: '  Ready for review  ',
+    });
+
+    // ---------------------------------------------------------------
+    // Field, period, alignment and evidence validation
+    // ---------------------------------------------------------------
+    await expect(service.saveOrUpdateReport({ ...validDto(), title: 'Hey' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), reportingPeriodLabel: 'Not A Period' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), plannedTarget: 0 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), actualAchievement: -1 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    for (const field of ['activitiesCompleted', 'challenges', 'gapReasons', 'correctiveMeasures', 'narrativeSummary'] as const) {
+      await expect(service.saveOrUpdateReport({ ...validDto(), [field]: '   ' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    }
+    await expect(service.saveOrUpdateReport({ ...validDto(), reportingDate: '2026-13-05' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), baselineValue: -2 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), previousAchievement: 250 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), performanceStatus: 'amazing' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), objectiveId: 'obj-out' }, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), kpiId: 'kpi-out' }, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), kpiId: 'kpi-misaligned' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), evidenceIds: ['doc-out'] }, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), evidenceIds: ['doc-rej'] }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveOrUpdateReport({ ...validDto(), evidenceIds: ['doc-missing'] }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    // Closed reporting periods cannot receive new reports.
+    await expect(
+      service.saveOrUpdateReport({ ...validDto(), reportingPeriodLabel: 'FY 2026/27 Q3' }, dept)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportRepo.rows).toHaveLength(5);
+
+    // ---------------------------------------------------------------
+    // Duplicate guard and valid draft creation
+    // ---------------------------------------------------------------
+    await expect(
+      service.saveOrUpdateReport(
+        {
+          ...validDto(),
+          title: 'Duplicate Midterm Report',
+          reportType: ReportingPeriodType.MIDTERM,
+          reportingPeriodLabel: 'FY 2026/27 Q1',
+        },
+        dept
+      )
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const created = await service.saveOrUpdateReport(
+      { ...validDto(), evidenceIds: ['doc-se'], evidenceRefs: ['Minutes ref 2026/12'] },
+      dept
+    );
+    expect(created).toMatchObject({
+      title: 'SE Quarterly Performance Report',
+      reportType: ReportingPeriodType.QUARTERLY,
+      reportingPeriodLabel: 'FY 2026/27 Q2',
+      orgUnitId: 'org-se',
+      objectiveId: 'obj-se',
+      kpiId: 'kpi-1',
+      status: ReportStatus.DRAFT,
+      plannedTarget: 200,
+      actualAchievement: 150,
+      achievementPercent: 75,
+      versionNumber: 1,
+      reportingOfficer: 'Mr. Dawit Bekele',
+      reportingDate: '2026-12-20',
+      baselineValue: 40,
+      previousAchievement: 70,
+      implementationProgress: 60,
+      performanceStatus: 'at_risk',
+      preparedById: 'u-dept-se',
+      remarks: 'Ready for review',
+    });
+    expect((created as Row).evidenceRefs).toEqual(['Minutes ref 2026/12']);
+    const createdId = (created as Row).id as string;
+    expect(reportRepo.rows.some((row) => row.id === createdId)).toBe(true);
+    expect(versionRepo.rows.filter((row) => row.reportId === createdId)).toHaveLength(1);
+    expect(docRepo.rows.find((row) => row.id === 'doc-se')?.reportId).toBe(createdId);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_CREATED', resourceId: createdId, resourceType: 'PerformanceReport' })
+    );
+    await expect(service.saveOrUpdateReport(validDto(), dept)).rejects.toBeInstanceOf(ConflictException);
+
+    // ---------------------------------------------------------------
+    // Draft edit, out-of-scope and immutable record guards
+    // ---------------------------------------------------------------
+    const draftEditDto = {
+      ...validDto(),
+      id: 'rep-se-draft',
+      title: 'SE Midterm Self Assessment (Revised)',
+      reportType: ReportingPeriodType.MIDTERM,
+      reportingPeriodLabel: 'FY 2026/27 Q1',
+      plannedTarget: 100,
+      actualAchievement: 85,
+      reportingOfficer: '',
+      reportingDate: '',
+      baselineValue: undefined,
+      previousAchievement: undefined,
+      implementationProgress: undefined,
+      remarks: '',
+    };
+    const edited = await service.saveOrUpdateReport(draftEditDto, dept);
+    expect(edited).toMatchObject({
+      id: 'rep-se-draft',
+      status: ReportStatus.DRAFT,
+      actualAchievement: 85,
+      achievementPercent: 85,
+      versionNumber: 2,
+      performanceStatus: 'on_track',
+    });
+    expect(versionRepo.rows.filter((row) => row.reportId === 'rep-se-draft')).toHaveLength(2);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_UPDATED', resourceId: 'rep-se-draft' })
+    );
+
+    await expect(
+      service.saveOrUpdateReport({ ...draftEditDto, id: 'rep-out', title: 'Cross-department edit attempt' }, dept)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-out')?.title).toBe('AG Draft Report');
+    await expect(
+      service.saveOrUpdateReport(
+        { ...draftEditDto, id: 'rep-se-approved', title: 'Attempt to rewrite approved report' },
+        dept
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-approved')?.title).toBe('SE Annual Report 2025/26');
+    await expect(
+      service.saveOrUpdateReport({ ...draftEditDto, id: 'missing-report', title: 'Missing report update' }, dept)
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    // ---------------------------------------------------------------
+    // Submission validation, read-only after submission, no self review
+    // ---------------------------------------------------------------
+    await expect(service.submitReport('missing', dept)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.submitReport('rep-out', dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.submitReport('rep-se-approved', dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.submitReport('rep-se-noev', dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.submitReport('rep-se-empty', dept)).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')?.status).toBe(ReportStatus.DRAFT);
+
+    const submitted = await service.submitReport('rep-se-draft', dept);
+    expect(submitted).toMatchObject({ id: 'rep-se-draft', status: ReportStatus.SUBMITTED });
+    expect((submitted as Row).submittedAt).toBeInstanceOf(Date);
+    expect((submitted as Row).reviewedById).toBeNull();
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')?.status).toBe(ReportStatus.SUBMITTED);
+    expect(
+      versionRepo.rows.filter((row) => row.reportId === 'rep-se-draft' && row.status === ReportStatus.SUBMITTED)
+    ).toHaveLength(1);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_SUBMITTED', resourceId: 'rep-se-draft' })
+    );
+    expect(
+      notifRepo.rows.some((row) => row.targetRole === CoreActorRole.COLLEGE_DEAN_DIRECTORATE_HEAD)
+    ).toBe(true);
+    expect(
+      notifRepo.rows.some((row) => row.targetRole === CoreActorRole.STRATEGIC_PLANNING_DEVELOPMENT_OFFICE)
+    ).toBe(true);
+
+    // Submitted reports are read-only until returned.
+    await expect(
+      service.saveOrUpdateReport({ ...draftEditDto, actualAchievement: 90, title: 'Edit after submission' }, dept)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')?.actualAchievement).toBe(85);
+    await expect(service.submitReport('rep-se-draft', dept)).rejects.toBeInstanceOf(BadRequestException);
+
+    // Department Heads can never review or approve their own reports.
+    await expect(
+      service.reviewReport('rep-se-draft', { decision: ReportStatus.APPROVED, comment: 'Self approval attempt' }, dept)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.reviewReport('rep-se-draft', { decision: ReportStatus.RETURNED, comment: 'Self return attempt' }, dept)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')?.status).toBe(ReportStatus.SUBMITTED);
+
+    // ---------------------------------------------------------------
+    // Dean review -> returned for correction
+    // ---------------------------------------------------------------
+    await expect(
+      service.reviewReport('rep-se-draft', { decision: ReportStatus.RETURNED, comment: ' bad ' }, dean)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.reviewReport(
+        'rep-se-draft',
+        { decision: ReportStatus.APPROVED, comment: 'Out of scope approval' },
+        deanActor({ orgUnitId: 'org-caes', subordinateOrgUnitIds: [] })
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')?.status).toBe(ReportStatus.SUBMITTED);
+
+    const returned = await service.reviewReport(
+      'rep-se-draft',
+      { decision: ReportStatus.RETURNED, comment: '  Clarify Q1 variance in the narrative.  ' },
+      dean
+    );
+    expect(returned).toMatchObject({
+      status: ReportStatus.RETURNED,
+      reviewedById: 'u-dean-cci',
+      reviewerComment: 'Clarify Q1 variance in the narrative.',
+    });
+    expect((returned as Row).reviewedAt).toBeInstanceOf(Date);
+    expect(reviewRepo.rows.filter((row) => row.reportId === 'rep-se-draft')).toHaveLength(1);
+    expect(reviewRepo.rows[0]).toMatchObject({
+      reviewerId: 'u-dean-cci',
+      decision: ReportStatus.RETURNED,
+      comment: 'Clarify Q1 variance in the narrative.',
+    });
+    expect(
+      versionRepo.rows.some((row) => row.reportId === 'rep-se-draft' && row.status === ReportStatus.RETURNED)
+    ).toBe(true);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_RETURNED', resourceId: 'rep-se-draft' })
+    );
+    expect(
+      notifRepo.rows.some(
+        (row) =>
+          row.targetRole === CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON &&
+          row.title === 'Report Returned for Correction'
+      )
+    ).toBe(true);
+
+    // ---------------------------------------------------------------
+    // Correct returned report and resubmit (version preserved)
+    // ---------------------------------------------------------------
+    const corrected = await service.saveOrUpdateReport(
+      {
+        ...draftEditDto,
+        title: 'SE Midterm Self Assessment (Corrected)',
+        actualAchievement: 88,
+        challenges: 'Shortage of lab demonstrators; Q1 practical sessions delayed by two weeks.',
+      },
+      dept
+    );
+    expect(corrected).toMatchObject({
+      id: 'rep-se-draft',
+      status: ReportStatus.RETURNED,
+      actualAchievement: 88,
+      achievementPercent: 88,
+      versionNumber: 3,
+    });
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')?.status).toBe(ReportStatus.RETURNED);
+
+    const resubmitted = await service.submitReport('rep-se-draft', dept);
+    expect(resubmitted).toMatchObject({
+      id: 'rep-se-draft',
+      status: ReportStatus.RESUBMITTED,
+      reviewedById: null,
+      reviewedAt: null,
+      reviewerComment: null,
+    });
+    expect(versionRepo.rows.some((row) => row.reportId === 'rep-se-draft' && row.status === ReportStatus.RESUBMITTED)).toBe(true);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_RESUBMITTED', resourceId: 'rep-se-draft' })
+    );
+    await expect(service.submitReport('rep-se-draft', dept)).rejects.toBeInstanceOf(BadRequestException);
+
+    // ---------------------------------------------------------------
+    // Review permissions, under-review, approval and post-approval immutability
+    // ---------------------------------------------------------------
+    const reviewerOnly = deanActor({ permissions: ['reports:view', 'reports:review'] });
+    await expect(
+      service.reviewReport(
+        'rep-se-draft',
+        { decision: ReportStatus.APPROVED, comment: 'Approval without approve permission' },
+        reviewerOnly
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.reviewReport(
+        'rep-se-draft',
+        { decision: ReportStatus.APPROVED, comment: 'Preparer self approval' },
+        deanActor({ userId: 'u-dept-se' })
+      )
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const underReview = await service.reviewReport('rep-se-draft', { decision: ReportStatus.UNDER_REVIEW }, dean);
+    expect(underReview).toMatchObject({ status: ReportStatus.UNDER_REVIEW, reviewedById: 'u-dean-cci' });
+
+    const approved = await service.reviewReport(
+      'rep-se-draft',
+      { decision: ReportStatus.APPROVED, comment: 'Verified and approved for SPDO consolidation.' },
+      dean
+    );
+    expect(approved).toMatchObject({ status: ReportStatus.APPROVED, reviewedById: 'u-dean-cci' });
+    expect(versionRepo.rows.some((row) => row.reportId === 'rep-se-draft' && row.status === ReportStatus.APPROVED)).toBe(true);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REPORT_APPROVED', resourceId: 'rep-se-draft' })
+    );
+
+    // Approved records are immutable and cannot be re-submitted or edited.
+    await expect(
+      service.saveOrUpdateReport({ ...draftEditDto, actualAchievement: 99, title: 'Post-approval edit attempt' }, dept)
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.submitReport('rep-se-draft', dept)).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportRepo.rows.find((row) => row.id === 'rep-se-draft')).toMatchObject({
+      status: ReportStatus.APPROVED,
+      actualAchievement: 88,
+      title: 'SE Midterm Self Assessment (Corrected)',
+    });
+
+    // ---------------------------------------------------------------
+    // History, version traceability and scoped exports with audit
+    // ---------------------------------------------------------------
+    const history = await service.getReportHistory('rep-se-draft', dept);
+    expect(history.reportId).toBe('rep-se-draft');
+    expect(history.versions.map((row: Row) => row.status)).toEqual(
+      expect.arrayContaining([
+        ReportStatus.DRAFT,
+        ReportStatus.SUBMITTED,
+        ReportStatus.RETURNED,
+        ReportStatus.RESUBMITTED,
+        ReportStatus.UNDER_REVIEW,
+        ReportStatus.APPROVED,
+      ])
+    );
+    expect(history.reviews).toHaveLength(3);
+    expect(history.reviews.map((row: Row) => row.decision)).toEqual(
+      expect.arrayContaining([ReportStatus.RETURNED, ReportStatus.UNDER_REVIEW, ReportStatus.APPROVED])
+    );
+    await expect(service.getReportHistory('rep-out', dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.getReportHistory('missing', dept)).rejects.toBeInstanceOf(NotFoundException);
+
+    const csvRes = { setHeader: jest.fn(), send: jest.fn() };
+    await expect(service.exportReportFile('rep-out', 'csv', csvRes as any, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.exportReportFile('missing', 'csv', csvRes as any, dept)).rejects.toBeInstanceOf(NotFoundException);
+    await service.exportReportFile('rep-se-draft', 'csv', csvRes as any, dept);
+    expect(csvRes.setHeader).toHaveBeenCalledWith('Content-Type', 'text/csv');
+    expect(String(csvRes.send.mock.calls[0][0])).toContain('SE Midterm Self Assessment (Corrected)');
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'REPORT_EXPORTED',
+        resourceId: 'rep-se-draft',
+        summary: expect.stringContaining('CSV'),
+      })
+    );
+
+    const xlsxRes = { setHeader: jest.fn(), send: jest.fn() };
+    await service.exportReportFile('rep-se-draft', 'xlsx', xlsxRes as any, dept);
+    expect(xlsxRes.setHeader).toHaveBeenCalledWith(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    expect(xlsxRes.send).toHaveBeenCalled();
+  });
+
+  it('validates, versions, sanitizes, verifies and scopes departmental evidence including milestone links', async () => {
+    const seedDoc = (over: Row): Row => ({
+      orgUnitId: 'org-se',
+      version: 1,
+      versionHistory: null,
+      uploadedById: 'u-dept-se',
+      uploadedAt: '2026-10-01T10:00:00.000Z',
+      verificationStatus: 'PENDING',
+      notes: null,
+      reviewComment: null,
+      reportId: null,
+      ...over,
+    });
+    const { service, docRepo, notifRepo, auditTrail } = buildDeptOperations({
+      documents: [
+        seedDoc({
+          id: 'doc-existing',
+          title: 'Lab Equipment Photo',
+          originalFilename: 'lab.jpg',
+          storagePath: 'metadata/secret-lab.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 102400,
+        }),
+        seedDoc({
+          id: 'doc-under-review',
+          title: 'Review Doc',
+          originalFilename: 'review.pdf',
+          storagePath: 'metadata/review.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 50000,
+          uploadedById: 'u-other-uploader',
+        }),
+        seedDoc({
+          id: 'doc-out',
+          title: 'AG Field Photo',
+          originalFilename: 'field.jpg',
+          storagePath: 'metadata/field.jpg',
+          orgUnitId: 'org-caes',
+          uploadedById: 'u-dept-ag',
+        }),
+      ],
+      reports: [
+        { id: 'rep-se', orgUnitId: 'org-se', title: 'SE Report' },
+        { id: 'rep-approved', orgUnitId: 'org-se', title: 'SE Approved Report', status: 'APPROVED' },
+        { id: 'rep-out', orgUnitId: 'org-caes', title: 'AG Report' },
+      ],
+      kpis: [
+        { id: 'kpi-se', orgUnitId: 'org-se', objectiveId: 'obj-se' },
+        { id: 'kpi-out', orgUnitId: 'org-caes', objectiveId: 'obj-out' },
+      ],
+      objectives: [
+        { id: 'obj-se', assignedUnitId: 'org-se', title: 'SE Objective' },
+        { id: 'obj-out', assignedUnitId: 'org-caes', title: 'AG Objective' },
+      ],
+      activities: [
+        { id: 'act-se', orgUnitId: 'org-se', title: 'SE Activity' },
+        { id: 'act-out', orgUnitId: 'org-caes', title: 'AG Activity' },
+      ],
+    });
+    const dept = deptActor();
+    const dean = deanActor();
+
+    // Scope and metadata validation.
+    await expect(
+      service.saveDocumentMetadata({ title: 'Out of scope upload', fileName: 'x.pdf', orgUnitId: 'org-caes' }, dept)
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.saveDocumentMetadata({ title: '   ', fileName: 'x.pdf' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'No file name', fileName: '  ' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'x'.repeat(201), fileName: 'x.pdf' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+
+    // File type, MIME type and size limits.
+    await expect(service.saveDocumentMetadata({ title: 'Executable', fileName: 'setup.exe' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Script', fileName: 'notes.pdf', fileType: 'application/x-msdownload' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Empty File', fileName: 'notes.pdf', sizeKb: 0 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Too Large', fileName: 'notes.pdf', sizeKb: 20000 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Negative Size', fileName: 'notes.pdf', sizeKb: -3 }, dept)).rejects.toBeInstanceOf(BadRequestException);
+
+    // Linked records must exist and belong to the same department.
+    await expect(service.saveDocumentMetadata({ title: 'Cross-unit report', fileName: 'x.pdf', reportId: 'rep-out' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Cross-unit KPI', fileName: 'x.pdf', kpiId: 'kpi-out' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Cross-unit objective', fileName: 'x.pdf', objectiveId: 'obj-out' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Cross-unit activity', fileName: 'x.pdf', activityId: 'act-out' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.saveDocumentMetadata({ title: 'Missing KPI', fileName: 'x.pdf', kpiId: 'kpi-missing' }, dept)).rejects.toBeInstanceOf(BadRequestException);
+    expect(docRepo.rows).toHaveLength(3);
+
+    // Valid registration with links and milestone; internal storage path is never returned.
+    const uploaded = await service.saveDocumentMetadata(
+      {
+        title: 'Quarterly Lab Report',
+        fileName: 'lab-report.pdf',
+        fileType: 'application/pdf',
+        sizeKb: 256,
+        orgUnitId: 'org-se',
+        reportId: 'rep-se',
+        kpiId: 'kpi-se',
+        objectiveId: 'obj-se',
+        activityId: 'act-se',
+        milestone: '  Lab phase 1 complete  ',
+        periodLabel: 'FY 2026/27 Q2',
+        description: 'Signed lab report',
+      },
+      dept
+    );
+    expect(uploaded).toMatchObject({
+      title: 'Quarterly Lab Report',
+      originalFilename: 'lab-report.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 256 * 1024,
+      orgUnitId: 'org-se',
+      reportId: 'rep-se',
+      kpiId: 'kpi-se',
+      objectiveId: 'obj-se',
+      activityId: 'act-se',
+      milestone: 'Lab phase 1 complete',
+      periodLabel: 'FY 2026/27 Q2',
+      version: 1,
+      versionHistory: null,
+      uploadedById: 'u-dept-se',
+      verificationStatus: 'PENDING',
+    });
+    expect('storagePath' in (uploaded as Row)).toBe(false);
+    expect(docRepo.rows.find((row) => row.id === (uploaded as Row).id)?.storagePath).toMatch(/^metadata\//);
+    expect(auditTrail.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'EVIDENCE_UPLOADED',
+        resourceType: 'Document',
+        resourceId: (uploaded as Row).id,
+      })
+    );
+
+    // Re-uploading the same evidence title for the same report creates a new version and keeps history.
+    const v2 = await service.saveDocumentMetadata(
+      {
+        title: 'Quarterly Lab Report',
+        fileName: 'lab-report-v2.pdf',
+        fileType: 'application/pdf',
+        sizeKb: 300,
+        reportId: 'rep-se',
+        notes: '  Updated with external examiner signature  ',
+      },
+      dept
+    );
+    expect(v2).toMatchObject({
+      version: 2,
+      originalFilename: 'lab-report-v2.pdf',
+      verificationStatus: 'PENDING',
+      notes: 'Updated with external examiner signature',
+    });
+    expect('storagePath' in (v2 as Row)).toBe(false);
+    const versionHistory = (v2 as Row).versionHistory as Row[];
+    expect(versionHistory).toHaveLength(1);
+    expect(versionHistory[0]).toMatchObject({ version: 1, fileName: 'lab-report.pdf', uploadedBy: 'u-dept-se' });
+
+    // Listing is department scoped and sanitized.
+    const listed = await service.listDocuments(dept);
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.every((doc: Row) => doc.orgUnitId === 'org-se')).toBe(true);
+    expect(listed.some((doc: Row) => doc.id === 'doc-out')).toBe(false);
+    expect(listed.every((doc: Row) => !('storagePath' in doc))).toBe(true);
+    expect(listed.some((doc: Row) => doc.title === 'Quarterly Lab Report' && doc.version === 2)).toBe(true);
+
+    // Binary upload path validates files, checks links and returns sanitized metadata.
+    await expect(
+      service.saveUploadedDocument(
+        { originalname: 'payload.exe', mimetype: 'application/octet-stream', size: 1024, path: 'tmp/payload.exe' } as any,
+        { title: 'Bad file' },
+        dept
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.saveUploadedDocument(
+        { originalname: 'evidence.pdf', mimetype: 'application/pdf', size: 2048, path: 'tmp/evidence.pdf' } as any,
+        { title: '   ' },
+        dept
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.saveUploadedDocument(
+        { originalname: 'evidence.pdf', mimetype: 'application/pdf', size: 2048, path: 'tmp/evidence.pdf' } as any,
+        { title: 'Cross-unit upload', reportId: 'rep-out' },
+        dept
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    const fileDoc = await service.saveUploadedDocument(
+      { originalname: 'signed-sheet.pdf', mimetype: 'application/pdf', size: 2048, path: 'uploads/private/signed-sheet.pdf' } as any,
+      { title: 'Signed Sheet', reportId: 'rep-se', milestone: 'Signed by HoD' },
+      dept
+    );
+    expect(fileDoc).toMatchObject({
+      title: 'Signed Sheet',
+      originalFilename: 'signed-sheet.pdf',
+      reportId: 'rep-se',
+      milestone: 'Signed by HoD',
+      orgUnitId: 'org-se',
+      verificationStatus: 'PENDING',
+    });
+    expect('storagePath' in (fileDoc as Row)).toBe(false);
+    expect(docRepo.rows.find((row) => row.id === (fileDoc as Row).id)?.storagePath).toBe(
+      'uploads/private/signed-sheet.pdf'
+    );
+
+    // Department Heads cannot verify evidence they uploaded themselves or anything out of scope.
+    await expect(service.verifyDocument('doc-out', 'VERIFIED' as any, undefined, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.verifyDocument('missing', 'VERIFIED' as any, undefined, dept)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.verifyDocument('doc-existing', 'VERIFIED' as any, undefined, dept)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(docRepo.rows.find((row) => row.id === 'doc-existing')?.verificationStatus).toBe('PENDING');
+    await expect(service.verifyDocument('doc-under-review', 'PENDING' as any, undefined, dept)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.verifyDocument('doc-under-review', 'REJECTED' as any, ' bad ', dept)).rejects.toBeInstanceOf(BadRequestException);
+    const rejected = await service.verifyDocument('doc-under-review', 'REJECTED' as any, '  Illegible signature page  ', dept);
+    expect(rejected).toMatchObject({
+      verificationStatus: 'REJECTED',
+      verifiedById: 'u-dept-se',
+      reviewComment: 'Illegible signature page',
+      notes: 'Illegible signature page',
+    });
+    expect('storagePath' in (rejected as Row)).toBe(false);
+
+    // Dean verification of department evidence notifies the Department Head.
+    const verified = await service.verifyDocument('doc-existing', 'VERIFIED' as any, '  Verified against original  ', dean);
+    expect(verified).toMatchObject({
+      verificationStatus: 'VERIFIED',
+      verifiedById: 'u-dean-cci',
+      reviewComment: 'Verified against original',
+    });
+    expect(
+      notifRepo.rows.some(
+        (row) =>
+          row.targetRole === CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON &&
+          row.title === 'Evidence Verified'
+      )
+    ).toBe(true);
+
+    // Downloads are department scoped and never expose the private storage path.
+    const outRes = { setHeader: jest.fn(), send: jest.fn() };
+    await expect(service.downloadDocument('doc-out', dept, outRes as any)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.downloadDocument('missing', dept, outRes as any)).rejects.toBeInstanceOf(NotFoundException);
+    const res = { setHeader: jest.fn(), send: jest.fn() };
+    await service.downloadDocument('doc-existing', dept, res as any);
+    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/plain; charset=utf-8');
+    const body = String(res.send.mock.calls[0][0]);
+    expect(body).toContain('Lab Equipment Photo');
+    expect(body).toContain('Version: v1');
+    expect(body).toContain('Verification Status: VERIFIED');
+    expect(body).not.toContain('secret-lab.jpg');
+  });
+});

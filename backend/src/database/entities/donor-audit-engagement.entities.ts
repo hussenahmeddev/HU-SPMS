@@ -221,6 +221,9 @@ export class DocumentEntity {
   @Column({ name: 'activity_id', type: 'varchar', length: 36, nullable: true })
   activityId: string | null;
 
+  @Column({ name: 'milestone', type: 'varchar', length: 220, nullable: true })
+  milestone: string | null;
+
   @Column({ name: 'period_label', type: 'varchar', length: 120, nullable: true })
   periodLabel: string | null;
 

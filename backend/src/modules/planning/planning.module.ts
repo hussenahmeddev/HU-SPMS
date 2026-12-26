@@ -6,13 +6,14 @@ import {
   Get,
   Injectable,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsArray, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
 import { DataSource, Repository } from 'typeorm';
 import { v4 as uuid } from 'uuid';
 import {
@@ -35,7 +36,12 @@ import {
   StrategicPlanEntity,
   StrategicPlanVersionEntity,
 } from '../../database/entities/planning.entities';
-import { NotificationEntity } from '../../database/entities/donor-audit-engagement.entities';
+import {
+  AuditLogEntity,
+  DocumentEntity,
+  NotificationEntity,
+} from '../../database/entities/donor-audit-engagement.entities';
+import { UserEntity } from '../../database/entities/identity.entities';
 
 export class CreateStrategicPlanDto {
   @IsString() code: string;
@@ -106,10 +112,33 @@ export class CreateActivityDto {
   @IsString() deliverable: string;
   @IsString() targetValue: string;
   @IsOptional() @IsString() actualValue?: string;
+  @IsOptional() @IsString() startDate?: string;
   @IsString() dueDate: string;
   @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsString() responsibleUserId?: string;
   @IsOptional() @IsNumber() @Min(0) @Max(100) progressPercent?: number;
   @IsOptional() @IsArray() @IsString({ each: true }) evidenceIds?: string[];
+  @IsOptional() @IsString() challenges?: string;
+  @IsOptional() @IsString() correctiveActions?: string;
+  @IsOptional() @IsString() completionNotes?: string;
+}
+
+export class UpdateActivityDto {
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsString() title?: string;
+  @IsOptional() @IsString() milestone?: string;
+  @IsOptional() @IsString() deliverable?: string;
+  @IsOptional() @IsString() targetValue?: string;
+  @IsOptional() @IsString() actualValue?: string;
+  @IsOptional() @IsString() startDate?: string;
+  @IsOptional() @IsString() dueDate?: string;
+  @IsOptional() @IsString() responsibleUserId?: string;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) progressPercent?: number;
+  @IsOptional() @IsArray() @IsString({ each: true }) evidenceIds?: string[];
+  @IsOptional() @IsString() challenges?: string;
+  @IsOptional() @IsString() correctiveActions?: string;
+  @IsOptional() @IsString() completionNotes?: string;
+  @IsOptional() @IsBoolean() verified?: boolean;
 }
 
 export class UpdateObjectiveProgressDto {
@@ -133,7 +162,16 @@ export class PlanningService {
     @InjectRepository(ActionPlanEntity) private readonly apRepo: Repository<ActionPlanEntity>,
     @InjectRepository(ActionPlanActivityEntity) private readonly actRepo: Repository<ActionPlanActivityEntity>,
     private readonly auditTrail: AuditTrailService,
-    @InjectRepository(NotificationEntity) private readonly notifRepo?: Repository<NotificationEntity>
+    @InjectRepository(NotificationEntity) private readonly notifRepo?: Repository<NotificationEntity>,
+    @Optional()
+    @InjectRepository(DocumentEntity)
+    private readonly docRepo?: Repository<DocumentEntity>,
+    @Optional()
+    @InjectRepository(UserEntity)
+    private readonly userRepo?: Repository<UserEntity>,
+    @Optional()
+    @InjectRepository(AuditLogEntity)
+    private readonly auditLogRepo?: Repository<AuditLogEntity>
   ) {}
 
   /**
@@ -524,52 +562,301 @@ export class PlanningService {
     return saved;
   }
 
+  private static readonly ACTIVITY_STATUSES = [
+    'PENDING',
+    'IN_PROGRESS',
+    'COMPLETED',
+    'DELAYED',
+    'OVERDUE',
+    'CANCELLED',
+  ];
+
+  private normalizeActivityStatus(status?: string): string {
+    const normalized = String(status || '').trim().toUpperCase().replace(/\s+/g, '_');
+    const mapped = normalized === 'NOT_STARTED' ? 'PENDING' : normalized;
+    if (!PlanningService.ACTIVITY_STATUSES.includes(mapped)) {
+      throw new BadRequestException(
+        'Activity status must be one of PENDING, IN_PROGRESS, COMPLETED, DELAYED, OVERDUE or CANCELLED.'
+      );
+    }
+    return mapped;
+  }
+
+  private assertIsoDate(value: string, label: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(new Date(`${value}T00:00:00Z`).getTime())) {
+      throw new BadRequestException(`${label} must be a valid date (YYYY-MM-DD).`);
+    }
+  }
+
+  private async assertEvidenceBelongsToUnit(evidenceIds: string[] | undefined, orgUnitId: string) {
+    if (!evidenceIds || !evidenceIds.length) return;
+    const unique = Array.from(new Set(evidenceIds.map((value) => String(value || '').trim()).filter(Boolean)));
+    if (!unique.length || !this.docRepo) return;
+    for (const evidenceId of unique) {
+      const doc = await this.docRepo.findOne({ where: { id: evidenceId } });
+      if (!doc) throw new BadRequestException(`Evidence document ${evidenceId} was not found.`);
+      if (doc.orgUnitId !== orgUnitId) {
+        throw new BadRequestException('Evidence documents must belong to the same department as the activity.');
+      }
+      if (String(doc.verificationStatus || '').toUpperCase() === 'REJECTED') {
+        throw new BadRequestException(`Evidence document "${doc.title}" was rejected and cannot be linked.`);
+      }
+    }
+  }
+
+  private async resolveResponsibleUser(
+    responsibleUserId: string | undefined,
+    orgUnitId: string,
+    fallbackUserId: string
+  ): Promise<string> {
+    const target = (responsibleUserId || '').trim() || fallbackUserId;
+    if (target !== fallbackUserId && this.userRepo) {
+      const account = await this.userRepo.findOne({ where: { id: target } });
+      if (!account) throw new BadRequestException('Assigned staff member was not found.');
+      if (account.orgUnitId !== orgUnitId) {
+        throw new BadRequestException('Activities can only be assigned to staff in your own department.');
+      }
+      if (String(account.status || '').toUpperCase() === 'SUSPENDED') {
+        throw new BadRequestException('Suspended staff accounts cannot be assigned activities.');
+      }
+    }
+    return target;
+  }
+
+  /**
+   * Department focal persons must supply completion notes, an actual achievement
+   * value and at least one supporting evidence document before an activity can
+   * be marked Completed.
+   */
+  private assertCompletionRequirements(params: {
+    completionNotes?: string | null;
+    evidenceIds?: string[] | null;
+    actualValue?: string | null;
+  }) {
+    const notes = (params.completionNotes || '').trim();
+    if (notes.length < 5) {
+      throw new BadRequestException(
+        'Completion notes (at least 5 characters) are required before marking an activity as completed.'
+      );
+    }
+    if (!params.evidenceIds || params.evidenceIds.filter(Boolean).length === 0) {
+      throw new BadRequestException(
+        'At least one supporting evidence document must be linked before marking an activity as completed.'
+      );
+    }
+    const actual = String(params.actualValue ?? '').trim();
+    if (!actual || actual === '0') {
+      throw new BadRequestException(
+        'The actual achievement value is required before marking an activity as completed.'
+      );
+    }
+  }
+
+  private async syncParentPlan(planId: string) {
+    const siblings = await this.actRepo.find({ where: { actionPlanId: planId } });
+    if (!siblings.length) return;
+    const avgProgress = Number(
+      (siblings.reduce((sum, a) => sum + Number(a.progressPercent || 0), 0) / siblings.length).toFixed(2)
+    );
+    const plan = await this.apRepo.findOne({ where: { id: planId } });
+    if (!plan) return;
+    plan.progressPercent = avgProgress;
+    const statuses = siblings.map((a) => String(a.status).toUpperCase());
+    if (statuses.every((s) => s === 'COMPLETED' || s === 'CANCELLED')) {
+      plan.status = 'COMPLETED';
+    } else if (statuses.some((s) => s === 'OVERDUE')) {
+      plan.status = 'OVERDUE';
+    } else if (String(plan.status).toUpperCase() !== 'DRAFT') {
+      plan.status = 'ACTIVE';
+    }
+    await this.apRepo.save(plan);
+  }
+
   async createActivity(dto: CreateActivityDto, actor: AuthenticatedUser) {
+    if (!dto.title?.trim() || !dto.milestone?.trim() || !dto.deliverable?.trim() || !dto.targetValue?.trim()) {
+      throw new BadRequestException('Activity title, milestone, deliverable and target value are required.');
+    }
+    this.assertUnitInScope(actor, dto.orgUnitId, 'create activities');
+    const plan = await this.apRepo.findOne({ where: { id: dto.actionPlanId } });
+    if (!plan) throw new NotFoundException('Action plan not found');
+    this.assertUnitInScope(actor, plan.orgUnitId, 'create activities');
+    if (plan.orgUnitId !== dto.orgUnitId) {
+      throw new BadRequestException('Activity must be created under an action plan of your own department.');
+    }
+
+    const status = this.normalizeActivityStatus(
+      dto.status || (dto.progressPercent && dto.progressPercent > 0 ? 'IN_PROGRESS' : 'PENDING')
+    );
+    this.assertIsoDate(dto.dueDate, 'Due date');
+    if (dto.startDate) {
+      this.assertIsoDate(dto.startDate, 'Start date');
+      if (dto.startDate > dto.dueDate) {
+        throw new BadRequestException('Start date cannot be after the due date.');
+      }
+    }
+    await this.assertEvidenceBelongsToUnit(dto.evidenceIds, plan.orgUnitId);
+    const responsibleUserId = await this.resolveResponsibleUser(dto.responsibleUserId, plan.orgUnitId, actor.userId);
+    const evidenceIds = Array.from(new Set((dto.evidenceIds || []).filter(Boolean)));
+
+    if (
+      status === 'COMPLETED' &&
+      actor.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)
+    ) {
+      this.assertCompletionRequirements({
+        completionNotes: dto.completionNotes,
+        evidenceIds,
+        actualValue: dto.actualValue,
+      });
+    }
+
+    const planStart = plan.plannedStart ? String(plan.plannedStart).slice(0, 10) : null;
     const saved = await this.actRepo.save(
       this.actRepo.create({
         id: uuid(),
-        ...dto,
-        actualValue: dto.actualValue || '0',
-        status: dto.status || 'IN_PROGRESS',
-        responsibleUserId: actor.userId,
-        progressPercent: dto.progressPercent ?? (dto.status === 'COMPLETED' ? 100 : 0),
-        evidenceJson: dto.evidenceIds?.length ? dto.evidenceIds : null,
+        actionPlanId: plan.id,
+        orgUnitId: dto.orgUnitId,
+        responsibleUserId,
+        title: dto.title.trim(),
+        milestone: dto.milestone.trim(),
+        deliverable: dto.deliverable.trim(),
+        targetValue: dto.targetValue.trim(),
+        actualValue: dto.actualValue?.trim() || '0',
+        startDate: dto.startDate || planStart,
+        dueDate: dto.dueDate,
+        status,
+        progressPercent: dto.progressPercent ?? (status === 'COMPLETED' ? 100 : 0),
+        evidenceJson: evidenceIds.length ? evidenceIds : null,
+        challenges: dto.challenges?.trim() || null,
+        correctiveActions: dto.correctiveActions?.trim() || null,
+        completionNotes: dto.completionNotes?.trim() || null,
+        completedAt: status === 'COMPLETED' ? new Date() : null,
+        verifiedById: null,
+        verifiedAt: null,
+        managerComment: null,
+        feedbackType: null,
+        feedbackAt: null,
+        feedbackById: null,
       })
     );
+    await this.syncParentPlan(plan.id);
     await this.auditTrail.log({
       userId: actor.userId,
       actorName: actor.fullName,
       action: 'ACTIVITY_CREATED',
       resourceType: 'PlanActivity',
       resourceId: saved.id,
-      summary: `Added activity ${saved.title}.`,
+      summary: `Added activity ${saved.title} (${status}) due ${saved.dueDate}.`,
     });
     return saved;
   }
 
   async updateActivityStatus(
     id: string,
-    status: string,
+    status: string | undefined,
     actualValue?: string,
     actor?: AuthenticatedUser,
-    extras?: { progressPercent?: number; evidenceIds?: string[]; verified?: boolean }
+    extras?: {
+      progressPercent?: number;
+      evidenceIds?: string[];
+      verified?: boolean;
+      title?: string;
+      milestone?: string;
+      deliverable?: string;
+      targetValue?: string;
+      startDate?: string;
+      dueDate?: string;
+      responsibleUserId?: string;
+      challenges?: string;
+      correctiveActions?: string;
+      completionNotes?: string;
+    }
   ) {
     const act = await this.actRepo.findOne({ where: { id } });
     if (!act) throw new NotFoundException('Activity not found');
     if (actor) this.assertUnitInScope(actor, act.orgUnitId, 'update activity');
-    const normalizedStatus = String(status || '').toUpperCase();
-    if (!['PENDING', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE'].includes(normalizedStatus)) {
-      throw new BadRequestException('Invalid activity status.');
+
+    const hasStatus = status !== undefined && status !== null && String(status).trim() !== '';
+    const normalizedStatus = hasStatus
+      ? this.normalizeActivityStatus(status)
+      : String(act.status || 'PENDING').toUpperCase();
+
+    const nextTitle = extras?.title !== undefined ? extras.title.trim() : act.title;
+    if (nextTitle.length < 3) throw new BadRequestException('Activity title must be at least 3 characters.');
+    const nextMilestone = extras?.milestone !== undefined ? extras.milestone.trim() : act.milestone;
+    if (!nextMilestone) throw new BadRequestException('Activity milestone is required.');
+    const nextDeliverable = extras?.deliverable !== undefined ? extras.deliverable.trim() : act.deliverable;
+    if (!nextDeliverable) throw new BadRequestException('Activity deliverable is required.');
+    const nextTarget = extras?.targetValue !== undefined ? extras.targetValue.trim() : act.targetValue;
+    if (!nextTarget) throw new BadRequestException('Activity target value is required.');
+
+    const nextStart = extras?.startDate !== undefined ? extras.startDate : act.startDate;
+    const nextDue = extras?.dueDate !== undefined ? extras.dueDate : act.dueDate;
+    if (nextDue) this.assertIsoDate(String(nextDue).slice(0, 10), 'Due date');
+    const startIso = nextStart ? String(nextStart).slice(0, 10) : null;
+    const dueIso = nextDue ? String(nextDue).slice(0, 10) : null;
+    if (startIso) {
+      this.assertIsoDate(startIso, 'Start date');
+      if (dueIso && startIso > dueIso) {
+        throw new BadRequestException('Start date cannot be after the due date.');
+      }
     }
-    act.status = normalizedStatus;
-    if (actualValue !== undefined) act.actualValue = actualValue;
+
+    if (extras?.evidenceIds !== undefined) {
+      await this.assertEvidenceBelongsToUnit(extras.evidenceIds, act.orgUnitId);
+    }
+    const nextEvidence =
+      extras?.evidenceIds !== undefined
+        ? Array.from(new Set(extras.evidenceIds.filter(Boolean)))
+        : ((act.evidenceJson as string[] | null) || []).filter(Boolean);
+    const nextActual = actualValue !== undefined ? String(actualValue).trim() : String(act.actualValue || '0');
+    const nextNotes =
+      extras?.completionNotes !== undefined ? String(extras.completionNotes).trim() : (act.completionNotes || '');
+
+    let nextResponsible = act.responsibleUserId;
+    if (extras?.responsibleUserId !== undefined && actor) {
+      nextResponsible = await this.resolveResponsibleUser(extras.responsibleUserId, act.orgUnitId, actor.userId);
+    }
+
+    const isDeptHead = Boolean(
+      actor?.roles.includes(CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON)
+    );
+    if (normalizedStatus === 'COMPLETED' && isDeptHead) {
+      this.assertCompletionRequirements({
+        completionNotes: nextNotes,
+        evidenceIds: nextEvidence,
+        actualValue: nextActual,
+      });
+    }
+
+    Object.assign(act, {
+      status: normalizedStatus,
+      title: nextTitle,
+      milestone: nextMilestone,
+      deliverable: nextDeliverable,
+      targetValue: nextTarget,
+      actualValue: nextActual || '0',
+      startDate: startIso,
+      dueDate: dueIso || act.dueDate,
+      responsibleUserId: nextResponsible,
+      completionNotes: nextNotes || null,
+      challenges:
+        extras?.challenges !== undefined ? extras.challenges.trim() || null : act.challenges,
+      correctiveActions:
+        extras?.correctiveActions !== undefined
+          ? extras.correctiveActions.trim() || null
+          : act.correctiveActions,
+      evidenceJson: nextEvidence.length ? nextEvidence : null,
+    });
+
     if (extras?.progressPercent !== undefined) {
       act.progressPercent = extras.progressPercent;
     } else if (normalizedStatus === 'COMPLETED') {
       act.progressPercent = 100;
     }
-    if (extras?.evidenceIds !== undefined) {
-      act.evidenceJson = extras.evidenceIds.length ? extras.evidenceIds : null;
+    if (normalizedStatus === 'COMPLETED') {
+      act.completedAt = act.completedAt || new Date();
+    } else {
+      act.completedAt = null;
     }
     if (extras?.verified && actor) {
       act.verifiedById = actor.userId;
@@ -578,36 +865,35 @@ export class PlanningService {
     const saved = await this.actRepo.save(act);
 
     // Keep the parent action plan completion aligned with its activities.
-    const siblings = await this.actRepo.find({ where: { actionPlanId: saved.actionPlanId } });
-    if (siblings.length) {
-      const avgProgress = Number(
-        (siblings.reduce((sum, a) => sum + Number(a.progressPercent || 0), 0) / siblings.length).toFixed(2)
-      );
-      const plan = await this.apRepo.findOne({ where: { id: saved.actionPlanId } });
-      if (plan) {
-        plan.progressPercent = avgProgress;
-        if (siblings.every((a) => String(a.status).toUpperCase() === 'COMPLETED')) {
-          plan.status = 'COMPLETED';
-        } else if (siblings.some((a) => String(a.status).toUpperCase() === 'OVERDUE')) {
-          plan.status = 'OVERDUE';
-        } else if (plan.status !== 'DRAFT') {
-          plan.status = 'ACTIVE';
-        }
-        await this.apRepo.save(plan);
-      }
-    }
+    await this.syncParentPlan(saved.actionPlanId);
 
     if (actor) {
+      const action = extras?.verified
+        ? 'ACTIVITY_VERIFIED'
+        : normalizedStatus === 'COMPLETED' && hasStatus
+          ? 'ACTIVITY_COMPLETED'
+          : 'ACTIVITY_UPDATED';
       await this.auditTrail.log({
         userId: actor.userId,
         actorName: actor.fullName,
-        action: extras?.verified ? 'ACTIVITY_VERIFIED' : 'ACTIVITY_UPDATED',
+        action,
         resourceType: 'PlanActivity',
         resourceId: saved.id,
-        summary: `${extras?.verified ? 'Verified' : 'Updated'} activity ${saved.title} (${normalizedStatus}).`,
+        summary: `${extras?.verified ? 'Verified' : 'Updated'} activity ${saved.title} (${normalizedStatus}, ${Number(saved.progressPercent || 0)}%)${nextNotes && extras?.completionNotes !== undefined ? ` - ${nextNotes}` : ''}.`,
       });
     }
     return saved;
+  }
+
+  async getActivityHistory(id: string, actor: AuthenticatedUser) {
+    const act = await this.actRepo.findOne({ where: { id } });
+    if (!act) throw new NotFoundException('Activity not found');
+    this.assertUnitInScope(actor, act.orgUnitId, 'view activity history');
+    if (!this.auditLogRepo) return [];
+    return this.auditLogRepo.find({
+      where: { resourceType: 'PlanActivity', resourceId: id },
+      order: { createdAt: 'DESC' },
+    });
   }
 }
 
@@ -749,24 +1035,32 @@ export class PlanningController {
     return this.service.sendActivityFeedback(id, dto, user);
   }
 
+  @Get('activities/:id/history')
+  getActivityHistory(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.getActivityHistory(id, user);
+  }
+
   @Patch('activities/:id')
   @RequirePermissions({ resource: 'action_plans', action: 'update' })
   updateActivity(
     @Param('id') id: string,
-    @Body()
-    body: {
-      status: string;
-      actualValue?: string;
-      progressPercent?: number;
-      evidenceIds?: string[];
-      verified?: boolean;
-    },
+    @Body() body: UpdateActivityDto,
     @CurrentUser() user: AuthenticatedUser
   ) {
     return this.service.updateActivityStatus(id, body.status, body.actualValue, user, {
       progressPercent: body.progressPercent,
       evidenceIds: body.evidenceIds,
       verified: body.verified,
+      title: body.title,
+      milestone: body.milestone,
+      deliverable: body.deliverable,
+      targetValue: body.targetValue,
+      startDate: body.startDate,
+      dueDate: body.dueDate,
+      responsibleUserId: body.responsibleUserId,
+      challenges: body.challenges,
+      correctiveActions: body.correctiveActions,
+      completionNotes: body.completionNotes,
     });
   }
 }

@@ -284,8 +284,17 @@ export class ActionPlanActivityEntity {
   @Column({ name: 'due_date', type: 'date' })
   dueDate: string;
 
+  @Column({ name: 'start_date', type: 'date', nullable: true })
+  startDate: string | null;
+
   @Column({ type: 'varchar', length: 30, default: 'IN_PROGRESS' })
   status: string;
+
+  @Column({ name: 'completion_notes', type: 'text', nullable: true })
+  completionNotes: string | null;
+
+  @Column({ name: 'completed_at', type: 'datetime', nullable: true })
+  completedAt: Date | null;
 
   @Column({ type: 'text', nullable: true })
   challenges: string | null;

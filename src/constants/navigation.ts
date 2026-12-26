@@ -458,8 +458,32 @@ export const ROLE_NAVIGATION: Record<ActorRole, NavItem[]> = {
 
   DEPARTMENT_HEAD: [
     { id: 'dept-dashboard', label: 'Dashboard', path: '/department', icon: 'LayoutDashboard' },
-    { id: 'dept-info', label: 'Department Information', path: '/department/info', icon: 'Building2' },
-    { id: 'dept-objectives', label: 'My Strategic Objectives', path: '/department/objectives', icon: 'Target' },
+    {
+      id: 'dept-info',
+      label: 'Department Information',
+      path: '/department/info',
+      icon: 'Building2',
+      children: [
+        { label: 'Department Profile', path: '/department/info' },
+        { label: 'Department Structure', path: '/department/info/structure' },
+        { label: 'Assigned Staff', path: '/department/info/staff' },
+        { label: 'Department Responsibilities', path: '/department/info/responsibilities' },
+        { label: 'Department Strategic Alignment', path: '/department/info/alignment' },
+      ],
+    },
+    {
+      id: 'dept-objectives',
+      label: 'My Strategic Objectives',
+      path: '/department/objectives',
+      icon: 'Target',
+      children: [
+        { label: 'Assigned Objectives', path: '/department/objectives' },
+        { label: 'Objective Details', path: '/department/objectives/details' },
+        { label: 'Objective Progress', path: '/department/objectives/progress' },
+        { label: 'Objective KPI Alignment', path: '/department/objectives/kpi-alignment' },
+        { label: 'Objective Performance History', path: '/department/objectives/history' },
+      ],
+    },
     {
       id: 'dept-actions',
       label: 'Action Plans & Activities',

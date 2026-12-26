@@ -142,6 +142,10 @@ export class KpiMeasurementEntity {
   @Column({ name: 'evidence_id', type: 'varchar', length: 36, nullable: true })
   evidenceId: string | null;
 
+  /** Set when this measurement is a correction/revision of an earlier returned measurement for the same period. */
+  @Column({ name: 'supersedes_id', type: 'varchar', length: 36, nullable: true })
+  supersedesId: string | null;
+
   @CreateDateColumn({ name: 'recorded_at' })
   recordedAt: Date;
 }
@@ -227,6 +231,30 @@ export class PerformanceReportEntity {
 
   @Column({ name: 'consolidated_from', type: 'json', nullable: true })
   consolidatedFrom: string[] | null;
+
+  @Column({ name: 'reporting_officer', type: 'varchar', length: 160, nullable: true })
+  reportingOfficer: string | null;
+
+  @Column({ name: 'reporting_date', type: 'date', nullable: true })
+  reportingDate: string | null;
+
+  @Column({ name: 'baseline_value', type: 'decimal', precision: 14, scale: 2, nullable: true })
+  baselineValue: number | null;
+
+  @Column({ name: 'previous_achievement', type: 'decimal', precision: 6, scale: 2, nullable: true })
+  previousAchievement: number | null;
+
+  @Column({ name: 'performance_status', type: 'varchar', length: 30, nullable: true })
+  performanceStatus: string | null;
+
+  @Column({ name: 'implementation_progress', type: 'decimal', precision: 5, scale: 2, nullable: true })
+  implementationProgress: number | null;
+
+  @Column({ name: 'evidence_refs', type: 'json', nullable: true })
+  evidenceRefs: string[] | null;
+
+  @Column({ type: 'text', nullable: true })
+  remarks: string | null;
 
   @VersionColumn()
   lockVersion: number;

@@ -113,7 +113,7 @@ const ROLE_PERMISSIONS_MAP: Record<CoreActorRole, string[]> = {
   ],
   [CoreActorRole.DEPARTMENT_HEAD_PERFORMANCE_FOCAL_PERSON]: [
     'org_units:view', 'strategic_plans:view', 'objectives:view',
-    'action_plans:view', 'action_plans:update',
+    'action_plans:view', 'action_plans:create', 'action_plans:update',
     'kpis:view', 'kpis:update',
     'reports:view', 'reports:create', 'reports:update', 'reports:submit', 'reports:export',
     'evidence:view', 'evidence:create', 'corrective_actions:view', 'corrective_actions:update', 'notifications:view',

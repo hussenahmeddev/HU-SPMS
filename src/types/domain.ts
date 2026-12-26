@@ -272,9 +272,13 @@ export interface PlanActivity {
   deliverable: string;
   targetValue: string;
   actualValue: string;
+  startDate?: string;
   dueDate: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'overdue';
+  status: 'pending' | 'in_progress' | 'completed' | 'overdue' | 'delayed' | 'cancelled';
   ownerName: string;
+  responsibleUserId?: string;
+  completionNotes?: string;
+  completedAt?: string;
   progressPercent?: number;
   evidenceIds?: string[];
   verifiedBy?: string;
@@ -330,6 +334,8 @@ export interface KPIMeasurement {
   verifiedAt?: string;
   reviewComment?: string;
   evidenceId?: string;
+  /** Set when this measurement corrects an earlier returned measurement for the same period. */
+  supersedesId?: string;
 }
 
 export interface PerformanceReport {
@@ -351,7 +357,7 @@ export interface PerformanceReport {
   gapReasons: string;
   correctiveMeasures: string;
   narrativeSummary: string;
-  status: 'draft' | 'submitted' | 'under_review' | 'returned' | 'approved';
+  status: 'draft' | 'submitted' | 'under_review' | 'returned' | 'resubmitted' | 'approved' | 'rejected';
   reviewerComment?: string;
   submittedBy: string;
   submittedAt: string;
@@ -362,6 +368,14 @@ export interface PerformanceReport {
   consolidatedFrom?: string[];
   /** Set when a report has been reviewed by a Dean/SPDO and is finalised (locked). */
   finalized?: boolean;
+  reportingOfficer?: string;
+  reportingDate?: string;
+  baselineValue?: number;
+  previousAchievement?: number;
+  performanceStatus?: 'exceeded' | 'on_track' | 'at_risk' | 'off_track' | 'critical' | string;
+  implementationProgress?: number;
+  evidenceRefs?: string[];
+  remarks?: string;
 }
 
 export interface ReportHistoryPayload {
@@ -405,6 +419,7 @@ export interface EvidenceDocument {
   objectiveId?: string;
   kpiId?: string;
   activityId?: string;
+  milestone?: string;
   periodLabel?: string;
   description?: string;
   version?: number;

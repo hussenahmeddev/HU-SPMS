@@ -345,12 +345,18 @@ function applyAcademicYearLabels(
   });
 }
 
-function currentActorInfo(): { id: string; name: string; role: ActorRole; email: string } {
+function currentActorInfo(): { id: string; name: string; role: ActorRole; email: string; orgUnitId: string } {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as UserAccount;
-      return { id: parsed.id, name: parsed.fullName, role: parsed.role, email: parsed.email || '' };
+      return {
+        id: parsed.id,
+        name: parsed.fullName,
+        role: parsed.role,
+        email: parsed.email || '',
+        orgUnitId: parsed.orgUnitId || '',
+      };
     }
   } catch {
     // ignore
@@ -360,6 +366,7 @@ function currentActorInfo(): { id: string; name: string; role: ActorRole; email:
     name: 'System Administrator',
     role: 'SYSTEM_ADMIN',
     email: 'admin@haramaya.edu.et',
+    orgUnitId: '',
   };
 }
 
@@ -671,6 +678,102 @@ function pushAnnouncementNotification(
   });
 }
 
+const DEPT_EVIDENCE_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'jpg', 'jpeg', 'png'];
+const MAX_EVIDENCE_SIZE_KB = 10 * 1024;
+const MOCK_ACTIVITY_STATUSES = ['pending', 'in_progress', 'completed', 'overdue', 'delayed', 'cancelled'] as const;
+const MOCK_REPORT_PERFORMANCE_STATUSES = ['exceeded', 'on_track', 'at_risk', 'off_track', 'critical'];
+
+function normalizePeriodKey(value: string): string {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeMockActivityStatus(status?: string): PlanActivity['status'] {
+  const normalized = String(status || '').trim().toLowerCase().replace(/\s+/g, '_');
+  const mapped = normalized === 'not_started' ? 'pending' : normalized;
+  if (!(MOCK_ACTIVITY_STATUSES as readonly string[]).includes(mapped)) {
+    throw new Error('Activity status must be Not Started, In Progress, Completed, Delayed, Overdue or Cancelled.');
+  }
+  return mapped as PlanActivity['status'];
+}
+
+function assertIsoDateString(value: string, label: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(new Date(`${value}T00:00:00Z`).getTime())) {
+    throw new Error(`${label} must be a valid date (YYYY-MM-DD).`);
+  }
+}
+
+function deriveMockPerformanceStatus(achievementPercent: number): string {
+  if (achievementPercent >= 100) return 'exceeded';
+  if (achievementPercent >= 85) return 'on_track';
+  if (achievementPercent >= 70) return 'at_risk';
+  return 'off_track';
+}
+
+function validateMockEvidenceFile(fileName: string, fileSizeKb: number) {
+  const name = String(fileName || '').trim();
+  if (!name) throw new Error('Evidence file name is required.');
+  const ext = name.toLowerCase().split('.').pop() || '';
+  if (!DEPT_EVIDENCE_EXTENSIONS.includes(ext)) {
+    throw new Error('Unsupported evidence file type. Allowed formats: PDF, DOCX, XLSX, JPG and PNG.');
+  }
+  if (!Number.isFinite(Number(fileSizeKb)) || Number(fileSizeKb) <= 0) {
+    throw new Error('Evidence file size must be greater than zero.');
+  }
+  if (Number(fileSizeKb) > MAX_EVIDENCE_SIZE_KB) {
+    throw new Error('Evidence files must not exceed 10 MB.');
+  }
+}
+
+function assertMockEvidenceIds(
+  draft: { evidence: EvidenceDocument[] },
+  evidenceIds: string[] | undefined,
+  orgUnitId: string
+) {
+  for (const evidenceId of evidenceIds || []) {
+    const doc = draft.evidence.find((e) => e.id === evidenceId);
+    if (!doc) throw new Error(`Evidence document ${evidenceId} was not found.`);
+    if (doc.orgUnitId !== orgUnitId) {
+      throw new Error('Evidence documents must belong to the same department as the record.');
+    }
+    if (doc.verificationStatus === 'rejected') {
+      throw new Error(`Evidence document "${doc.title}" was rejected and cannot be linked.`);
+    }
+  }
+}
+
+function assertMockActivityCompletion(params: {
+  completionNotes?: string;
+  evidenceIds?: string[];
+  actualValue?: string;
+}) {
+  if ((params.completionNotes || '').trim().length < 5) {
+    throw new Error('Completion notes (at least 5 characters) are required before marking an activity as completed.');
+  }
+  if (!params.evidenceIds || params.evidenceIds.filter(Boolean).length === 0) {
+    throw new Error('At least one supporting evidence document must be linked before marking an activity as completed.');
+  }
+  const actual = String(params.actualValue ?? '').trim();
+  if (!actual || actual === '0') {
+    throw new Error('The actual achievement value is required before marking an activity as completed.');
+  }
+}
+
+function syncMockPlanProgress(draft: { activities: PlanActivity[]; actionPlans: ActionPlan[] }, planId: string) {
+  const siblings = draft.activities.filter((a) => a.actionPlanId === planId);
+  if (!siblings.length) return;
+  const avg = Number((siblings.reduce((sum, a) => sum + Number(a.progressPercent || 0), 0) / siblings.length).toFixed(2));
+  const plan = draft.actionPlans.find((p) => p.id === planId);
+  if (!plan) return;
+  plan.completionPercent = avg;
+  if (siblings.every((a) => a.status === 'completed' || a.status === 'cancelled')) {
+    plan.status = 'completed';
+  } else if (siblings.some((a) => a.status === 'overdue')) {
+    plan.status = 'overdue';
+  } else if (plan.status !== 'draft') {
+    plan.status = 'active';
+  }
+}
+
 export const spmsService = {
   // ---------------- AUTH ----------------
   async login(email: string, _password: string): Promise<AuthSessionPayload> {
@@ -890,9 +993,13 @@ export const spmsService = {
             deliverable: String(a.deliverable || ''),
             targetValue: String(a.targetValue || ''),
             actualValue: String(a.actualValue || '0'),
+            startDate: a.startDate ? String(a.startDate).slice(0, 10) : undefined,
             dueDate: String(a.dueDate || '').slice(0, 10),
             status: String(a.status || 'in_progress').toLowerCase() as PlanActivity['status'],
             ownerName: userNamesById[String(a.responsibleUserId || '')] || 'Unit Focal Person',
+            responsibleUserId: a.responsibleUserId ? String(a.responsibleUserId) : undefined,
+            completionNotes: a.completionNotes ? String(a.completionNotes) : undefined,
+            completedAt: a.completedAt ? String(a.completedAt).slice(0, 10) : undefined,
             progressPercent: a.progressPercent !== undefined && a.progressPercent !== null ? Number(a.progressPercent) : undefined,
             evidenceIds: Array.isArray(a.evidenceJson) ? (a.evidenceJson as string[]) : undefined,
             verifiedBy: a.verifiedById ? userNamesById[String(a.verifiedById)] : undefined,
@@ -981,6 +1088,7 @@ export const spmsService = {
             verifiedAt: m.verifiedAt ? String(m.verifiedAt).slice(0, 10) : undefined,
             reviewComment: m.reviewComment ? String(m.reviewComment) : undefined,
             evidenceId: m.evidenceId ? String(m.evidenceId) : undefined,
+            supersedesId: m.supersedesId ? String(m.supersedesId) : undefined,
           }))
         : [];
 
@@ -1014,6 +1122,14 @@ export const spmsService = {
             version: Number(r.versionNumber || 1),
             consolidatedFrom: Array.isArray(r.consolidatedFrom) ? (r.consolidatedFrom as string[]) : undefined,
             finalized: ['approved'].includes(String(r.status || '').toLowerCase()),
+            reportingOfficer: r.reportingOfficer ? String(r.reportingOfficer) : undefined,
+            reportingDate: r.reportingDate ? String(r.reportingDate).slice(0, 10) : undefined,
+            baselineValue: r.baselineValue !== undefined && r.baselineValue !== null ? Number(r.baselineValue) : undefined,
+            previousAchievement: r.previousAchievement !== undefined && r.previousAchievement !== null ? Number(r.previousAchievement) : undefined,
+            performanceStatus: r.performanceStatus ? String(r.performanceStatus) : undefined,
+            implementationProgress: r.implementationProgress !== undefined && r.implementationProgress !== null ? Number(r.implementationProgress) : undefined,
+            evidenceRefs: Array.isArray(r.evidenceRefs) ? (r.evidenceRefs as string[]) : undefined,
+            remarks: r.remarks ? String(r.remarks) : undefined,
           }))
         : [];
 
@@ -1038,6 +1154,7 @@ export const spmsService = {
             objectiveId: d.objectiveId ? String(d.objectiveId) : undefined,
             kpiId: d.kpiId ? String(d.kpiId) : undefined,
             activityId: d.activityId ? String(d.activityId) : undefined,
+            milestone: d.milestone ? String(d.milestone) : undefined,
             periodLabel: d.periodLabel ? String(d.periodLabel) : undefined,
             description: d.description ? String(d.description) : undefined,
             version: d.version !== undefined && d.version !== null ? Number(d.version) : 1,
@@ -2615,11 +2732,16 @@ export const spmsService = {
     mockDb.update((draft) => {
       const target = draft.users.find((u) => u.id === actor.id);
       if (target) {
-        Object.assign(target, patch, {
-          ...(normalizedProfileImage !== undefined ? { profileImage: normalizedProfileImage } : {}),
-        });
-        if (patch.fullName) {
-          target.avatarInitials = patch.fullName
+        // Only self-service profile fields are accepted; role, department, email and
+        // identifiers remain administrator-managed and can never be changed from here.
+        const sanitized: Partial<UserAccount> = {};
+        if (patch.fullName !== undefined) sanitized.fullName = patch.fullName.trim();
+        if (patch.phone !== undefined) sanitized.phone = patch.phone.trim();
+        if (patch.title !== undefined) sanitized.title = patch.title.trim();
+        if (normalizedProfileImage !== undefined) sanitized.profileImage = normalizedProfileImage;
+        Object.assign(target, sanitized);
+        if (sanitized.fullName) {
+          target.avatarInitials = sanitized.fullName
             .split(' ')
             .map((p) => p[0])
             .join('')
@@ -3101,6 +3223,14 @@ export const spmsService = {
 
   async createActivity(input: Omit<PlanActivity, 'id'>) {
     if (!ENV.USE_MOCK_API) {
+      const statusMap: Record<string, string> = {
+        pending: 'PENDING',
+        in_progress: 'IN_PROGRESS',
+        completed: 'COMPLETED',
+        delayed: 'DELAYED',
+        overdue: 'OVERDUE',
+        cancelled: 'CANCELLED',
+      };
       const res = await apiClient.post<PlanActivity>('/api/v1/activities', {
         actionPlanId: input.actionPlanId,
         orgUnitId: input.orgUnitId,
@@ -3109,52 +3239,254 @@ export const spmsService = {
         deliverable: input.deliverable,
         targetValue: input.targetValue,
         actualValue: input.actualValue,
+        startDate: input.startDate,
         dueDate: input.dueDate,
-        status: input.status.toUpperCase(),
+        status: statusMap[input.status] || String(input.status).toUpperCase(),
+        responsibleUserId: input.responsibleUserId,
         progressPercent: input.progressPercent,
         evidenceIds: input.evidenceIds,
+        challenges: input.challenges,
+        correctiveActions: input.correctiveActions,
+        completionNotes: input.completionNotes,
       });
       notifyLiveMutation();
       return res;
     }
-    const created: PlanActivity = { ...input, id: nextMockId('act') };
+
+    const actor = currentActorInfo();
+    const title = (input.title || '').trim();
+    const milestone = (input.milestone || '').trim();
+    const deliverable = (input.deliverable || '').trim();
+    const targetValue = (input.targetValue || '').trim();
+    if (title.length < 3) throw new Error('Activity title must be at least 3 characters.');
+    if (!milestone) throw new Error('Activity milestone is required.');
+    if (!deliverable) throw new Error('Activity deliverable is required.');
+    if (!targetValue) throw new Error('Activity target value is required.');
+    const status = normalizeMockActivityStatus(
+      input.status || (input.progressPercent && input.progressPercent > 0 ? 'in_progress' : 'pending')
+    );
+    if (!input.dueDate) throw new Error('Due date is required.');
+    assertIsoDateString(input.dueDate, 'Due date');
+    if (input.startDate) {
+      assertIsoDateString(input.startDate, 'Start date');
+      if (input.startDate > input.dueDate) throw new Error('Start date cannot be after the due date.');
+    }
+    const evidenceIds = Array.from(new Set((input.evidenceIds || []).filter(Boolean)));
+    let created!: PlanActivity;
     mockDb.update((draft) => {
+      const plan = draft.actionPlans.find((ap) => ap.id === input.actionPlanId);
+      if (!plan) throw new Error('Action plan not found.');
+      const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+      if (isDeptHead) {
+        if (actor.orgUnitId && plan.orgUnitId !== actor.orgUnitId) {
+          throw new Error('Activity must be created under an action plan of your own department.');
+        }
+        if (actor.orgUnitId && input.orgUnitId && input.orgUnitId !== actor.orgUnitId) {
+          throw new Error('You can only create activities for your own department.');
+        }
+      }
+      assertMockEvidenceIds(draft, evidenceIds, plan.orgUnitId);
+      const actualValue = (input.actualValue || '').trim() || '0';
+      const completionNotes = (input.completionNotes || '').trim() || undefined;
+      if (isDeptHead && status === 'completed') {
+        assertMockActivityCompletion({ completionNotes, evidenceIds, actualValue });
+      }
+      created = {
+        ...input,
+        id: nextMockId('act'),
+        orgUnitId: plan.orgUnitId,
+        orgUnitName: plan.orgUnitName,
+        title,
+        milestone,
+        deliverable,
+        targetValue,
+        actualValue,
+        status,
+        startDate: input.startDate || plan.startDate,
+        ownerName: input.ownerName || actor.name,
+        responsibleUserId: input.responsibleUserId,
+        progressPercent: input.progressPercent ?? (status === 'completed' ? 100 : 0),
+        evidenceIds: evidenceIds.length ? evidenceIds : undefined,
+        challenges: input.challenges?.trim() || undefined,
+        correctiveActions: input.correctiveActions?.trim() || undefined,
+        completionNotes,
+        completedAt: status === 'completed' ? new Date().toISOString().slice(0, 10) : undefined,
+      };
       draft.activities.unshift(created);
+      syncMockPlanProgress(draft, plan.id);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'ACTIVITY_CREATED',
+        entityType: 'PlanActivity',
+        entityId: created.id,
+        summary: `Added activity ${created.title} (${status}) due ${created.dueDate}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
     });
     return created;
   },
 
   async updateActivityStatus(
     activityId: string,
-    status: PlanActivity['status'],
+    status: PlanActivity['status'] | undefined,
     actualValue?: string,
-    extras?: { progressPercent?: number; evidenceIds?: string[]; verified?: boolean; verifiedBy?: string }
+    extras?: {
+      progressPercent?: number;
+      evidenceIds?: string[];
+      verified?: boolean;
+      verifiedBy?: string;
+      title?: string;
+      milestone?: string;
+      deliverable?: string;
+      targetValue?: string;
+      startDate?: string;
+      dueDate?: string;
+      responsibleUserId?: string;
+      challenges?: string;
+      correctiveActions?: string;
+      completionNotes?: string;
+    }
   ) {
     if (!ENV.USE_MOCK_API) {
+      const statusMap: Record<string, string> = {
+        pending: 'PENDING',
+        in_progress: 'IN_PROGRESS',
+        completed: 'COMPLETED',
+        delayed: 'DELAYED',
+        overdue: 'OVERDUE',
+        cancelled: 'CANCELLED',
+      };
       const res = await apiClient.patch(`/api/v1/activities/${activityId}`, {
-        status: status.toUpperCase(),
+        status: status ? statusMap[status] || String(status).toUpperCase() : undefined,
         actualValue,
         progressPercent: extras?.progressPercent,
         evidenceIds: extras?.evidenceIds,
         verified: extras?.verified,
+        title: extras?.title,
+        milestone: extras?.milestone,
+        deliverable: extras?.deliverable,
+        targetValue: extras?.targetValue,
+        startDate: extras?.startDate,
+        dueDate: extras?.dueDate,
+        responsibleUserId: extras?.responsibleUserId,
+        challenges: extras?.challenges,
+        correctiveActions: extras?.correctiveActions,
+        completionNotes: extras?.completionNotes,
       });
       notifyLiveMutation();
       return res;
     }
+
+    const actor = currentActorInfo();
+    let updated!: PlanActivity;
     mockDb.update((draft) => {
       const act = draft.activities.find((a) => a.id === activityId);
-      if (act) {
-        act.status = status;
-        if (actualValue !== undefined) act.actualValue = actualValue;
-        if (extras?.progressPercent !== undefined) act.progressPercent = extras.progressPercent;
-        else if (status === 'completed') act.progressPercent = 100;
-        if (extras?.evidenceIds !== undefined) act.evidenceIds = extras.evidenceIds;
-        if (extras?.verified) {
-          act.verifiedBy = extras.verifiedBy || 'SPDO Verification';
-          act.verifiedAt = new Date().toISOString().slice(0, 10);
-        }
+      if (!act) throw new Error('Activity not found.');
+      const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+      if (isDeptHead && actor.orgUnitId && act.orgUnitId !== actor.orgUnitId) {
+        throw new Error('You can only update activities in your own department.');
       }
+      const nextStatus = status ? normalizeMockActivityStatus(status) : normalizeMockActivityStatus(act.status);
+      const nextTitle = extras?.title !== undefined ? extras.title.trim() : act.title;
+      if (nextTitle.length < 3) throw new Error('Activity title must be at least 3 characters.');
+      const nextMilestone = extras?.milestone !== undefined ? extras.milestone.trim() : act.milestone;
+      if (!nextMilestone) throw new Error('Activity milestone is required.');
+      const nextDeliverable = extras?.deliverable !== undefined ? extras.deliverable.trim() : act.deliverable;
+      if (!nextDeliverable) throw new Error('Activity deliverable is required.');
+      const nextTarget = extras?.targetValue !== undefined ? extras.targetValue.trim() : act.targetValue;
+      if (!nextTarget) throw new Error('Activity target value is required.');
+      const nextStart = extras?.startDate !== undefined ? extras.startDate || undefined : act.startDate;
+      const nextDue = extras?.dueDate !== undefined ? extras.dueDate : act.dueDate;
+      if (nextDue) assertIsoDateString(String(nextDue).slice(0, 10), 'Due date');
+      if (nextStart) {
+        assertIsoDateString(String(nextStart).slice(0, 10), 'Start date');
+        if (nextDue && nextStart > nextDue) throw new Error('Start date cannot be after the due date.');
+      }
+      const nextEvidence =
+        extras?.evidenceIds !== undefined
+          ? Array.from(new Set(extras.evidenceIds.filter(Boolean)))
+          : [...(act.evidenceIds || [])];
+      if (extras?.evidenceIds !== undefined) {
+        assertMockEvidenceIds(draft, nextEvidence, act.orgUnitId);
+      }
+      const nextActual = actualValue !== undefined ? String(actualValue).trim() : String(act.actualValue || '0');
+      const nextNotes =
+        extras?.completionNotes !== undefined ? extras.completionNotes.trim() : act.completionNotes || '';
+      if (isDeptHead && nextStatus === 'completed') {
+        assertMockActivityCompletion({
+          completionNotes: nextNotes,
+          evidenceIds: nextEvidence,
+          actualValue: nextActual,
+        });
+      }
+      act.status = nextStatus;
+      act.title = nextTitle;
+      act.milestone = nextMilestone;
+      act.deliverable = nextDeliverable;
+      act.targetValue = nextTarget;
+      act.actualValue = nextActual || '0';
+      act.startDate = nextStart;
+      act.dueDate = nextDue;
+      if (extras?.responsibleUserId !== undefined) act.responsibleUserId = extras.responsibleUserId;
+      if (extras?.challenges !== undefined) act.challenges = extras.challenges.trim() || undefined;
+      if (extras?.correctiveActions !== undefined) act.correctiveActions = extras.correctiveActions.trim() || undefined;
+      act.completionNotes = nextNotes || undefined;
+      act.evidenceIds = nextEvidence.length ? nextEvidence : undefined;
+      if (extras?.progressPercent !== undefined) act.progressPercent = extras.progressPercent;
+      else if (nextStatus === 'completed') act.progressPercent = 100;
+      act.completedAt = nextStatus === 'completed' ? act.completedAt || new Date().toISOString().slice(0, 10) : undefined;
+      if (extras?.verified) {
+        act.verifiedBy = extras.verifiedBy || 'SPDO Verification';
+        act.verifiedAt = new Date().toISOString().slice(0, 10);
+      }
+      updated = act;
+      syncMockPlanProgress(draft, act.actionPlanId);
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: extras?.verified
+          ? 'ACTIVITY_VERIFIED'
+          : nextStatus === 'completed'
+            ? 'ACTIVITY_COMPLETED'
+            : 'ACTIVITY_UPDATED',
+        entityType: 'PlanActivity',
+        entityId: act.id,
+        summary: `Updated activity ${act.title} (${nextStatus}, ${Number(act.progressPercent || 0)}%)${nextNotes ? ` - ${nextNotes}` : ''}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
     });
+    return updated;
+  },
+
+  async getActivityHistory(activityId: string) {
+    if (!ENV.USE_MOCK_API) {
+      return apiClient.get<Array<{ id: string; action: string; actorName: string; createdAt: string; summary: string }>>(
+        `/api/v1/activities/${activityId}/history`
+      );
+    }
+    const state = mockDb.getState();
+    const activity = state.activities.find((a) => a.id === activityId);
+    if (!activity) throw new Error('Activity not found.');
+    const actor = currentActorInfo();
+    if (actor.role === 'DEPARTMENT_HEAD' && actor.orgUnitId && activity.orgUnitId !== actor.orgUnitId) {
+      throw new Error('You can only view history for activities in your own department.');
+    }
+    return state.auditTrail
+      .filter((entry) => entry.entityType === 'PlanActivity' && entry.entityId === activityId)
+      .map((entry) => ({
+        id: entry.id,
+        action: entry.action,
+        actorName: entry.actorName,
+        createdAt: entry.timestamp,
+        summary: entry.summary,
+      }));
   },
 
   async sendActivityFeedback(activityId: string, type: 'progress_update' | 'corrective_action', comment: string) {
@@ -3232,7 +3564,9 @@ export const spmsService = {
 
   async recordKPIMeasurement(
     kpiId: string,
-    measurement: Omit<KPIMeasurement, 'id' | 'kpiId' | 'recordedAt' | 'achievementPercent'>
+    measurement: Omit<KPIMeasurement, 'id' | 'kpiId' | 'recordedAt' | 'achievementPercent' | 'supersedesId'> & {
+      correctionOfId?: string;
+    }
   ) {
     if (!ENV.USE_MOCK_API) {
       const res = await apiClient.post(`/api/v1/kpis/${kpiId}/measurements`, {
@@ -3240,13 +3574,69 @@ export const spmsService = {
         recordedValue: measurement.recordedValue,
         targetValue: measurement.targetValue,
         notes: measurement.notes,
+        evidenceId: measurement.evidenceId,
+        correctionOfId: measurement.correctionOfId,
       });
       notifyLiveMutation();
       return res;
     }
+
+    const actor = currentActorInfo();
+    const periodLabel = (measurement.periodLabel || '').trim();
+    if (!periodLabel) throw new Error('Reporting period is required.');
+    if (!Number.isFinite(Number(measurement.recordedValue)) || Number(measurement.recordedValue) < 0) {
+      throw new Error('Recorded value must be a non-negative number.');
+    }
+    if (!Number.isFinite(Number(measurement.targetValue)) || Number(measurement.targetValue) < 0) {
+      throw new Error('Target value must be a non-negative number.');
+    }
+
     mockDb.update((draft) => {
       const kpi = draft.kpis.find((k) => k.id === kpiId);
-      if (!kpi) return;
+      if (!kpi) throw new Error('KPI not found.');
+      const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+      if (isDeptHead && actor.orgUnitId && kpi.orgUnitId !== actor.orgUnitId) {
+        throw new Error('You can only record measurements for KPIs assigned to your own department.');
+      }
+      const evidenceId = (measurement.evidenceId || '').trim() || undefined;
+      if (evidenceId) {
+        const doc = draft.evidence.find((e) => e.id === evidenceId);
+        if (!doc) throw new Error('Supporting evidence document was not found.');
+        if (doc.orgUnitId !== kpi.orgUnitId) {
+          throw new Error('Supporting evidence must belong to the same department as the KPI.');
+        }
+        if (doc.verificationStatus === 'rejected') {
+          throw new Error('Rejected evidence cannot be attached to a KPI measurement.');
+        }
+      }
+
+      // Duplicate guard: a KPI can only have one measurement per reporting period,
+      // unless a correction is recorded against a measurement returned for revision.
+      const samePeriod = draft.kpiMeasurements.filter(
+        (m) => m.kpiId === kpiId && normalizePeriodKey(m.periodLabel) === normalizePeriodKey(periodLabel)
+      );
+      let correctionOf: KPIMeasurement | undefined;
+      if (samePeriod.length) {
+        const correctionId = (measurement.correctionOfId || '').trim();
+        if (!correctionId) {
+          throw new Error(
+            `A measurement for ${kpi.code} in "${periodLabel}" already exists. Correct the returned measurement instead of recording a duplicate.`
+          );
+        }
+        correctionOf = samePeriod.find((m) => m.id === correctionId);
+        if (!correctionOf) {
+          throw new Error('A correction must reference an existing measurement for the same KPI and reporting period.');
+        }
+        if (correctionOf.verificationStatus !== 'returned') {
+          throw new Error('Only a measurement returned for correction can be revised for the same reporting period.');
+        }
+        if (draft.kpiMeasurements.some((m) => m.supersedesId === correctionOf!.id)) {
+          throw new Error('A correction for this returned measurement has already been recorded.');
+        }
+      } else if (measurement.correctionOfId) {
+        throw new Error('The measurement being corrected was not found for this KPI and reporting period.');
+      }
+
       const direction = kpi.direction || 'higher_is_better';
       const measurementType = kpi.unitType || 'number';
       let rawPct = 0;
@@ -3273,12 +3663,18 @@ export const spmsService = {
         rawPct = (measurement.recordedValue / measurement.targetValue) * 100;
       }
       const pct = Number(Math.max(0, Math.min(200, rawPct)).toFixed(2));
+      const { correctionOfId: _correctionOfId, ...cleanMeasurement } = measurement;
       const entry: KPIMeasurement = {
-        ...measurement,
+        ...cleanMeasurement,
+        evidenceId,
+        periodLabel,
         id: nextMockId('km'),
         kpiId,
         achievementPercent: pct,
         recordedAt: new Date().toISOString().slice(0, 10),
+        recordedBy: measurement.recordedBy || actor.name,
+        verificationStatus: 'pending',
+        supersedesId: correctionOf?.id,
       };
       draft.kpiMeasurements.unshift(entry);
       kpi.currentActual = measurement.recordedValue;
@@ -3286,6 +3682,18 @@ export const spmsService = {
       kpi.lastMeasuredAt = entry.recordedAt;
       kpi.status =
         pct >= 100 ? 'exceeding' : pct >= 80 ? 'on_track' : pct >= 60 ? 'warning' : 'critical';
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: correctionOf ? 'KPI_MEASUREMENT_REVISED' : 'KPI_MEASURED',
+        entityType: 'KPI',
+        entityId: kpi.id,
+        summary: `${correctionOf ? 'Recorded revised' : 'Recorded'} ${measurement.recordedValue} (${pct}%) for ${kpi.code} [${periodLabel}]${correctionOf ? ` superseding ${correctionOf.id}` : ''}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
     });
   },
 
@@ -3381,6 +3789,15 @@ export const spmsService = {
         gapReasons: input.gapReasons,
         correctiveMeasures: input.correctiveMeasures,
         narrativeSummary: input.narrativeSummary,
+        reportingOfficer: input.reportingOfficer,
+        reportingDate: input.reportingDate,
+        baselineValue: input.baselineValue,
+        previousAchievement: input.previousAchievement,
+        performanceStatus: input.performanceStatus,
+        implementationProgress: input.implementationProgress,
+        evidenceIds: input.evidenceIds,
+        evidenceRefs: input.evidenceRefs,
+        remarks: input.remarks,
       });
       if (input.status === 'submitted') {
         await apiClient.post(`/api/v1/reports/${saved.id}/submit`);
@@ -3388,31 +3805,292 @@ export const spmsService = {
       notifyLiveMutation();
       return saved;
     }
-    let savedReport!: PerformanceReport;
+
+    const actor = currentActorInfo();
+    const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+    const title = (input.title || '').trim();
+    if (title.length < 5) throw new Error('Report title must be at least 5 characters.');
+    const reportingPeriod = (input.reportingPeriod || '').trim();
+    if (!reportingPeriod) throw new Error('Reporting period is required.');
+    if (!Number.isFinite(Number(input.plannedTarget)) || Number(input.plannedTarget) <= 0) {
+      throw new Error('Planned target must be greater than zero.');
+    }
+    if (!Number.isFinite(Number(input.actualAchievement)) || Number(input.actualAchievement) < 0) {
+      throw new Error('Actual achievement must be zero or greater.');
+    }
+    const narrativeFields: Array<[string, string | undefined]> = [
+      ['Activities completed', input.activitiesCompleted],
+      ['Challenges', input.challenges],
+      ['Gap reasons', input.gapReasons],
+      ['Corrective measures', input.correctiveMeasures],
+      ['Narrative summary', input.narrativeSummary],
+    ];
+    for (const [label, value] of narrativeFields) {
+      if (!String(value || '').trim()) throw new Error(`${label} is required.`);
+    }
+    if (input.reportingDate) assertIsoDateString(input.reportingDate, 'Reporting date');
+    if (input.baselineValue !== undefined && input.baselineValue !== null) {
+      if (!Number.isFinite(Number(input.baselineValue)) || Number(input.baselineValue) < 0) {
+        throw new Error('Baseline value must be zero or greater.');
+      }
+    }
+    if (input.previousAchievement !== undefined && input.previousAchievement !== null) {
+      const prev = Number(input.previousAchievement);
+      if (!Number.isFinite(prev) || prev < 0 || prev > 200) {
+        throw new Error('Previous-period achievement must be between 0 and 200 percent.');
+      }
+    }
+    if (input.implementationProgress !== undefined && input.implementationProgress !== null) {
+      const progress = Number(input.implementationProgress);
+      if (!Number.isFinite(progress) || progress < 0 || progress > 100) {
+        throw new Error('Implementation progress must be between 0 and 100 percent.');
+      }
+    }
+    const requestedStatus = (input.performanceStatus || '').trim().toLowerCase();
+    if (requestedStatus && !MOCK_REPORT_PERFORMANCE_STATUSES.includes(requestedStatus)) {
+      throw new Error('Performance status must be one of exceeded, on_track, at_risk, off_track or critical.');
+    }
+    const achievementPercent = Number(
+      ((Number(input.actualAchievement) / Number(input.plannedTarget)) * 100).toFixed(2)
+    );
+    const performanceStatus = requestedStatus || deriveMockPerformanceStatus(achievementPercent);
+    const evidenceIds = Array.from(new Set((input.evidenceIds || []).filter(Boolean)));
+    const evidenceRefs = Array.from(new Set((input.evidenceRefs || []).map((v) => String(v || '').trim()).filter(Boolean)));
+    const orgUnitId = isDeptHead && actor.orgUnitId ? actor.orgUnitId : input.orgUnitId;
+    if (isDeptHead && input.orgUnitId && actor.orgUnitId && input.orgUnitId !== actor.orgUnitId) {
+      throw new Error('You can only create or edit reports for your own department.');
+    }
+
+    let savedReportId = input.id;
+    const shouldSubmit = input.status === 'submitted';
     mockDb.update((draft) => {
-      if (input.id) {
-        const idx = draft.reports.findIndex((r) => r.id === input.id);
-        if (idx >= 0) {
-          savedReport = {
-            ...draft.reports[idx],
-            ...input,
-            submittedAt: new Date().toISOString(),
-            version: draft.reports[idx].version + 1,
-          };
-          draft.reports[idx] = savedReport;
-          return;
+      if (isDeptHead) {
+        const unitKpi = draft.kpis.find((k) => k.id === input.kpiId);
+        if (!unitKpi) throw new Error('Selected KPI was not found.');
+        if (unitKpi.orgUnitId !== orgUnitId) {
+          throw new Error('You can only report against KPIs assigned to your own department.');
+        }
+        if (unitKpi.objectiveId && input.objectiveId && unitKpi.objectiveId !== input.objectiveId) {
+          throw new Error('The selected KPI is not aligned to the selected strategic objective.');
+        }
+        const objective = draft.objectives.find((o) => o.id === input.objectiveId);
+        if (!objective) throw new Error('Selected strategic objective was not found.');
+        if (objective.assignedUnitId !== orgUnitId) {
+          throw new Error('You can only report against strategic objectives assigned to your own department.');
+        }
+        const cycle = draft.reportingCycles.find(
+          (c) => normalizePeriodKey(c.name) === normalizePeriodKey(reportingPeriod) || c.id === reportingPeriod
+        );
+        if (draft.reportingCycles.length && !cycle) {
+          throw new Error(`Reporting period "${reportingPeriod}" is not a configured reporting period.`);
         }
       }
-      savedReport = {
-        ...input,
-        id: nextMockId('rep'),
-        code: `RPT-${input.reportType.toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
-        submittedAt: new Date().toISOString(),
-        version: 1,
-      };
-      draft.reports.unshift(savedReport);
+      assertMockEvidenceIds(draft, evidenceIds, orgUnitId);
+
+      let report: PerformanceReport;
+      if (input.id) {
+        const idx = draft.reports.findIndex((r) => r.id === input.id);
+        if (idx < 0) throw new Error('Report not found.');
+        const existing = draft.reports[idx];
+        if (isDeptHead && existing.orgUnitId !== orgUnitId) {
+          throw new Error('You are not authorised to edit a report from another department.');
+        }
+        if (existing.status === 'approved') {
+          throw new Error('Approved performance reports are immutable.');
+        }
+        if (!['draft', 'returned'].includes(existing.status)) {
+          throw new Error(
+            `Submitted reports are read-only. A report in status ${existing.status} cannot be edited until it is returned for correction.`
+          );
+        }
+        report = {
+          ...existing,
+          ...input,
+          title,
+          reportingPeriod,
+          orgUnitId,
+          orgUnitName: draft.orgUnits.find((u) => u.id === orgUnitId)?.name || existing.orgUnitName || input.orgUnitName,
+          achievementPercent,
+          performanceStatus,
+          reportingOfficer: (input.reportingOfficer || '').trim() || existing.reportingOfficer || actor.name,
+          reportingDate: input.reportingDate || existing.reportingDate || new Date().toISOString().slice(0, 10),
+          baselineValue: input.baselineValue ?? existing.baselineValue,
+          previousAchievement: input.previousAchievement ?? existing.previousAchievement,
+          implementationProgress: input.implementationProgress ?? existing.implementationProgress,
+          evidenceRefs: evidenceRefs.length ? evidenceRefs : existing.evidenceRefs,
+          remarks: (input.remarks || '').trim() || existing.remarks,
+          status: existing.status === 'returned' ? 'returned' : 'draft',
+          submittedAt: existing.submittedAt,
+          version: Number(existing.version || 1) + 1,
+        };
+        draft.reports[idx] = report;
+        draft.auditTrail.unshift({
+          id: nextMockId('at'),
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'REPORT_UPDATED',
+          entityType: 'PerformanceReport',
+          entityId: report.id,
+          summary: `Updated draft report ${report.code} (v${report.version}) for ${reportingPeriod}: ${report.title}.`,
+          ipAddress: '127.0.0.1',
+          severity: 'info',
+        });
+      } else {
+        const duplicate = isDeptHead
+          ? draft.reports.find(
+              (r) =>
+                r.orgUnitId === orgUnitId &&
+                String(r.reportType || '').toLowerCase() === String(input.reportType || '').toLowerCase() &&
+                normalizePeriodKey(r.reportingPeriod) === normalizePeriodKey(reportingPeriod) &&
+                r.kpiId === input.kpiId &&
+                r.objectiveId === input.objectiveId
+            )
+          : undefined;
+        if (duplicate) {
+          throw new Error(
+            `A ${String(input.reportType).toLowerCase()} report for this KPI in "${reportingPeriod}" already exists (${duplicate.code}, ${duplicate.status}). Update the existing report instead of creating a duplicate.`
+          );
+        }
+        report = {
+          ...input,
+          id: nextMockId('rep'),
+          code: `RPT-${input.reportType.toUpperCase().slice(0, 3)}-${Math.floor(100 + Math.random() * 899)}`,
+          title,
+          reportingPeriod,
+          orgUnitId,
+          orgUnitName: draft.orgUnits.find((u) => u.id === orgUnitId)?.name || input.orgUnitName,
+          achievementPercent,
+          performanceStatus,
+          reportingOfficer: (input.reportingOfficer || '').trim() || actor.name,
+          reportingDate: input.reportingDate || new Date().toISOString().slice(0, 10),
+          baselineValue: input.baselineValue,
+          previousAchievement: input.previousAchievement,
+          implementationProgress: input.implementationProgress,
+          evidenceRefs: evidenceRefs.length ? evidenceRefs : undefined,
+          remarks: (input.remarks || '').trim() || undefined,
+          status: 'draft',
+          submittedAt: new Date().toISOString(),
+          evidenceIds: [],
+          version: 1,
+        };
+        draft.reports.unshift(report);
+        draft.auditTrail.unshift({
+          id: nextMockId('at'),
+          timestamp: new Date().toISOString(),
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'REPORT_CREATED',
+          entityType: 'PerformanceReport',
+          entityId: report.id,
+          summary: `Created draft report ${report.code} (v1) for ${reportingPeriod}: ${report.title}.`,
+          ipAddress: '127.0.0.1',
+          severity: 'info',
+        });
+      }
+      // Link selected supporting evidence documents to the saved report.
+      for (const evidenceId of evidenceIds) {
+        const doc = draft.evidence.find((e) => e.id === evidenceId);
+        if (doc && doc.reportId !== report.id) doc.reportId = report.id;
+      }
+      report.evidenceIds = evidenceIds;
+      savedReportId = report.id;
     });
-    return savedReport;
+
+    if (shouldSubmit && savedReportId) {
+      return this.submitReport(savedReportId);
+    }
+    return mockDb.getState().reports.find((r) => r.id === savedReportId)!;
+  },
+
+  async submitReport(reportId: string) {
+    if (!ENV.USE_MOCK_API) {
+      const res = await apiClient.post<PerformanceReport>(`/api/v1/reports/${reportId}/submit`);
+      notifyLiveMutation();
+      return res;
+    }
+    const actor = currentActorInfo();
+    const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+    let submitted!: PerformanceReport;
+    mockDb.update((draft) => {
+      const report = draft.reports.find((r) => r.id === reportId);
+      if (!report) throw new Error('Report not found.');
+      if (isDeptHead) {
+        if (!actor.orgUnitId || report.orgUnitId !== actor.orgUnitId) {
+          throw new Error('You can only submit reports for your own department.');
+        }
+      }
+      if (!['draft', 'returned'].includes(report.status)) {
+        throw new Error(`Cannot submit report from status ${report.status}.`);
+      }
+      if (!Number.isFinite(Number(report.plannedTarget)) || Number(report.plannedTarget) <= 0) {
+        throw new Error('Planned target must be greater than zero before submission.');
+      }
+      for (const [label, value] of [
+        ['Activities completed', report.activitiesCompleted],
+        ['Challenges', report.challenges],
+        ['Gap reasons', report.gapReasons],
+        ['Corrective measures', report.correctiveMeasures],
+        ['Narrative summary', report.narrativeSummary],
+      ] as Array<[string, string]>) {
+        if (!String(value || '').trim()) {
+          throw new Error(`${label} is required before submitting the report.`);
+        }
+      }
+      if (isDeptHead) {
+        const kpi = draft.kpis.find((k) => k.id === report.kpiId);
+        if (!kpi) throw new Error('The KPI linked to this report was not found.');
+        if (kpi.orgUnitId !== report.orgUnitId) {
+          throw new Error('The KPI linked to this report is not assigned to your department.');
+        }
+        const objective = draft.objectives.find((o) => o.id === report.objectiveId);
+        if (!objective || objective.assignedUnitId !== report.orgUnitId) {
+          throw new Error('The strategic objective linked to this report is not assigned to your department.');
+        }
+        const linkedDocs = draft.evidence.filter(
+          (doc) =>
+            doc.orgUnitId === report.orgUnitId &&
+            (doc.reportId === report.id || (report.evidenceIds || []).includes(doc.id)) &&
+            doc.verificationStatus !== 'rejected'
+        );
+        const refs = (report.evidenceRefs || []).filter(Boolean);
+        if (linkedDocs.length === 0 && refs.length === 0) {
+          throw new Error('Attach at least one supporting evidence document (or evidence reference) before submitting the report.');
+        }
+      }
+      const isResubmission = report.status === 'returned';
+      report.status = isResubmission ? 'resubmitted' : 'submitted';
+      report.submittedAt = new Date().toISOString();
+      report.submittedBy = report.submittedBy || actor.name;
+      report.reviewedBy = undefined;
+      report.reviewedAt = undefined;
+      report.reviewerComment = undefined;
+      report.finalized = false;
+      submitted = report;
+      draft.auditTrail.unshift({
+        id: nextMockId('at'),
+        timestamp: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: isResubmission ? 'REPORT_RESUBMITTED' : 'REPORT_SUBMITTED',
+        entityType: 'PerformanceReport',
+        entityId: report.id,
+        summary: `${isResubmission ? 'Resubmitted corrected report' : 'Submitted report'} ${report.code} (${report.title}) for ${report.reportingPeriod}.`,
+        ipAddress: '127.0.0.1',
+        severity: 'info',
+      });
+      draft.notifications.unshift({
+        id: nextMockId('not'),
+        targetRoles: ['DEAN', 'SPDO'],
+        title: isResubmission ? 'Corrected Report Resubmitted' : 'New Department Report Submitted',
+        message: `${actor.name} ${isResubmission ? 'resubmitted' : 'submitted'} ${report.code} (${report.reportingPeriod}) for review.`,
+        type: 'info',
+        createdAt: 'Just now',
+        isRead: false,
+        linkPath: '/dean/reports/pending',
+      });
+    });
+    return submitted;
   },
 
   async reviewReport(
@@ -3597,24 +4275,49 @@ export const spmsService = {
     const state = mockDb.getState();
     const report = state.reports.find((r) => r.id === reportId);
     if (!report) throw new Error('Report not found');
-    const versions = [
+    const actor = currentActorInfo();
+    if (
+      actor.role === 'DEPARTMENT_HEAD' &&
+      actor.orgUnitId &&
+      report.orgUnitId !== actor.orgUnitId
+    ) {
+      throw new Error('You can only view history for reports in your own department.');
+    }
+    const reportAuditDesc = state.auditTrail
+      .filter((entry) => entry.entityId === reportId && entry.action.startsWith('REPORT_'))
+      .slice()
+      .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+    const reportAudit = reportAuditDesc.slice().reverse();
+    const versions: ReportHistoryPayload['versions'] = [
       {
-        id: `ver-${report.id}`,
+        id: `ver-current-${report.id}`,
         versionNumber: report.version,
         status: report.status,
-        changedBy: report.submittedBy,
-        changedAt: report.submittedAt,
+        changedBy: report.reviewedBy || report.submittedBy,
+        changedAt: report.reviewedAt || report.submittedAt,
         snapshot: {
           title: report.title,
           status: report.status,
           achievementPercent: report.achievementPercent,
           plannedTarget: report.plannedTarget,
           actualAchievement: report.actualAchievement,
+          version: report.version,
         },
       },
     ];
-    const reviews: ReportHistoryPayload['reviews'] = state.auditTrail
-      .filter((entry) => entry.entityId === reportId && entry.action.startsWith('REPORT_'))
+    reportAuditDesc.forEach((entry) => {
+      versions.push({
+        id: entry.id,
+        versionNumber: Math.max(1, Number(report.version || 1) - (versions.length - 1)),
+        status: entry.action.replace('REPORT_', '').toLowerCase(),
+        changedBy: entry.actorName,
+        changedAt: entry.timestamp,
+        snapshot: { summary: entry.summary },
+      });
+    });
+    const reviewActions = ['REPORT_UNDER_REVIEW', 'REPORT_RETURNED', 'REPORT_APPROVED', 'REPORT_REJECTED'];
+    const reviews: ReportHistoryPayload['reviews'] = reportAudit
+      .filter((entry) => reviewActions.includes(entry.action))
       .map((entry) => ({
         id: entry.id,
         decision: entry.action.replace('REPORT_', '').toLowerCase(),
@@ -3647,6 +4350,20 @@ export const spmsService = {
     const state = mockDb.getState();
     const report = state.reports.find((r) => r.id === reportId);
     if (!report) throw new Error('Report not found');
+    const actor = currentActorInfo();
+    if (actor.role === 'DEPARTMENT_HEAD' && actor.orgUnitId && report.orgUnitId !== actor.orgUnitId) {
+      throw new Error('You can only export reports belonging to your own department.');
+    }
+    mockDb.addAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'REPORT_EXPORTED',
+      entityType: 'PerformanceReport',
+      entityId: report.id,
+      summary: `Exported ${report.code} (${report.title}) as ${format.toUpperCase()}.`,
+      ipAddress: '127.0.0.1',
+      severity: 'info',
+    });
     const objective = state.objectives.find((o) => o.id === report.objectiveId);
     const kpi = state.kpis.find((k) => k.id === report.kpiId);
     const evidence = state.evidence.filter(
@@ -3670,6 +4387,12 @@ export const spmsService = {
           Status: report.status,
           Version: report.version,
           SubmittedBy: report.submittedBy,
+          ReportingOfficer: report.reportingOfficer || report.submittedBy,
+          ReportingDate: report.reportingDate || '',
+          BaselineValue: report.baselineValue ?? '',
+          PreviousAchievement: report.previousAchievement !== undefined ? `${report.previousAchievement}%` : '',
+          PerformanceStatus: report.performanceStatus || '',
+          ImplementationProgress: report.implementationProgress !== undefined ? `${report.implementationProgress}%` : '',
           ReviewedBy: report.reviewedBy || 'Pending',
           ReviewedAt: report.reviewedAt || '',
           EvidenceCount: evidence.length,
@@ -3697,6 +4420,7 @@ export const spmsService = {
         { heading: 'Reasons for Performance Gaps', body: report.gapReasons },
         { heading: 'Corrective Measures & Next Steps', body: report.correctiveMeasures },
         { heading: 'Executive Narrative Summary', body: report.narrativeSummary },
+        ...(report.remarks ? [{ heading: 'Remarks', body: report.remarks }] : []),
         ...(report.reviewerComment
           ? [{ heading: 'Reviewer Remarks', body: report.reviewerComment }]
           : []),
@@ -3720,6 +4444,19 @@ export const spmsService = {
   async uploadEvidence(
     input: Omit<EvidenceDocument, 'id' | 'uploadedAt' | 'verificationStatus'> & { file?: File }
   ) {
+    const actor = currentActorInfo();
+    const effectiveFileName = input.file?.name || input.fileName || '';
+    const effectiveSizeKb = input.file
+      ? Math.max(1, Math.ceil(input.file.size / 1024))
+      : Number(input.fileSizeKb);
+    const isDeptHead = actor.role === 'DEPARTMENT_HEAD';
+    if (isDeptHead && actor.orgUnitId && input.orgUnitId && input.orgUnitId !== actor.orgUnitId) {
+      throw new Error('You can only upload evidence for your own department.');
+    }
+    const orgUnitId = isDeptHead && actor.orgUnitId ? actor.orgUnitId : input.orgUnitId;
+    if (!(input.title || '').trim()) throw new Error('Evidence title is required.');
+    validateMockEvidenceFile(effectiveFileName, effectiveSizeKb);
+
     if (!ENV.USE_MOCK_API) {
       if (input.file) {
         const form = new FormData();
@@ -3730,6 +4467,7 @@ export const spmsService = {
         if (input.objectiveId) form.append('objectiveId', input.objectiveId);
         if (input.kpiId) form.append('kpiId', input.kpiId);
         if (input.activityId) form.append('activityId', input.activityId);
+        if (input.milestone) form.append('milestone', input.milestone);
         if (input.periodLabel) form.append('periodLabel', input.periodLabel);
         if (input.description) form.append('description', input.description);
         if (input.notes) form.append('notes', input.notes);
@@ -3743,12 +4481,13 @@ export const spmsService = {
         fileType: input.fileType,
         sizeLabel: `${input.fileSizeKb} KB`,
         sizeKb: input.fileSizeKb,
-        orgUnitId: input.orgUnitId,
+        orgUnitId,
         reportId: input.reportId,
         projectId: input.projectId,
         objectiveId: input.objectiveId,
         kpiId: input.kpiId,
         activityId: input.activityId,
+        milestone: input.milestone,
         periodLabel: input.periodLabel,
         description: input.description,
         notes: input.notes,
@@ -3756,15 +4495,44 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
+
     const { file: _file, ...metadata } = input;
+    const title = input.title.trim();
     let created!: EvidenceDocument;
     mockDb.update((draft) => {
+      // Validate linked records exist and belong to the same unit.
+      const linkChecks: Array<[string | undefined, string, string]> = [
+        [input.reportId, 'report', 'performance report'],
+        [input.kpiId, 'kpi', 'KPI'],
+        [input.objectiveId, 'objective', 'strategic objective'],
+        [input.activityId, 'activity', 'activity'],
+      ];
+      for (const [id, kind, label] of linkChecks) {
+        if (!id) continue;
+        if (kind === 'report') {
+          const rec = draft.reports.find((r) => r.id === id);
+          if (!rec) throw new Error(`Linked ${label} was not found.`);
+          if (rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+        } else if (kind === 'kpi') {
+          const rec = draft.kpis.find((k) => k.id === id);
+          if (!rec) throw new Error(`Linked ${label} was not found.`);
+          if (rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+        } else if (kind === 'objective') {
+          const rec = draft.objectives.find((o) => o.id === id);
+          if (!rec) throw new Error(`Linked ${label} was not found.`);
+          if (rec.assignedUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+        } else if (kind === 'activity') {
+          const rec = draft.activities.find((a) => a.id === id);
+          if (!rec) throw new Error(`Linked ${label} was not found.`);
+          if (rec.orgUnitId !== orgUnitId) throw new Error(`Linked ${label} must belong to the same department as the evidence.`);
+        }
+      }
       // Version management: same title + unit + linked report creates a new version.
       const previous = draft.evidence
         .filter(
           (e) =>
-            e.orgUnitId === input.orgUnitId &&
-            e.title.trim().toLowerCase() === input.title.trim().toLowerCase() &&
+            e.orgUnitId === orgUnitId &&
+            e.title.trim().toLowerCase() === title.toLowerCase() &&
             (e.reportId || null) === (input.reportId || null)
         )
         .sort((a, b) => Number(b.version || 1) - Number(a.version || 1))[0];
@@ -3783,6 +4551,12 @@ export const spmsService = {
         : undefined;
       created = {
         ...metadata,
+        title,
+        orgUnitId,
+        orgUnitName: draft.orgUnits.find((u) => u.id === orgUnitId)?.name || input.orgUnitName,
+        fileName: effectiveFileName,
+        fileSizeKb: effectiveSizeKb,
+        uploadedBy: isDeptHead ? actor.name : input.uploadedBy || actor.name,
         id: nextMockId('ev'),
         uploadedAt: new Date().toISOString().slice(0, 10),
         verificationStatus: 'pending',
@@ -3793,8 +4567,8 @@ export const spmsService = {
       draft.auditTrail.unshift({
         id: nextMockId('at'),
         timestamp: new Date().toISOString(),
-        actorName: created.uploadedBy,
-        actorRole: currentActorInfo().role,
+        actorName: actor.name,
+        actorRole: actor.role,
         action: 'EVIDENCE_UPLOADED',
         entityType: 'Document',
         entityId: created.id,
@@ -3820,13 +4594,26 @@ export const spmsService = {
       notifyLiveMutation();
       return res;
     }
+    if (status !== 'verified' && status !== 'rejected') {
+      throw new Error('Verification status must be either verified or rejected.');
+    }
     const comment = (notes || '').trim();
     if (status === 'rejected' && comment.length < 5) {
       throw new Error('A rejection comment (at least 5 characters) is required.');
     }
+    const actor = currentActorInfo();
     mockDb.update((draft) => {
       const doc = draft.evidence.find((e) => e.id === evidenceId);
       if (!doc) throw new Error('Evidence document not found');
+      if (actor.role === 'DEPARTMENT_HEAD' && actor.orgUnitId && doc.orgUnitId !== actor.orgUnitId) {
+        throw new Error('You can only verify or reject evidence belonging to your own department.');
+      }
+      if (
+        actor.role === 'DEPARTMENT_HEAD' &&
+        (actor.name === doc.uploadedBy || actor.name === verifiedBy)
+      ) {
+        throw new Error('You cannot verify or reject evidence that you uploaded yourself.');
+      }
       doc.verificationStatus = status;
       doc.verifiedBy = verifiedBy;
       doc.verifiedAt = new Date().toISOString().slice(0, 10);
@@ -3866,6 +4653,10 @@ export const spmsService = {
     const state = mockDb.getState();
     const doc = state.evidence.find((e) => e.id === evidenceId);
     if (!doc) throw new Error('Evidence document not found');
+    const actor = currentActorInfo();
+    if (actor.role === 'DEPARTMENT_HEAD' && actor.orgUnitId && doc.orgUnitId !== actor.orgUnitId) {
+      throw new Error('You can only download evidence belonging to your own department.');
+    }
     const unit = state.orgUnits.find((u) => u.id === doc.orgUnitId)?.name || doc.orgUnitName;
     const blob = buildSimplePdfBlob(
       doc.title,
